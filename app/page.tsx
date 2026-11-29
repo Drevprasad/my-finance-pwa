@@ -1,18 +1,17 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import CashflowCharts from '@/components/CashflowCharts';
 import CsvImport from '@/components/CsvImport';
 import EditTxnModal from '@/components/EditTxnModal';
 import AccountCards from '@/components/AccountCards';
 import type { CardSummary } from '@/lib/creditCard';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import { rangeFor, type RangeKey } from '@/lib/dates';
-import { formatINR, formatINRSigned, parseMoneyToMinor } from '@/lib/money';
+import { formatINRSigned, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type {
-  AccountRow, BalanceRow, CategoryRow, DashboardSummary, TxnRow,
+  AccountRow, BalanceRow, CategoryRow, TxnRow,
 } from '@/lib/types';
 import { useToday } from '@/lib/use-today';
 
@@ -28,11 +27,11 @@ export default function Home() {
   const [categories, setCategories] = useState<CategoryRow[]>([]);
   const [balances, setBalances] = useState<BalanceRow[]>([]);
   const [cards, setCards] = useState<CardSummary[]>([]);
-  const [summary, setSummary] = useState<DashboardSummary | null>(null);
-  
+
   const [txns, setTxns] = useState<TxnRow[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [status, setStatus] = useState<Status>(null);
 
   const [sysExpenseAcc, setSysExpenseAcc] = useState<number | null>(null);
@@ -66,13 +65,22 @@ export default function Home() {
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
 
+  // Request sequence counter: ignore stale (older/slower) responses.
+  const txnReqSeq = useRef(0);
+
   useEffect(() => {
     if (today) setTxnDate(prev => prev || today);
   }, [today]);
 
+  // Bulk selection must never include rows hidden by the current filter/search.
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [kindFilter, searchQuery]);
+
   useEffect(() => {
     if (txnType === 'transfer') return;
-    const matching = categories.filter(c => c.kind === txnType);
+    // Auto-select must pick an ACTIVE category (the dropdown only lists active ones).
+    const matching = categories.filter(c => c.is_active && c.kind === txnType);
     if (matching.length && !matching.some(c => String(c.id) === categoryId)) {
       setCategoryId(String(matching[0].id));
     }
@@ -90,10 +98,17 @@ export default function Home() {
       db.from('accounts')
         .select('id,name,type,subtype,currency,is_active,credit_limit_minor,statement_day,due_day')
         .eq('is_active', true).order('name'),
-      db.from('categories').select('id,name,kind,parent_id,is_active').eq('is_active', true).order('name'),
+      // Fetch ALL categories (incl. archived) so historical transactions keep their names.
+      db.from('categories').select('id,name,kind,parent_id,is_active').order('name'),
       db.from('account_balances').select('id,name,type,subtype,balance_minor,is_active'),
       db.rpc('credit_card_summary'),
     ]);
+
+    const refErr = accRes.error ?? catRes.error ?? balRes.error ?? cardRes.error;
+    if (refErr) {
+      setStatus({ kind: 'error', msg: `Reference load failed: ${refErr.message}` });
+      return;
+    }
 
     const all = (accRes.data ?? []) as AccountRow[];
     const disp = all.filter(a => a.type !== 'income' && a.type !== 'expense' && a.type !== 'equity');
@@ -112,16 +127,9 @@ export default function Home() {
     }
   }, []);
 
-  const loadSummary = useCallback(async () => {
-    if (!range) return;
-    const ranges = range.from ? [{ from: range.from, to: range.to ?? range.from }] : [];
-    const { data, error } = await supabase().rpc('dashboard_summary', { p_ranges: ranges });
-    if (error) { setStatus({ kind: 'error', msg: `Summary failed: ${error.message}` }); return; }
-    setSummary(data as DashboardSummary);
-  }, [range]);
-
   const loadTxns = useCallback(async (offset: number) => {
     if (!range) return [];
+    const seq = ++txnReqSeq.current;
 
     let q = supabase()
       .from('transactions')
@@ -136,6 +144,8 @@ export default function Home() {
     q = q.range(offset, offset + PAGE_SIZE - 1);
 
     const { data, error } = await q;
+    // A newer request started while this one was in flight — drop the stale response.
+    if (seq !== txnReqSeq.current) return [];
     if (error) { setStatus({ kind: 'error', msg: `Ledger load failed: ${error.message}` }); return []; }
 
     const rows = (data ?? []) as unknown as TxnRow[];
@@ -148,9 +158,9 @@ export default function Home() {
     if (!range) return;
     setIsLoading(true);
     setSelectedIds([]);
-    await Promise.all([loadReference(), loadSummary(), loadTxns(0)]);
+    await Promise.all([loadReference(), loadTxns(0)]);
     setIsLoading(false);
-  }, [range, loadReference, loadSummary, loadTxns]);
+  }, [range, loadReference, loadTxns]);
 
   useEffect(() => {
     void refreshAll();
@@ -287,7 +297,18 @@ export default function Home() {
     await refreshAll();
   };
 
+  const loadMore = async () => {
+    if (isLoadingMore) return;
+    setIsLoadingMore(true);
+    try {
+      await loadTxns(txns.length);
+    } finally {
+      setIsLoadingMore(false);
+    }
+  };
+
   const toggleAll = (checked: boolean) => {
+    // Only visible rows can be bulk-selected.
     setSelectedIds(checked ? visibleTxns.map(t => t.id) : []);
   };
 
@@ -370,7 +391,7 @@ export default function Home() {
                     <Field label="Category" htmlFor="qa-category">
                       <select id="qa-category" value={categoryId}
                               onChange={e => setCategoryId(e.target.value)} className={inputCls}>
-                        {categories.filter(c => c.kind === txnType).map(c => (
+                        {categories.filter(c => c.is_active && c.kind === txnType).map(c => (
                           <option key={c.id} value={c.id}>{c.name}</option>
                         ))}
                       </select>
@@ -449,12 +470,6 @@ export default function Home() {
 
                   {/* Sort controls */}
                   <div className="flex items-center gap-1.5">
-                  
-                  
-                  
-
-                  {/* Sort controls */}
-                  <div className="flex items-center gap-1.5">
                     <span className="text-xs text-gray-400">Sort:</span>
                     <select
                       aria-label="Sort transactions by"
@@ -476,7 +491,6 @@ export default function Home() {
                       {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                     </button>
                   </div>
-                </div>
               </div>
 
               {isLoading ? (
@@ -609,10 +623,11 @@ export default function Home() {
                     <div className="border-t border-gray-800 p-3 text-center">
                       <button
                         type="button"
-                        onClick={() => void loadTxns(txns.length)}
+                        onClick={loadMore}
+                        disabled={isLoadingMore}
                         className={btn('neutral', 'text-xs')}
                       >
-                        Load more
+                        {isLoadingMore ? 'Loading…' : 'Load more'}
                       </button>
                     </div>
                   ) : null}
@@ -621,8 +636,6 @@ export default function Home() {
             </Card>
           </div>
         </div>
-
-        <CashflowCharts summary={summary} />
       </div>
 
       <EditTxnModal
