@@ -9,8 +9,15 @@ import { formatINR, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type { AccountRow, BalanceRow, CategoryRow, AccountSubtype } from '@/lib/types';
 import { useToday } from '@/lib/use-today';
+import DeleteAccountDialog from '@/components/DeleteAccountDialog';
 
 type Status = { kind: 'info' | 'error' | 'success'; msg: string } | null;
+
+function ord(n: number): string {
+  const s = ['th', 'st', 'nd', 'rd'];
+  const v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
 
 const KINDS: { key: string; label: string; type: 'asset' | 'liability'; subtype: AccountSubtype }[] = [
   { key: 'bank',        label: 'Bank account', type: 'asset',     subtype: 'bank' },
@@ -30,6 +37,7 @@ export default function Settings() {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [balances, setBalances] = useState<Record<number, number>>({});
   const [openingMap, setOpeningMap] = useState<Record<number, { amount_minor: number; date: string }>>({});
+  const [deleteTarget, setDeleteTarget] = useState<AccountRow | null>(null);
 
   const [catName, setCatName] = useState('');
   const [catKind, setCatKind] = useState<'expense' | 'income'>('expense');
@@ -46,6 +54,13 @@ export default function Settings() {
   const [editingAccId, setEditingAccId] = useState<number | null>(null);
   const [editOpenAmt, setEditOpenAmt] = useState('');
   const [editOpenDate, setEditOpenDate] = useState('');
+
+  // Inline Account Editor state (name + credit card fields)
+  const [editNameId, setEditNameId] = useState<number | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editLimit, setEditLimit] = useState('');
+  const [editStmtDay, setEditStmtDay] = useState('');
+  const [editDueDay, setEditDueDay] = useState('');
 
   const fetchData = useCallback(async () => {
     const db = supabase();
@@ -165,6 +180,74 @@ export default function Settings() {
     setEditingAccId(null);
     setStatus({ kind: 'success', msg: `Updated opening balance for "${acc.name}".` });
     await fetchData();
+  };
+
+  const startEdit = (acc: AccountRow) => {
+    setEditNameId(acc.id);
+    setEditName(acc.name);
+    setEditLimit(acc.credit_limit_minor != null ? (acc.credit_limit_minor / 100).toFixed(2) : '');
+    setEditStmtDay(acc.statement_day != null ? String(acc.statement_day) : '');
+    setEditDueDay(acc.due_day != null ? String(acc.due_day) : '');
+  };
+
+  const saveEdit = async (acc: AccountRow) => {
+    const isCredit = acc.subtype.includes('credit');
+    const name = editName.trim();
+    if (!name) { setStatus({ kind: 'error', msg: 'Account name cannot be empty.' }); return; }
+
+    const patch: Record<string, unknown> = { name };
+
+    if (isCredit) {
+      if (editStmtDay.trim()) {
+        const sd = Number(editStmtDay);
+        if (!Number.isInteger(sd) || sd < 1 || sd > 31) {
+          setStatus({ kind: 'error', msg: 'Statement day must be between 1 and 31.' });
+          return;
+        }
+        patch.statement_day = sd;
+      } else {
+        patch.statement_day = null;
+      }
+
+      if (editDueDay.trim()) {
+        const dd = Number(editDueDay);
+        if (!Number.isInteger(dd) || dd < 1 || dd > 31) {
+          setStatus({ kind: 'error', msg: 'Due day must be between 1 and 31.' });
+          return;
+        }
+        patch.due_day = dd;
+      } else {
+        patch.due_day = null;
+      }
+
+      if (editLimit.trim()) {
+        let limitMinor: number;
+        try {
+          limitMinor = parseMoneyToMinor(editLimit);
+        } catch (ex) {
+          setStatus({ kind: 'error', msg: ex instanceof Error ? ex.message : String(ex) });
+          return;
+        }
+        if (limitMinor < 0) {
+          setStatus({ kind: 'error', msg: 'Credit limit cannot be negative.' });
+          return;
+        }
+        patch.credit_limit_minor = limitMinor;
+      } else {
+        patch.credit_limit_minor = null;
+      }
+    }
+
+    const { error } = await supabase().from('accounts').update(patch).eq('id', acc.id);
+    if (error) { setStatus({ kind: 'error', msg: error.message }); return; }
+
+    setEditNameId(null);
+    setStatus({ kind: 'success', msg: `Updated "${name}".` });
+    await fetchData();
+  };
+
+  const deleteAccount = (acc: AccountRow) => {
+    setDeleteTarget(acc);
   };
 
   const archive = async (table: 'accounts' | 'categories', id: number, name: string) => {
@@ -310,6 +393,8 @@ export default function Settings() {
                   const currBal = balances[a.id] ?? 0;
                   const displayCurr = a.type === 'liability' ? -currBal : currBal;
                   const isEditing = editingAccId === a.id;
+                  const isNameEditing = editNameId === a.id;
+                  const isCredit = a.subtype.includes('credit');
 
                   return (
                     <li key={a.id} className="rounded-lg border border-gray-800 bg-gray-900 p-3">
@@ -319,9 +404,9 @@ export default function Settings() {
                           <div className="mt-0.5 text-[11px] capitalize text-gray-500">
                             {a.type} · {a.subtype.replace('_', ' ')} · Current: <span className="font-mono text-gray-300">{formatINR(displayCurr)}</span>
                           </div>
-                          {a.subtype === 'credit_card' && a.statement_day ? (
+                          {a.subtype.includes('credit') && a.statement_day ? (
                             <div className="mt-0.5 text-[11px] text-gray-400">
-                              Statement day {a.statement_day}{a.due_day ? `, due day ${a.due_day}` : ''}
+                              Statement on the {ord(a.statement_day)}{a.due_day ? `, due ${ord(a.due_day)}` : ''}
                             </div>
                           ) : null}
                           <div className="mt-0.5 text-[11px] text-gray-400">
@@ -348,14 +433,97 @@ export default function Settings() {
                           </button>
                           <button
                             type="button"
+                            onClick={() => {
+                              if (isNameEditing) setEditNameId(null);
+                              else startEdit(a);
+                            }}
+                            aria-label={`Edit ${a.name}`}
+                            className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700"
+                          >
+                            {isNameEditing ? 'Close' : 'Edit'}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => archive('accounts', a.id, a.name)}
                             aria-label={`Archive ${a.name}`}
                             className="min-h-9 px-2 text-xs text-gray-500 hover:text-red-400"
                           >
                             Archive
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteAccount(a)}
+                            aria-label={`Delete ${a.name}`}
+                            className="min-h-9 px-2 text-xs font-medium text-red-400 hover:text-red-300"
+                          >
+                            Delete
+                          </button>
                         </div>
                       </div>
+
+                      {isNameEditing ? (
+                        <div className="mt-3 border-t border-gray-800 pt-3">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <Field label="Account Name" htmlFor={`nm-${a.id}`}>
+                              <input
+                                id={`nm-${a.id}`}
+                                type="text"
+                                value={editName}
+                                onChange={e => setEditName(e.target.value)}
+                                className={inputCls}
+                              />
+                            </Field>
+                            {isCredit ? (
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                <Field label="Statement Day (1–31)" htmlFor={`sd-${a.id}`}>
+                                  <input
+                                    id={`sd-${a.id}`}
+                                    inputMode="numeric"
+                                    value={editStmtDay}
+                                    onChange={e => setEditStmtDay(e.target.value)}
+                                    className={inputCls}
+                                  />
+                                </Field>
+                                <Field label="Due Day (1–31)" htmlFor={`dd-${a.id}`}>
+                                  <input
+                                    id={`dd-${a.id}`}
+                                    inputMode="numeric"
+                                    value={editDueDay}
+                                    onChange={e => setEditDueDay(e.target.value)}
+                                    className={inputCls}
+                                  />
+                                </Field>
+                                <Field label="Credit Limit (₹)" htmlFor={`cl-${a.id}`}>
+                                  <input
+                                    id={`cl-${a.id}`}
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={editLimit}
+                                    onChange={e => setEditLimit(e.target.value)}
+                                    className={inputCls}
+                                  />
+                                </Field>
+                              </div>
+                            ) : null}
+                          </div>
+                          <div className="mt-3 flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void saveEdit(a)}
+                              className={btn('primary', 'text-xs')}
+                            >
+                              Save changes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditNameId(null)}
+                              className={btn('neutral', 'text-xs')}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
 
                       {isEditing ? (
                         <div className="mt-3 grid grid-cols-1 gap-2 border-t border-gray-800 pt-3 sm:grid-cols-3">
@@ -396,6 +564,15 @@ export default function Settings() {
           </Card>
         </div>
       </div>
+
+      <DeleteAccountDialog
+        account={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onSuccess={async (msg) => {
+          setStatus({ kind: 'success', msg });
+          await fetchData();
+        }}
+      />
     </AppShell>
   );
 }
