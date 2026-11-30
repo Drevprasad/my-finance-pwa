@@ -1,15 +1,14 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
 import { Card, CardTitle } from '@/components/ui';
 import { formatINR } from '@/lib/money';
 import { periodLabel } from '@/lib/dates';
-import type { CategoryTrend as Trend } from '@/lib/types';
+import type { CategoryRow, CategoryTrend as Trend } from '@/lib/types';
 
 const FLAG_OVER_PCT = 20;   // red flag when latest month > avg of up to 3 earlier months by more than this
+const LOOKBACK = 4;         // latest month + 3 earlier months
 const COLLAPSED = 8;
-const tooltipStyle = { backgroundColor: '#1f2937', borderColor: '#374151', color: '#fff' };
 
 interface Row {
   key: string; name: string; data: { label: string; minor: number }[];
@@ -21,23 +20,32 @@ const pct = (cur: number, base: number): number | null =>
   base > 0 ? ((cur - base) / base) * 100 : null;
 
 export default function CategoryTrend({
-  trend, filtered = false,
-}: { trend: Trend | null; filtered?: boolean }) {
+  trend, filtered = false, categories = [],
+}: { trend: Trend | null; filtered?: boolean; categories?: CategoryRow[] }) {
   const [showAll, setShowAll] = useState(false);
 
   const rows: Row[] = useMemo(() => {
     if (!trend) return [];
-    const out = trend.categories.map(c => {
+    const kindById = new Map<number, CategoryRow['kind']>();
+    for (const c of categories) kindById.set(c.id, c.kind);
+    // The card tracks EXPENSE trends, so drop income/transfer categories
+    // (e.g. "Other Income"). Categories not loaded yet → keep everything.
+    const knownKinds = categories.length > 0;
+
+    const out = trend.categories
+      .filter(c => !knownKinds || c.category_id == null || kindById.get(c.category_id) === 'expense')
+      .map(c => {
       const s = c.by_month;
       const n = s.length;
       const cur = s[n - 1] ?? 0;
       const prev = n >= 2 ? s[n - 2] : 0;
-      const hist = s.slice(Math.max(0, n - 4), n - 1);           // up to 3 months before the latest
+      const hist = s.slice(Math.max(0, n - LOOKBACK), n - 1);        // up to 3 months before the latest
       const avg = hist.length ? hist.reduce((a, b) => a + b, 0) / hist.length : 0;
       return {
         key: `${c.category_id ?? 'none'}-${c.name}`,
         name: c.name,
-        data: s.map((minor, i) => ({ label: periodLabel(trend.months[i]), minor })),
+        // every month in the window is a bar, zero-spend months included
+        data: s.map((minor, i) => ({ label: periodLabel(trend.months[i] ?? ''), minor })),
         cur, avg, histLen: hist.length,
         total: s.reduce((a, b) => a + b, 0),
         vsPrev: pct(cur, prev),
@@ -46,7 +54,7 @@ export default function CategoryTrend({
       };
     });
     return out.sort((a, b) => b.cur - a.cur || b.total - a.total);
-  }, [trend]);
+  }, [trend, categories]);
 
   const monthCount = trend?.months.length ?? 0;
   const canCompare = monthCount >= 2;
@@ -66,8 +74,9 @@ export default function CategoryTrend({
         Category trend
       </CardTitle>
       <p className="-mt-2 mb-3 text-[11px] text-gray-500">
-        {span ? `${span} · ` : ''}follows the selected period and filters · latest month is compared with earlier months ·
-        flag = &gt;{FLAG_OVER_PCT}% above avg of up to 3 earlier months · investments excluded
+        {span ? `${span} · ` : ''}latest month is compared with the previous month and the
+        {' '}{LOOKBACK - 1} months before it · flag = &gt;{FLAG_OVER_PCT}% above avg of up to {LOOKBACK - 1} earlier months ·
+        expense categories only, investments excluded
       </p>
 
       {!trend ? (
@@ -80,7 +89,7 @@ export default function CategoryTrend({
         <>
           {!canCompare ? (
             <p className="mb-3 text-[11px] text-amber-300/80">
-              Only one month selected. Pick 2 or more months (or a longer range) to see comparisons.
+              Not enough months in this window to compare. Pick a period that reaches at least 2 months.
             </p>
           ) : null}
           <ul className="space-y-2">
@@ -101,21 +110,7 @@ export default function CategoryTrend({
                     </div>
                     <div className="tabular text-sm font-semibold text-white">{formatINR(r.cur)}</div>
                   </div>
-                  <div className="h-9 w-28 shrink-0">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={r.data} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
-                        <XAxis dataKey="label" hide />
-                        <Tooltip cursor={false} contentStyle={tooltipStyle}
-                                 formatter={(v) => formatINR(Number(v ?? 0))} />
-                        <Bar dataKey="minor" name="Spend" radius={[2, 2, 0, 0]}>
-                          {r.data.map((_, i) => (
-                            <Cell key={i}
-                                  fill={i === r.data.length - 1 ? (r.flagged ? '#ef4444' : '#3b82f6') : '#4b5563'} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
+                  <Spark data={r.data} flagged={r.flagged} />
                 </div>
                 {canCompare ? (
                   <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-gray-400">
@@ -137,6 +132,25 @@ export default function CategoryTrend({
         </>
       )}
     </Card>
+  );
+}
+
+/** Sparkline: one bar per month in the window — zero-spend months keep a visible stub. */
+function Spark({ data, flagged }: { data: { label: string; minor: number }[]; flagged: boolean }) {
+  const max = Math.max(...data.map(d => d.minor), 1);
+  const last = data.length - 1;
+  return (
+    <div className="flex h-9 w-28 shrink-0 items-end gap-1">
+      {data.map((d, i) => (
+        <div key={`${d.label}-${i}`}
+             title={`${d.label}: ${formatINR(d.minor)}`}
+             className="flex-1 rounded-sm"
+             style={{
+               height: `${Math.max((d.minor / max) * 100, 3)}%`,
+               backgroundColor: i === last ? (flagged ? '#ef4444' : '#3b82f6') : '#4b5563',
+             }} />
+      ))}
+    </div>
   );
 }
 

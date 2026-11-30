@@ -8,11 +8,13 @@ import InvestmentsPanel from '@/components/InvestmentsPanel';
 import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters from '@/components/ReportFilters';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
-import { dayRange, monthRange, yearRange, type DateRange } from '@/lib/dates';
+import {
+  dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
+} from '@/lib/dates';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import {
   EMPTY_FILTERS, activeFilterCount, filterLabel, idsOrNull, rangesToPayload, spanOf,
-  type ReportFilterState,
+  type RangePayload, type ReportFilterState,
 } from '@/lib/reportFilters';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -25,6 +27,18 @@ type KindFilter = 'all' | 'expense' | 'income' | 'transfer';
 type SortField = 'date' | 'amount' | 'payee' | 'category';
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const LIST_LIMIT = 500;
+/** Category trend needs the latest month + 3 earlier months to compare against. */
+const TREND_LOOKBACK = 4;
+
+/** Shift a 'YYYY-MM-01' string by whole months (calendar-safe, no Date math). */
+function shiftMonth(firstISO: string, delta: number): string {
+  const y = Number(firstISO.slice(0, 4));
+  const m = Number(firstISO.slice(5, 7));
+  const idx = y * 12 + (m - 1) + delta;
+  const ny = Math.floor(idx / 12);
+  const nm = (idx % 12) + 1;
+  return `${ny}-${String(nm).padStart(2, '0')}-01`;
+}
 
 export default function Reports() {
   const today = useToday();
@@ -85,6 +99,29 @@ export default function Reports() {
 
   const payload = useMemo(() => rangesToPayload(ranges), [ranges]);
   const span = useMemo(() => spanOf(payload), [payload]);
+
+  // Category trend window: the user's selection PLUS the 3 months before its last month,
+  // so bars/comparisons have real history even when a single month is picked.
+  // Widening only ever extends the window (a longer selection is never shrunk), and
+  // account/category filters stay applied in SQL. p_ranges must cover the lookback
+  // months, otherwise the RPC's range `exists` filter drops them.
+  const trendRanges = useMemo(() => {
+    const endISO = span?.to ?? today;
+    if (!endISO) return { payload: [] as RangePayload[], span: null as RangePayload | null };
+    const endFirst = startOfMonthISO(endISO);
+    const wide: DateRange[] = [];
+    for (let i = TREND_LOOKBACK - 1; i >= 0; i--) {
+      const first = shiftMonth(endFirst, -i);
+      wide.push({ from: first, to: endOfMonthISO(first), label: shortMonthLabel(first) });
+    }
+    const seen = new Set(wide.map(r => `${r.from}..${r.to}`));
+    for (const r of ranges) {
+      const key = `${r.from}..${r.to}`;
+      if (!seen.has(key)) { seen.add(key); wide.push(r); }
+    }
+    const payloadT = rangesToPayload(wide);
+    return { payload: payloadT, span: spanOf(payloadT) };
+  }, [ranges, span, today]);
 
   const catNameById = useMemo(() => {
     const m: Record<number, string> = {};
@@ -183,11 +220,11 @@ export default function Reports() {
 
     const [trRes, invRes] = await Promise.all([
       db.rpc('category_trend', {
-        p_from: span?.from ?? null,
-        p_to: span?.to ?? null,
+        p_from: trendRanges.span?.from ?? null,
+        p_to: trendRanges.span?.to ?? null,
         p_account_ids: accParam,
         p_category_ids: idsOrNull(filters.categoryIds),
-        p_ranges: payload,
+        p_ranges: trendRanges.payload,
       }),
       db.rpc('investment_trend', {
         p_from: span?.from ?? null,
@@ -202,7 +239,7 @@ export default function Reports() {
     }
     setTrend((trRes.data as TrendData) ?? null);
     setInvTrend((invRes.data as InvestmentTrend) ?? null);
-  }, [today, payload, span, filters]);
+  }, [today, span, trendRanges, filters]);
   useEffect(() => { void loadSide(); }, [loadSide]);
 
   const visibleTxns = useMemo(() => {
@@ -422,7 +459,7 @@ export default function Reports() {
         <CashflowCharts summary={summary} filtered={isFiltered} />
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
-          <CategoryTrend trend={trend} filtered={isFiltered} />
+          <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />
           <InvestmentsPanel trend={invTrend} categoryFilterActive={filters.categoryIds.length > 0} />
         </div>
 
