@@ -25,6 +25,45 @@ interface StagedRow extends CanonicalRow {
   _uid: string;
 }
 
+type RowOverride = Partial<
+  Pick<StagedRow, 'payee' | 'category_id' | 'kind' | 'transfer_account_id'>
+>;
+
+const getRowKey = (r: CanonicalRow, idx: number): string =>
+  r.row_no != null
+    ? `r:${r.row_no}|${r.txn_date}|${r.amount_minor}`
+    : `i:${idx}|${r.txn_date}|${r.amount_minor}|${r.narration.slice(0, 24)}`;
+
+const getStorageKey = (accId: string, name: string): string =>
+  `csv_overrides:${accId}:${name}`;
+
+function loadRowOverrides(accId: string, name: string): Record<string, RowOverride> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getStorageKey(accId, name));
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, RowOverride>;
+  } catch {
+    return {};
+  }
+}
+
+function saveRowOverride(
+  accId: string,
+  name: string,
+  key: string,
+  override: RowOverride,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const all = loadRowOverrides(accId, name);
+    all[key] = { ...all[key], ...override };
+    window.localStorage.setItem(getStorageKey(accId, name), JSON.stringify(all));
+  } catch {
+    // Ignore quota / private-mode errors — edits stay in memory for this session.
+  }
+}
+
 const pickDefaultCat = (cats: CategoryRow[], kind: 'expense' | 'income'): number | null =>
   cats.find(
     c => c.kind === kind && /^(uncategori[sz]ed|general income|other income)$/i.test(c.name.trim()),
@@ -142,6 +181,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       rawRows: CanonicalRow[],
       activeRules: RuleRow[],
       activeCats: CategoryRow[],
+      overrides: Record<string, RowOverride> = {},
     ): StagedRow[] => {
       const defExpCat = pickDefaultCat(activeCats, 'expense');
       const defIncCat = pickDefaultCat(activeCats, 'income');
@@ -199,9 +239,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         const defaultCat =
           kind === 'expense' ? defExpCat : kind === 'income' ? defIncCat : null;
 
+        const rowKey = getRowKey(r, idx);
+        const override = overrides[rowKey] ?? {};
+
         return {
           ...r,
-          _uid: `${r.txn_date}-${r.amount_minor}-${idx}`,
+          _uid: rowKey,
           kind,
           payee: matchedRule?.payee_name || r.payee || 'Bank Import',
           category_id:
@@ -209,10 +252,25 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               ? null
               : (matchedRule?.category_id ?? r.category_id ?? hintedCatId ?? defaultCat),
           transfer_account_id: kind === 'transfer' ? targetTransferAcc : null,
+          // Re-apply the user's persisted per-row edits on top of auto-matching.
+          ...override,
         };
       });
     },
     [accounts, accountId],
+  );
+
+  // Persist user edits keyed by the stable row key (S No. when available)
+  const persistOverrides = useCallback(
+    (baseRows: StagedRow[], changes: { idx: number; override: RowOverride }[]) => {
+      if (!accountId) return;
+      for (const { idx, override } of changes) {
+        const r = baseRows[idx];
+        if (!r) continue;
+        saveRowOverride(accountId, fileName, getRowKey(r, idx), override);
+      }
+    },
+    [accountId, fileName],
   );
 
   // Statement reconciliation metrics
@@ -323,7 +381,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
           return;
         }
 
-        const enriched = applyRulesToRows(parsed.rows, rules, categories);
+        const overrides = loadRowOverrides(accountId, file.name);
+        const enriched = applyRulesToRows(parsed.rows, rules, categories, overrides);
         setStagedRows(enriched);
 
         const currentBal = selectedAccount?.balance_minor ?? 0;
@@ -342,42 +401,64 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     [accountId, applyRulesToRows, rules, categories, selectedAccount],
   );
 
-  const updateRowPayee = useCallback((uid: string, newPayee: string) => {
-    setStagedRows(prev => {
-      const targetRow = prev.find(r => r._uid === uid);
-      const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+  const updateRowPayee = useCallback(
+    (uid: string, newPayee: string) => {
+      setStagedRows(prev => {
+        const targetRow = prev.find(r => r._uid === uid);
+        const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+        const changes: { idx: number; override: RowOverride }[] = [];
 
-      return prev.map(row => {
-        if (row._uid === uid) return { ...row, payee: newPayee };
-        if (
-          targetKey.length >= 3 &&
-          (row.rule_key ?? '').trim().toUpperCase() === targetKey
-        ) {
-          return { ...row, payee: newPayee };
-        }
-        return row;
+        const next = prev.map((row, idx) => {
+          if (row._uid === uid) {
+            changes.push({ idx, override: { payee: newPayee } });
+            return { ...row, payee: newPayee };
+          }
+          if (
+            targetKey.length >= 3 &&
+            (row.rule_key ?? '').trim().toUpperCase() === targetKey
+          ) {
+            changes.push({ idx, override: { payee: newPayee } });
+            return { ...row, payee: newPayee };
+          }
+          return row;
+        });
+
+        persistOverrides(prev, changes);
+        return next;
       });
-    });
-  }, []);
+    },
+    [persistOverrides],
+  );
 
-  const updateRowCategory = useCallback((uid: string, newCatId: number | null) => {
-    setStagedRows(prev => {
-      const targetRow = prev.find(r => r._uid === uid);
-      const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+  const updateRowCategory = useCallback(
+    (uid: string, newCatId: number | null) => {
+      setStagedRows(prev => {
+        const targetRow = prev.find(r => r._uid === uid);
+        const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+        const changes: { idx: number; override: RowOverride }[] = [];
 
-      return prev.map(row => {
-        if (row._uid === uid) return { ...row, category_id: newCatId };
-        if (
-          targetKey.length >= 3 &&
-          (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
-          row.kind === targetRow?.kind
-        ) {
-          return { ...row, category_id: newCatId };
-        }
-        return row;
+        const next = prev.map((row, idx) => {
+          if (row._uid === uid) {
+            changes.push({ idx, override: { category_id: newCatId } });
+            return { ...row, category_id: newCatId };
+          }
+          if (
+            targetKey.length >= 3 &&
+            (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
+            row.kind === targetRow?.kind
+          ) {
+            changes.push({ idx, override: { category_id: newCatId } });
+            return { ...row, category_id: newCatId };
+          }
+          return row;
+        });
+
+        persistOverrides(prev, changes);
+        return next;
       });
-    });
-  }, []);
+    },
+    [persistOverrides],
+  );
 
   const updateRowKind = useCallback(
     (uid: string, newKind: 'expense' | 'income' | 'transfer') => {
@@ -390,8 +471,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       setStagedRows(prev => {
         const targetRow = prev.find(r => r._uid === uid);
         const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+        const changes: { idx: number; override: RowOverride }[] = [];
 
-        return prev.map(row => {
+        const next = prev.map((row, idx) => {
           const isMatch =
             row._uid === uid ||
             (targetKey.length >= 3 &&
@@ -399,7 +481,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               row.kind === targetRow?.kind);
 
           if (!isMatch) return row;
-          return {
+          const updated = {
             ...row,
             kind: newKind,
             category_id: newKind === 'transfer' ? null : defCat,
@@ -408,30 +490,53 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 ? (row.transfer_account_id ?? otherAcc)
                 : row.transfer_account_id,
           };
+          changes.push({
+            idx,
+            override: {
+              kind: updated.kind,
+              category_id: updated.category_id,
+              transfer_account_id: updated.transfer_account_id,
+            },
+          });
+          return updated;
         });
+
+        persistOverrides(prev, changes);
+        return next;
       });
     },
-    [categories, accounts, accountId],
+    [categories, accounts, accountId, persistOverrides],
   );
 
-  const updateRowTransferAcc = useCallback((uid: string, targetAccId: number | null) => {
-    setStagedRows(prev => {
-      const targetRow = prev.find(r => r._uid === uid);
-      const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+  const updateRowTransferAcc = useCallback(
+    (uid: string, targetAccId: number | null) => {
+      setStagedRows(prev => {
+        const targetRow = prev.find(r => r._uid === uid);
+        const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+        const changes: { idx: number; override: RowOverride }[] = [];
 
-      return prev.map(row => {
-        if (row._uid === uid) return { ...row, transfer_account_id: targetAccId };
-        if (
-          targetKey.length >= 3 &&
-          (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
-          row.kind === 'transfer'
-        ) {
-          return { ...row, transfer_account_id: targetAccId };
-        }
-        return row;
+        const next = prev.map((row, idx) => {
+          if (row._uid === uid) {
+            changes.push({ idx, override: { transfer_account_id: targetAccId } });
+            return { ...row, transfer_account_id: targetAccId };
+          }
+          if (
+            targetKey.length >= 3 &&
+            (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
+            row.kind === 'transfer'
+          ) {
+            changes.push({ idx, override: { transfer_account_id: targetAccId } });
+            return { ...row, transfer_account_id: targetAccId };
+          }
+          return row;
+        });
+
+        persistOverrides(prev, changes);
+        return next;
       });
-    });
-  }, []);
+    },
+    [persistOverrides],
+  );
 
   const removeStagedRow = useCallback(
     (uid: string) => {
@@ -496,7 +601,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
       // 2. Commit staged transactions
       const payload: CanonicalRow[] = stagedRows.map(
-        ({ _uid, category_hint, ...rest }) => rest,
+        ({ _uid, category_hint, row_no, ...rest }) => rest,
       );
       const { data, error: rpcErr } = await db.rpc('import_statement', {
         p_account_id: targetAccId,

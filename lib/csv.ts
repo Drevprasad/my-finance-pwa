@@ -7,6 +7,7 @@ export interface CanonicalRow {
   payee?: string;
   amount_minor: number; // signed paise (-ve expense, +ve income)
   balance_minor?: number | null; // running closing balance in paise after txn
+  row_no?: number | null; // bank statement serial no (S No.) — stable identity for staged edits
   ref?: string | null;
   rule_key?: string | null;
   kind?: 'expense' | 'income' | 'transfer';
@@ -36,6 +37,7 @@ const AMOUNT_HEADERS = /^(amount(\s*\(inr\))?|txn\s*amount|transaction\s*amount)
 const TYPE_HEADERS = /^(cr\s*\/?\s*dr|dr\s*\/?\s*cr|type|txn\s*type|indicator)$/i;
 const BALANCE_HEADERS = /^(balance(\s*\(inr\))?|closing\s*balance(\s*\(inr\))?|running\s*balance(\s*\(inr\))?|available\s*balance|bal)$/i;
 const REF_HEADERS = /^(chq\.?\s*\/?\s*ref\.?\s*no\.?|cheque\s*number|reference(\s*no\.?)?|ref\s*no|utr|cheque\s*no|txn\s*id)$/i;
+const ROW_NO_HEADERS = /^(s\.?\s*no\.?|sr\.?\s*no\.?|serial\s*no\.?|#)$/i;
 const CATEGORY_HEADERS = /^(category|category\s*name)$/i;
 
 export function parseSignedBalanceCell(raw: string | undefined | null): number | null {
@@ -115,6 +117,7 @@ export function analyzeIndianNarration(
       payee = 'Self Transfer (IDFC First)';
       rule_key = 'SELF/DATTPRASAD';
       category_hint = 'transfer|personal';
+      kind = 'transfer';
     } else if (upperName.includes('GOOGLE PLA')) {
       payee = 'Google Play';
       rule_key = 'GOOGLE PLAY';
@@ -364,6 +367,7 @@ export function analyzeIndianNarration(
       return {
         payee: 'Self Transfer (IDFC First)',
         rule_key: 'SELF/DATTPRASAD',
+        kind: 'transfer',
         category_hint: 'transfer|personal',
         ref: rrn,
       };
@@ -505,6 +509,7 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
     balance: -1,
     ref: -1,
     category: -1,
+    rowNo: -1,
   };
 
   for (let i = 0; i < Math.min(allRows.length, 40); i++) {
@@ -528,6 +533,7 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
         balance: cleanCols.findIndex(c => BALANCE_HEADERS.test(c)),
         ref: cleanCols.findIndex(c => REF_HEADERS.test(c)),
         category: cleanCols.findIndex(c => CATEGORY_HEADERS.test(c)),
+        rowNo: cleanCols.findIndex(c => ROW_NO_HEADERS.test(c)),
       };
       break;
     }
@@ -615,10 +621,14 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
     const explicitPayee = colMap.payee !== -1 ? r[colMap.payee]?.trim() : '';
     const explicitRef = colMap.ref !== -1 ? r[colMap.ref]?.trim() : '';
 
+    const rawRowNo = colMap.rowNo !== -1 ? Number(r[colMap.rowNo]?.trim()) : NaN;
+    const row_no = Number.isFinite(rawRowNo) && rawRowNo > 0 ? rawRowNo : null;
+
     const smart = analyzeIndianNarration(rawNarr, amount_minor);
 
     parsedRows.push({
       _rawIndex: i,
+      row_no,
       txn_date,
       narration: rawNarr,
       payee: explicitPayee || smart.payee,
