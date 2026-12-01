@@ -61,6 +61,8 @@ export default function Home() {
   const [categoryId, setCategoryId] = useState('');
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
+  const [showNote, setShowNote] = useState(false);
+  const [note, setNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -267,7 +269,7 @@ export default function Home() {
       p_narration: `Manual-${payee.trim() || 'Transfer'}`,
       p_kind: txnType,
       p_postings: postings,
-      p_notes: null,
+      p_notes: note.trim() || null,
     });
     setIsSubmitting(false);
 
@@ -278,6 +280,8 @@ export default function Home() {
 
     setPayee('');
     setAmount('');
+    setNote('');
+    setShowNote(false);
     setStatus({ kind: 'success', msg: 'Transaction recorded.' });
     await refreshAll();
   };
@@ -413,6 +417,30 @@ export default function Home() {
                     </Field>
                   </>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNote(prev => {
+                      if (prev) setNote(''); // collapsing resets the note
+                      return !prev;
+                    });
+                  }}
+                  className="inline-flex min-h-8 items-center rounded text-xs text-gray-400 hover:text-amber-300"
+                >
+                  {showNote ? '− Remove note' : '+ Add note'}
+                </button>
+                {showNote ? (
+                  <input
+                    id="qa-note"
+                    type="text"
+                    value={note}
+                    onChange={e => setNote(e.target.value)}
+                    placeholder="Optional note / memo"
+                    maxLength={200}
+                    className={inputCls}
+                  />
+                ) : null}
 
                 <button type="submit" disabled={isSubmitting} className={btn('primary', 'w-full')}>
                   {isSubmitting ? 'Saving…' : txnType === 'income' ? 'Add income' : txnType === 'expense' ? 'Add expense' : 'Record transfer'}

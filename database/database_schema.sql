@@ -575,6 +575,7 @@ DECLARE
   v_bal_minor bigint;
   v_narr text;
   v_payee text;
+  v_notes text;
   v_ref text;
   v_kind text;
   v_cat_id bigint;
@@ -615,6 +616,7 @@ BEGIN
       v_bal_minor := NULLIF(v_row->>'balance_minor', '')::bigint;
       v_narr := COALESCE(NULLIF(btrim(v_row->>'narration'), ''), 'Imported');
       v_payee := NULLIF(btrim(v_row->>'payee'), '');
+      v_notes := NULLIF(btrim(v_row->>'notes'), '');
       v_ref := NULLIF(btrim(v_row->>'ref'), '');
       v_kind := COALESCE(NULLIF(btrim(v_row->>'kind'), ''), CASE WHEN v_minor < 0 THEN 'expense' ELSE 'income' END);
       v_cat_id := NULLIF(v_row->>'category_id', '')::bigint;
@@ -691,9 +693,9 @@ BEGIN
       END IF;
 
       INSERT INTO public.transactions (
-        user_id, txn_date, payee, narration, kind, dedupe_hash, external_ref, statement_balance_minor
+        user_id, txn_date, payee, narration, notes, kind, dedupe_hash, external_ref, statement_balance_minor
       ) VALUES (
-        v_uid, v_date, COALESCE(v_payee, 'Bank Import'), v_narr, v_kind, v_hash, v_ref, v_bal_minor
+        v_uid, v_date, COALESCE(v_payee, 'Bank Import'), v_narr, v_notes, v_kind, v_hash, v_ref, v_bal_minor
       ) RETURNING id INTO v_txn_id;
 
       INSERT INTO public.postings (user_id, txn_id, account_id, amount_minor, category_id)

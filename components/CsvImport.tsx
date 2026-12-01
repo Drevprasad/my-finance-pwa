@@ -1,7 +1,7 @@
 // components/CsvImport.tsx
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Banner, btn, inputCls } from '@/components/ui';
 import {
   buildCleanedTemplateCsv,
@@ -26,7 +26,7 @@ interface StagedRow extends CanonicalRow {
 }
 
 type RowOverride = Partial<
-  Pick<StagedRow, 'payee' | 'category_id' | 'kind' | 'transfer_account_id'>
+  Pick<StagedRow, 'payee' | 'category_id' | 'kind' | 'transfer_account_id' | 'notes'>
 >;
 
 const getRowKey = (r: CanonicalRow, idx: number): string =>
@@ -108,6 +108,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [syncOpeningBalance, setSyncOpeningBalance] = useState(true);
   const [viewMode, setViewMode] = useState<'all' | 'grouped'>('grouped');
   const [searchFilter, setSearchFilter] = useState('');
+  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
 
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -368,6 +369,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       r =>
         (r.payee ?? '').toLowerCase().includes(q) ||
         r.narration.toLowerCase().includes(q) ||
+        (r.notes ?? '').toLowerCase().includes(q) ||
         r.txn_date.includes(q),
     );
   }, [viewMode, groupedMerchants, stagedRows, searchFilter]);
@@ -553,6 +555,44 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       });
     },
     [persistOverrides],
+  );
+
+  const toggleNoteEditor = useCallback((uid: string) => {
+    setOpenNotes(prev => {
+      const open = !prev[uid];
+      const next = { ...prev };
+      if (open) next[uid] = true; else delete next[uid];
+      return next;
+    });
+  }, []);
+
+  const updateRowNote = useCallback(
+    (uid: string, newNote: string) => {
+      setStagedRows(prev => {
+        const targetRow = prev.find(r => r._uid === uid);
+        const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+        const changes: { idx: number; override: RowOverride }[] = [];
+
+        const next = prev.map((row, idx) => {
+          // All Rows mode: only this row. Unique Merchants mode: every row in
+          // the merchant group (consistent with Payee/Category bulk edits).
+          const isMatch =
+            row._uid === uid ||
+            (viewMode === 'grouped' &&
+              targetKey.length >= 3 &&
+              (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
+              row.kind === targetRow?.kind);
+
+          if (!isMatch) return row;
+          changes.push({ idx, override: { notes: newNote } });
+          return { ...row, notes: newNote };
+        });
+
+        persistOverrides(prev, changes);
+        return next;
+      });
+    },
+    [persistOverrides, viewMode],
   );
 
   const removeStagedRow = useCallback(
@@ -807,7 +847,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   type="search"
                   value={searchFilter}
                   onChange={e => setSearchFilter(e.target.value)}
-                  placeholder="Filter payee or remarks…"
+                  placeholder="Filter payee, remarks, or notes…"
                   className="w-48 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 focus:border-blue-500 focus:outline-none"
                 />
               </div>
@@ -880,9 +920,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                     const rowKind = row.kind ?? (row.amount_minor < 0 ? 'expense' : 'income');
                     const displayAmount =
                       viewMode === 'grouped' ? row._groupTotal : row.amount_minor;
+                    const hasNote = Boolean((row.notes ?? '').trim());
+                    const noteOpen = Boolean(openNotes[row._uid]);
+                    const colSpan = viewMode === 'all' ? 8 : 7;
 
                     return (
-                      <tr key={row._uid} className="hover:bg-gray-800/40">
+                      <Fragment key={row._uid}>
+                        <tr key={row._uid} className="hover:bg-gray-800/40">
                         <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
                           {viewMode === 'grouped' ? (
                             <span className="inline-flex items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300">
@@ -987,6 +1031,19 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         <td className="p-2 text-right">
                           <button
                             type="button"
+                            onClick={() => toggleNoteEditor(row._uid)}
+                            title={hasNote ? 'Edit note' : 'Add note'}
+                            className={`relative rounded px-2 py-1 hover:bg-gray-800 ${
+                              hasNote ? 'text-amber-300' : 'text-gray-500 hover:text-amber-300'
+                            }`}
+                          >
+                            📝
+                            {hasNote ? (
+                              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-400" />
+                            ) : null}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => removeStagedRow(row._uid)}
                             title={
                               viewMode === 'grouped'
@@ -999,6 +1056,26 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                           </button>
                         </td>
                       </tr>
+                      {noteOpen ? (
+                        <tr className="bg-amber-950/15">
+                          <td colSpan={colSpan} className="p-2 pt-0">
+                            <input
+                              type="text"
+                              value={row.notes ?? ''}
+                              onChange={e => updateRowNote(row._uid, e.target.value)}
+                              placeholder={
+                                viewMode === 'grouped'
+                                  ? 'Note applied to all rows in this merchant group'
+                                  : 'Optional note / memo (saved with this transaction)'
+                              }
+                              maxLength={200}
+                              autoFocus
+                              className="w-full rounded border border-amber-700/50 bg-gray-950 px-2.5 py-1.5 text-xs text-amber-100 placeholder-gray-500 focus:border-amber-500 focus:outline-none"
+                            />
+                          </td>
+                        </tr>
+                      ) : null}
+                    </Fragment>
                     );
                   })}
                 </tbody>

@@ -14,6 +14,7 @@ export interface CanonicalRow {
   category_id?: number | null;
   transfer_account_id?: number | null;
   category_hint?: string | null; // internal hint for smart category auto-matching
+  notes?: string | null; // user's optional memo (distinct from bank narration)
 }
 
 export interface ParseFailure {

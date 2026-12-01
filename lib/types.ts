@@ -44,6 +44,7 @@ export interface ImportResult {
 export interface CanonicalRow {
   txn_date: string; amount_minor: number; narration: string;
   payee: string | null; ref: string | null;
+  notes?: string | null;
 }
 export interface CategoryTrendRow { category_id: number | null; name: string; by_month: number[] }
 export interface CategoryTrend { months: string[]; categories: CategoryTrendRow[] }
