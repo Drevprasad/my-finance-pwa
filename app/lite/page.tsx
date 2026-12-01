@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import LiteDashboard from '@/components/LiteDashboard';
+import LiteDashboardLive from '@/components/lite/LiteDashboardLive';
 import { Banner, Card } from '@/components/ui';
 import { getSupabase } from '@/lib/supabase';
 
@@ -39,7 +39,7 @@ export default function LitePage() {
           <p className="text-sm text-gray-400">Loading your account…</p>
         </Card>
       ) : (
-        <LiteDashboard ownerId={userId} readOnly={false} title="My Expenses" />
+        <LiteDashboardLive ownerId={userId} readOnly={false} title="My Expenses" />
       )}
     </div>
   );

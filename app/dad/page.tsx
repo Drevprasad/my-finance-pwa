@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import LiteDashboard from '@/components/LiteDashboard';
+import LiteDashboardLive from '@/components/lite/LiteDashboardLive';
 import { Banner, Card, btn } from '@/components/ui';
 import { getSupabase } from '@/lib/supabase';
 import type { LiteShareRow } from '@/lib/lite/types';
@@ -123,7 +123,7 @@ export default function DadPage() {
           </p>
         </Card>
       ) : (
-        <LiteDashboard ownerId={ownerId} readOnly={true} title="Dad's Expenses (Read-Only)" />
+        <LiteDashboardLive ownerId={ownerId} readOnly={true} title="Dad's Expenses (Read-Only)" />
       )}
     </AppShell>
   );
