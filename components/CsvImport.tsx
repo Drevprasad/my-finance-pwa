@@ -138,8 +138,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       return;
     }
 
+    // Transfer/import targets: active asset & liability accounts (credit cards, loans),
+    // excluding internal system accounts.
     const rows = ((accRes.data ?? []) as Acc[]).filter(
-      a => a.type !== 'income' && a.type !== 'expense' && a.type !== 'equity',
+      a =>
+        (a.type === 'asset' || a.type === 'liability') && a.subtype !== 'system',
     );
     setAccounts(rows);
     if (rows.length > 0) {
@@ -194,12 +197,21 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             (a.subtype === 'investment' || /zerodha|groww|upstox|kuvera|mf|demat/i.test(a.name)),
         )?.id ?? null;
 
+      // Transfer destination candidates: active asset accounts first, then liabilities
+      // (credit cards / loans). System accounts and the source account are excluded.
+      const transferCandidates = accounts.filter(
+        a =>
+          String(a.id) !== accountId &&
+          (a.type === 'asset' || a.type === 'liability') &&
+          a.subtype !== 'system',
+      );
+
       const defaultTransferAcc =
-        accounts.find(
-          a => String(a.id) !== accountId && a.type === 'asset' && a.subtype === 'bank',
+        transferCandidates.find(
+          a => a.type === 'asset' && a.subtype === 'bank',
         )?.id ??
-        accounts.find(a => String(a.id) !== accountId && a.type === 'asset')?.id ??
-        accounts.find(a => String(a.id) !== accountId)?.id ??
+        transferCandidates.find(a => a.type === 'asset')?.id ??
+        transferCandidates.find(a => a.type === 'liability')?.id ??
         null;
 
       return rawRows.map((r, idx) => {
@@ -463,9 +475,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const updateRowKind = useCallback(
     (uid: string, newKind: 'expense' | 'income' | 'transfer') => {
       const defCat = newKind === 'transfer' ? null : pickDefaultCat(categories, newKind);
+      // Prefer an asset counter-account, then a liability (credit card / loan); never the source account.
       const otherAcc =
-        accounts.find(a => String(a.id) !== accountId && a.type === 'asset')?.id ??
-        accounts.find(a => String(a.id) !== accountId)?.id ??
+        accounts.find(
+          a => String(a.id) !== accountId && a.type === 'asset' && a.subtype !== 'system',
+        )?.id ??
+        accounts.find(
+          a => String(a.id) !== accountId && a.type === 'liability' && a.subtype !== 'system',
+        )?.id ??
         null;
 
       setStagedRows(prev => {
@@ -918,7 +935,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                               className="w-full rounded border border-purple-700/70 bg-gray-950 px-2 py-1.5 text-xs text-purple-200"
                             >
                               {accounts
-                                .filter(a => String(a.id) !== accountId)
+                                .filter(
+                                  a =>
+                                    String(a.id) !== accountId &&
+                                    (a.type === 'asset' || a.type === 'liability') &&
+                                    a.subtype !== 'system',
+                                )
                                 .map(a => (
                                   <option key={a.id} value={a.id}>
                                     To: {a.name}
