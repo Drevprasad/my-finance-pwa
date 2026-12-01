@@ -6,20 +6,22 @@ import { daysUntil, dueText, fmtDate, type CardSummary } from '@/lib/creditCard'
 import { formatINR } from '@/lib/money';
 import type { AccountRow, BalanceRow } from '@/lib/types';
 
-type Group = 'bank' | 'card' | 'invest' | 'loan';
+type Group = 'bank' | 'card' | 'invest' | 'fd' | 'loan';
 
 const META: Record<Group, { title: string; label: string; border: string; chip: string; tile: string }> = {
   bank:   { title: 'Cash and bank',  label: 'Bank',        border: 'border-l-sky-500',     chip: 'bg-sky-500/15 text-sky-300',         tile: 'bg-gray-800/60' },
   card:   { title: 'Credit cards',   label: 'Credit card', border: 'border-l-amber-500',   chip: 'bg-amber-500/15 text-amber-300',     tile: 'bg-gradient-to-br from-amber-950/70 via-gray-800/70 to-gray-800/60' },
   invest: { title: 'Investments',    label: 'Investment',  border: 'border-l-emerald-500', chip: 'bg-emerald-500/15 text-emerald-300', tile: 'bg-gradient-to-br from-emerald-950/60 to-gray-800/60' },
+  fd:     { title: 'FD / RD',        label: 'FD / RD',     border: 'border-l-teal-500',    chip: 'bg-teal-500/15 text-teal-300',       tile: 'bg-gradient-to-br from-teal-950/60 to-gray-800/60' },
   loan:   { title: 'Loans',          label: 'Loan',        border: 'border-l-rose-500',    chip: 'bg-rose-500/15 text-rose-300',       tile: 'bg-gradient-to-br from-rose-950/60 to-gray-800/60' },
 };
-const ORDER: Group[] = ['bank', 'card', 'invest', 'loan'];
+const ORDER: Group[] = ['bank', 'fd', 'invest', 'card', 'loan'];
 
 const ICON_PATHS: Record<Group, ReactNode> = {
   bank: <path d="M3 10l9-6 9 6M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18" />,
   card: <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M3 10h18M7 15h3" /></>,
   invest: <path d="M3 17l6-6 4 4 8-8M15 7h6v6" />,
+  fd: <><rect x="4" y="10" width="16" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></>,
   loan: <path d="M4 7h16M4 12h16M4 17h10" />,
 };
 
@@ -37,7 +39,8 @@ function GroupIcon({ g }: { g: Group }) {
 function groupOf(b: BalanceRow): Group {
   if (b.subtype === 'credit_card') return 'card';
   if (b.type === 'liability') return 'loan';
-  if (b.subtype === 'investment' || b.subtype === 'fd') return 'invest';
+  if (b.subtype === 'fd') return 'fd';
+  if (b.subtype === 'investment') return 'invest';
   return 'bank';
 }
 
@@ -112,11 +115,16 @@ export default function AccountCards({ accounts, balances, cards, today }: {
 
   const accById = new Map(accounts.map(a => [a.id, a]));
   const cardById = new Map(cards.map(c => [c.account_id, c]));
-  const groups: Record<Group, BalanceRow[]> = { bank: [], card: [], invest: [], loan: [] };
+  const groups: Record<Group, BalanceRow[]> = { bank: [], card: [], invest: [], fd: [], loan: [] };
   balances.forEach(b => groups[groupOf(b)].push(b));
 
-  const assets = balances.filter(b => b.type === 'asset').reduce((s, b) => s + b.balance_minor, 0);
-  const owed = balances.filter(b => b.type === 'liability').reduce((s, b) => s - b.balance_minor, 0);
+  const activeAssets = balances.filter(b => b.is_active && b.type === 'asset' && b.subtype !== 'system');
+  const sumBy = (pred: (b: BalanceRow) => boolean) =>
+    activeAssets.filter(pred).reduce((s, b) => s + b.balance_minor, 0);
+  const assets = sumBy(() => true);
+  const fdTotal = sumBy(b => b.subtype === 'fd');
+  const investmentTotal = sumBy(b => b.subtype === 'investment');
+  const owed = balances.filter(b => b.is_active && b.type === 'liability').reduce((s, b) => s - b.balance_minor, 0);
 
   return (
     <div className="flex flex-col gap-5">
@@ -124,6 +132,8 @@ export default function AccountCards({ accounts, balances, cards, today }: {
         <Stat label="Net worth" minor={assets - owed} strong />
         <Stat label="Assets" minor={assets} />
         <Stat label="Owed (cards and loans)" minor={owed} />
+        <Stat label="FD / RD" minor={fdTotal} />
+        <Stat label="Investments (cost)" minor={investmentTotal} />
       </div>
 
       {ORDER.filter(g => groups[g].length > 0).map(g => {
