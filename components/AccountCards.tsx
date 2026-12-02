@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 
 import { daysUntil, dueText, fmtDate, type CardSummary } from '@/lib/creditCard';
 import { formatINR } from '@/lib/money';
-import type { AccountRow, BalanceRow } from '@/lib/types';
+import type { AccountRow, AccountSubtype, BalanceRow } from '@/lib/types';
 
 type Group = 'bank' | 'card' | 'invest' | 'fd' | 'loan';
 
@@ -25,12 +25,28 @@ const ICON_PATHS: Record<Group, ReactNode> = {
   loan: <path d="M4 7h16M4 12h16M4 17h10" />,
 };
 
-function GroupIcon({ g }: { g: Group }) {
+/* Subtype-specific icons / labels. A missing entry falls back to the group's. */
+const SUBTYPE_ICON: Partial<Record<AccountSubtype, ReactNode>> = {
+  cash:   <><rect x="2" y="7" width="20" height="11" rx="2" /><circle cx="12" cy="12.5" r="2.5" /><path d="M6 10v6M18 10v6" /></>,
+  wallet: <><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M3 11h18" /><rect x="15" y="12.5" width="6" height="4" rx="1" /></>,
+};
+
+const SUBTYPE_LABEL: Partial<Record<AccountSubtype, string>> = {
+  bank: 'Bank', cash: 'Cash', wallet: 'Wallet', investment: 'Investment',
+  fd: 'FD / RD', credit_card: 'Credit card', loan: 'Loan', other: 'Other',
+};
+
+function subtypeLabel(b: BalanceRow, g: Group): string {
+  return SUBTYPE_LABEL[b.subtype] ?? META[g].label;
+}
+
+function GroupIcon({ g, subtype }: { g: Group; subtype?: AccountSubtype }) {
+  const icon = (subtype && SUBTYPE_ICON[subtype]) || ICON_PATHS[g];
   return (
     <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${META[g].chip}`} aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
            strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
-        {ICON_PATHS[g]}
+        {icon}
       </svg>
     </span>
   );
@@ -108,8 +124,16 @@ function CardInfo({ owed, acc, card, today }: {
   );
 }
 
-export default function AccountCards({ accounts, balances, cards, today }: {
-  accounts: AccountRow[]; balances: BalanceRow[]; cards: CardSummary[]; today: string | null;
+export default function AccountCards({
+  accounts, balances, cards, today, selectedAccountId = null, onSelectAccountId,
+}: {
+  accounts: AccountRow[];
+  balances: BalanceRow[];
+  cards: CardSummary[];
+  today: string | null;
+  selectedAccountId?: number | null;
+  /** Click-to-filter: called with the balance/account id when a card is activated. */
+  onSelectAccountId?: (id: number) => void;
 }) {
   if (balances.length === 0) return null;
 
@@ -122,6 +146,7 @@ export default function AccountCards({ accounts, balances, cards, today }: {
   const sumBy = (pred: (b: BalanceRow) => boolean) =>
     activeAssets.filter(pred).reduce((s, b) => s + b.balance_minor, 0);
   const assets = sumBy(() => true);
+  const cashBankTotal = sumBy(b => b.subtype === 'bank' || b.subtype === 'cash' || b.subtype === 'wallet');
   const fdTotal = sumBy(b => b.subtype === 'fd');
   const investmentTotal = sumBy(b => b.subtype === 'investment');
   const owed = balances.filter(b => b.is_active && b.type === 'liability').reduce((s, b) => s - b.balance_minor, 0);
@@ -134,6 +159,7 @@ export default function AccountCards({ accounts, balances, cards, today }: {
         <Stat label="Owed (cards and loans)" minor={owed} />
         <Stat label="FD / RD" minor={fdTotal} />
         <Stat label="Investments (cost)" minor={investmentTotal} />
+        <Stat label="Cash & Bank" minor={cashBankTotal} />
       </div>
 
       {ORDER.filter(g => groups[g].length > 0).map(g => {
@@ -147,13 +173,33 @@ export default function AccountCards({ accounts, balances, cards, today }: {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {groups[g].map(b => {
                 const shown = b.type === 'liability' ? -b.balance_minor : b.balance_minor;
+                const isSelected = selectedAccountId === b.id;
+                const clickable = !!onSelectAccountId;
                 return (
-                  <div key={b.id} className={`min-w-0 rounded-xl border border-l-4 border-gray-800 ${m.border} ${m.tile} p-4`}>
+                  <div
+                    key={b.id}
+                    role={clickable ? 'button' : undefined}
+                    tabIndex={clickable ? 0 : undefined}
+                    aria-pressed={clickable ? isSelected : undefined}
+                    aria-label={clickable ? `Filter transactions by ${b.name}` : undefined}
+                    onClick={clickable ? () => onSelectAccountId!(b.id) : undefined}
+                    onKeyDown={clickable ? (e => {
+                      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAccountId!(b.id); }
+                    }) : undefined}
+                    className={`min-w-0 rounded-xl border border-l-4 border-gray-800 text-left ${m.border} ${m.tile} ${
+                      clickable
+                        ? 'cursor-pointer transition hover:border-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500'
+                        : ''
+                    } ${isSelected ? 'border-blue-600 ring-2 ring-blue-500/60' : ''} p-4`}
+                  >
                     <div className="flex items-center gap-3">
-                      <GroupIcon g={g} />
+                      <GroupIcon g={g} subtype={b.subtype} />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-medium text-gray-100">{b.name}</div>
-                        <div className="text-[11px] text-gray-400">{m.label}</div>
+                        <div className="text-[11px] text-gray-400">
+                          {subtypeLabel(b, g)}
+                          {isSelected ? <span className="ml-2 font-semibold text-blue-300">· filtering</span> : null}
+                        </div>
                       </div>
                     </div>
                     <div className="tabular mt-3 truncate text-xl font-bold text-white">

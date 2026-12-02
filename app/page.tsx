@@ -7,8 +7,11 @@ import EditTxnModal from '@/components/EditTxnModal';
 import AccountCards from '@/components/AccountCards';
 import type { CardSummary } from '@/lib/creditCard';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
-import { rangeFor, type RangeKey } from '@/lib/dates';
-import { formatINRSigned, parseMoneyToMinor } from '@/lib/money';
+import {
+  addDaysISO, endOfMonthISO, longDateLabel, monthYearLabel, shortMonthLabel,
+  startOfMonthISO, startOfYearISO, type DateRange, type RangeKey,
+} from '@/lib/dates';
+import { formatINR, formatINRSigned, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type {
   AccountRow, BalanceRow, CategoryRow, TxnRow,
@@ -39,10 +42,29 @@ export default function Home() {
 
   const today = useToday();
   const [timeRange, setTimeRange] = useState<RangeKey>('monthly');
-  const range = useMemo(
-    () => (today ? rangeFor(timeRange, today) : null),
-    [today, timeRange],
-  );
+  // Shifted period anchor (null = current period, i.e. "today").
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const anchorIso = anchor ?? today ?? '';
+
+  const range: DateRange | null = useMemo(() => {
+    if (!today) return null;
+    if (timeRange === 'all') return { from: null, to: null, label: 'All time' };
+    return periodRangeFor(timeRange, anchorIso, today);
+  }, [today, timeRange, anchorIso]);
+
+  const atCurrentPeriod = today ? isCurrentPeriod(timeRange, anchorIso, today) : true;
+  const stepPeriod = useCallback((dir: 1 | -1) => {
+    if (!today) return;
+    const next = shiftAnchor(timeRange, anchorIso, dir);
+    // Clamp: never step into a future period. (Monthly/next lands on the 1st of
+    // next month, which is > today, so this is what disables the forward edge.)
+    if (next > today) return;
+    setAnchor(next);
+  }, [today, timeRange, anchorIso]);
+  const pickRange = (k: RangeKey) => {
+    setTimeRange(k);
+    setAnchor(null); // switching granularity always resets the anchor to today
+  };
 
   // Filter & Sort state
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
@@ -50,7 +72,7 @@ export default function Home() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingTxn, setEditingTxn] = useState<TxnRow | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
- 
+  const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null); // click-to-filter from account cards
 
   // Quick add
   const [txnType, setTxnType] = useState<TxnType>('expense');
@@ -74,10 +96,10 @@ export default function Home() {
     if (today) setTxnDate(prev => prev || today);
   }, [today]);
 
-  // Bulk selection must never include rows hidden by the current filter/search.
+  // Bulk selection must never include rows hidden by the current filter/search/account.
   useEffect(() => {
     setSelectedIds([]);
-  }, [kindFilter, searchQuery]);
+  }, [kindFilter, searchQuery, selectedAccountId]);
 
   useEffect(() => {
     if (txnType === 'transfer') return;
@@ -184,6 +206,9 @@ export default function Home() {
       // 1. Filter by kind
       if (kindFilter !== 'all' && t.kind !== kindFilter) return false;
 
+      // 0. Filter by the account clicked on in the cards
+      if (selectedAccountId !== null && !t.postings.some(p => p.account_id === selectedAccountId)) return false;
+
       // 2. Filter by search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -217,7 +242,26 @@ export default function Home() {
       }
       return 0;
     });
-  }, [txns, kindFilter, sortBy, sortDir, catNameById, searchQuery]);
+  }, [txns, kindFilter, sortBy, sortDir, catNameById, searchQuery, selectedAccountId]);
+
+  // Period totals (transfers excluded from In/Out, matching the In/Out semantics).
+  const periodTotals = useMemo(() => {
+    let income = 0, expense = 0;
+    for (const t of txns) {
+      if (t.kind === 'transfer') continue;
+      const leg = t.postings.find(p => p.accounts?.type !== 'expense' && p.accounts?.type !== 'income');
+      const amt = Math.abs(leg?.amount_minor ?? 0);
+      if (t.kind === 'income') income += amt;
+      else expense += amt;
+    }
+    return { income, expense, net: income - expense };
+  }, [txns]);
+
+  const selectedAccName = accounts.find(a => a.id === selectedAccountId)?.name ?? null;
+  const prevPeriodLabel = today
+    ? periodRangeFor(timeRange, shiftAnchor(timeRange, anchorIso, -1), today).label
+    : '';
+
   const handleQuickAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatus(null);
@@ -327,7 +371,7 @@ export default function Home() {
         <button
           key={k}
           type="button"
-          onClick={() => setTimeRange(k)}
+          onClick={() => pickRange(k)}
           className={`min-h-9 shrink-0 whitespace-nowrap rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
             timeRange === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
           }`}
@@ -338,12 +382,54 @@ export default function Home() {
     </div>
   );
     
+  const stepperControl = timeRange !== 'all' && today ? (
+    <div className="hide-scrollbar flex max-w-full items-center gap-1 rounded-lg border border-gray-800 bg-gray-950/60 p-1">
+      <button
+        type="button"
+        onClick={() => stepPeriod(-1)}
+        aria-label={`Previous ${timeRange} period`}
+        className="min-h-9 min-w-9 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white"
+      >
+        ‹
+      </button>
+      <span className="min-w-0 truncate px-1 text-xs font-semibold text-gray-200">
+        {periodLabelFor(timeRange, anchorIso)}
+      </span>
+      <button
+        type="button"
+        onClick={() => stepPeriod(1)}
+        disabled={atCurrentPeriod}
+        aria-label={`Next ${timeRange} period`}
+        className="min-h-9 min-w-9 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        ›
+      </button>
+      {atCurrentPeriod ? null : (
+        <button
+          type="button"
+          onClick={() => setAnchor(null)}
+          className="min-h-9 shrink-0 rounded-md px-2 text-xs font-semibold text-blue-300 hover:text-white"
+        >
+          Today
+        </button>
+      )}
+    </div>
+  ) : null;
+
   return (
-    <AppShell title="Dashboard" subtitle={range?.label ?? 'Loading…'} actions={rangePills}>
+    <AppShell
+      title="Dashboard"
+      subtitle={range?.label ?? 'Loading…'}
+      actions={<>{rangePills}{stepperControl}</>}
+    >
       {status ? <div className="mb-4"><Banner kind={status.kind}>{status.msg}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
-        <AccountCards accounts={accounts} balances={balances} cards={cards} today={today} />
+        <AccountCards
+          accounts={accounts} balances={balances} cards={cards} today={today}
+          selectedAccountId={selectedAccountId}
+          onSelectAccountId={id => setSelectedAccountId(prev => (prev === id ? null : id))}
+        />
 
         <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
           <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
@@ -470,6 +556,24 @@ export default function Home() {
                   ) : null}
                 </div>
 
+                {/* Period summary (transfers excluded from In/Out) */}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+                  <span>In: <span className="tabular font-semibold text-emerald-300">{formatINR(periodTotals.income)}</span></span>
+                  <span>Out: <span className="tabular font-semibold text-red-300">{formatINR(periodTotals.expense)}</span></span>
+                  <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
+                  {selectedAccountId !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAccountId(null)}
+                      aria-label="Clear account filter"
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-blue-700 bg-blue-950/40 px-2.5 font-semibold text-blue-200 hover:text-white"
+                    >
+                      Account: {selectedAccName ?? 'account'}
+                      <span aria-hidden className="text-gray-300">×</span>
+                    </button>
+                  ) : null}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   {/* Type toggle: All / Expense / Income / Transfer */}
                   <div className="flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
@@ -524,7 +628,22 @@ export default function Home() {
               {isLoading ? (
                 <div className="p-8 text-center text-sm text-gray-500">Loading secure ledger…</div>
               ) : visibleTxns.length === 0 ? (
-                <div className="p-8 text-center text-sm text-gray-500">No transactions match this filter.</div>
+                kindFilter === 'all' && !searchQuery.trim() && selectedAccountId === null && timeRange !== 'all' ? (
+                  <div className="p-8 text-center text-sm text-gray-500">
+                    <p>No transactions in {range?.label ?? 'this period'}.</p>
+                    {today ? (
+                      <button
+                        type="button"
+                        onClick={() => stepPeriod(-1)}
+                        className={btn('neutral', 'mt-3 text-xs')}
+                      >
+                        View {prevPeriodLabel} →
+                      </button>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div className="p-8 text-center text-sm text-gray-500">No transactions match this filter.</div>
+                )
               ) : (
                 <>
                   <ul className="divide-y divide-gray-800 sm:hidden">
@@ -677,6 +796,102 @@ export default function Home() {
       />
     </AppShell>
   );
+}
+
+/* ---------------- Period stepper helpers (pure, locale-independent) ---------------- */
+
+function weeklyLabel(from: string, to: string): string {
+  const day = (iso: string) => Number(iso.slice(8, 10));
+  if (from.slice(0, 7) === to.slice(0, 7)) {
+    const mon = shortMonthLabel(from).split(' ')[0];
+    return `${day(from)}–${day(to)} ${mon} ${to.slice(0, 4)}`;
+  }
+  return `${day(from)} ${shortMonthLabel(from)} – ${day(to)} ${shortMonthLabel(to)}`;
+}
+
+/** Compact label shown between ‹ and ›. */
+function periodLabelFor(key: RangeKey, anchor: string): string {
+  switch (key) {
+    case 'daily': return longDateLabel(anchor);
+    case 'weekly': return weeklyLabel(addDaysISO(anchor, -6), anchor);
+    case 'monthly': return shortMonthLabel(anchor);
+    case 'yearly': return anchor.slice(0, 4);
+    case 'all':
+    default: return 'All';
+  }
+}
+
+/**
+ * Range for a shifted period. Current periods stay "to date" (partial),
+ * past periods cover the whole period (e.g. all of November 2026).
+ */
+function periodRangeFor(key: RangeKey, anchor: string, today: string): DateRange {
+  switch (key) {
+    case 'daily':
+      return { from: anchor, to: anchor, label: longDateLabel(anchor) };
+    case 'weekly': {
+      const from = addDaysISO(anchor, -6);
+      return {
+        from,
+        to: anchor,
+        label: anchor >= today ? 'Last 7 days (incl. today)' : weeklyLabel(from, anchor),
+      };
+    }
+    case 'monthly': {
+      const current = startOfMonthISO(anchor) === startOfMonthISO(today);
+      return {
+        from: startOfMonthISO(anchor),
+        to: current ? today : endOfMonthISO(anchor),
+        label: current ? `${monthYearLabel(anchor)} · month to date` : monthYearLabel(anchor),
+      };
+    }
+    case 'yearly': {
+      const year = anchor.slice(0, 4);
+      const current = year === today.slice(0, 4);
+      return {
+        from: startOfYearISO(anchor),
+        to: current ? today : `${year}-12-31`,
+        label: current ? `${year} · year to date` : year,
+      };
+    }
+    case 'all':
+    default:
+      return { from: null, to: null, label: 'All time' };
+  }
+}
+
+/** Move the anchor by one period in the given granularity. */
+function shiftAnchor(key: RangeKey, anchor: string, dir: 1 | -1): string {
+  switch (key) {
+    case 'daily': return addDaysISO(anchor, dir);
+    case 'weekly': return addDaysISO(anchor, dir * 7);
+    case 'monthly':
+      return dir < 0
+        ? addDaysISO(startOfMonthISO(anchor), -1)          // last day of previous month
+        : startOfMonthISO(addDaysISO(endOfMonthISO(anchor), 1)); // first day of next month
+    case 'yearly': {
+      const y = Number(anchor.slice(0, 4));
+      return dir < 0 ? `${y - 1}-12-31` : `${y + 1}-01-01`;
+    }
+    case 'all':
+    default:
+      return anchor;
+  }
+}
+
+function isCurrentPeriod(key: RangeKey, anchor: string, today: string): boolean {
+  switch (key) {
+    case 'daily':
+    case 'weekly':
+      return anchor >= today;
+    case 'monthly':
+      return startOfMonthISO(anchor) === startOfMonthISO(today);
+    case 'yearly':
+      return anchor.slice(0, 4) === today.slice(0, 4);
+    case 'all':
+    default:
+      return true;
+  }
 }
 
 function PostingAmounts({
