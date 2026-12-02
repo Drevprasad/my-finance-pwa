@@ -15,6 +15,7 @@ export interface CanonicalRow {
   transfer_account_id?: number | null;
   category_hint?: string | null; // internal hint for smart category auto-matching
   notes?: string | null; // user's optional memo (distinct from bank narration)
+  is_card_payment?: boolean; // Cr. row in a CC statement that is a card bill payment
 }
 
 export interface ParseFailure {
@@ -27,6 +28,17 @@ export interface ParseReport {
   failed: ParseFailure[];
   opening_balance_minor: number | null;
   closing_balance_minor: number | null;
+  card_meta?: CardMeta | null; // ICICI CC statement preamble metadata (null for non-CC CSVs)
+}
+
+/** Preamble metadata extracted from an ICICI Credit Card statement CSV. */
+export interface CardMeta {
+  statement_date: string | null; // YYYY-MM-DD
+  statement_day: number | null;  // 1–31
+  due_date: string | null;       // YYYY-MM-DD
+  due_day: number | null;        // 1–31
+  credit_limit_minor: number | null;
+  total_due_minor: number | null;
 }
 
 const DATE_HEADERS = /^(txn\s*date|transaction\s*date|value\s*date|date|posting\s*date)$/i;
@@ -37,7 +49,7 @@ const CREDIT_HEADERS = /^(deposit\s*amount(\s*\(inr\))?|credit(\s*amount)?|cr|de
 const AMOUNT_HEADERS = /^(amount(\s*\(inr\))?|txn\s*amount|transaction\s*amount)$/i;
 const TYPE_HEADERS = /^(cr\s*\/?\s*dr|dr\s*\/?\s*cr|type|txn\s*type|indicator)$/i;
 const BALANCE_HEADERS = /^(balance(\s*\(inr\))?|closing\s*balance(\s*\(inr\))?|running\s*balance(\s*\(inr\))?|available\s*balance|bal)$/i;
-const REF_HEADERS = /^(chq\.?\s*\/?\s*ref\.?\s*no\.?|cheque\s*number|reference(\s*no\.?)?|ref\s*no|utr|cheque\s*no|txn\s*id)$/i;
+const REF_HEADERS = /^(chq\.?\s*\/?\s*ref\.?\s*no\.?|cheque\s*number|reference(\s*(no\.?|number))?|ref\s*no|utr|cheque\s*no|txn\s*id)$/i;
 const ROW_NO_HEADERS = /^(s\.?\s*no\.?|sr\.?\s*no\.?|serial\s*no\.?|#)$/i;
 const CATEGORY_HEADERS = /^(category|category\s*name)$/i;
 
@@ -62,6 +74,23 @@ export function parseSignedBalanceCell(raw: string | undefined | null): number |
   const absMinor = Math.abs(minor);
   if (isDr && !isCr) return -absMinor;
   return absMinor;
+}
+
+/** Cr. rows in ICICI CC statements that are card bill payments (already visible in the Bank CSV). */
+const CARD_PAYMENT_RE = /(\bAUTODEBIT\s*PAYMENT\s*RECD|PAYMENT\s*RECEIVED|NEFT\s*PAYMENT|BBPS\s*PAYMENT|CREDIT\s*CARD\s*(BILL\s*)?PAYMENT|\bCC\s*PAYMENT\b)/i;
+
+/** Clean an ICICI Credit Card `Details` cell into a merchant name: collapse extra
+ * spaces, strip trailing amount fragments ("INR 499.00"), long digit runs (RRN /
+ * masked card numbers), trailing `-CITY` suffixes, and domain suffixes. */
+function cleanMerchantName(raw: string): string {
+  let s = raw.replace(/\s+/g, ' ').trim();
+  s = s.replace(/\b(INR|Rs\.?)\s*\d+(\.\d+)?\b/gi, ' ');
+  s = s.replace(/\d{4,}/g, ' ');
+  s = s.replace(/-+\s*[A-Z]{2,}\s*$/, ''); // trailing "-CITY"
+  s = s.replace(/\.(com|co\.in|in|net|org)\b/gi, ' ');
+  s = s.replace(/[\/\s-]+$/g, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
 }
 
 function toTitleCase(str: string): string {
@@ -492,6 +521,64 @@ function normalizeDate(raw: string): string | null {
   return null;
 }
 
+function parseCardMetaMoney(raw: string): number | null {
+  const s = raw.replace(/\b(inr|rs\.?)\b/gi, '').trim();
+  if (!s) return null;
+  try {
+    return Math.abs(parseMoneyToMinor(s));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scans the preamble rows above the CC transaction header for label/value pairs.
+ * Merged-cell gaps (`,,,,`) mean each row carries multiple label/value pairs in
+ * non-adjacent cells (e.g. `Previous Balance,,,,INR 1636.2,,,,Statement Date,,,,15-11-2026`),
+ * so we collect all non-empty cells per row and scan every consecutive pair.
+ */
+function extractCardMeta(preambleRows: string[][]): CardMeta | null {
+  const labelValue = new Map<string, string>();
+  for (const row of preambleRows) {
+    const cells = row
+      .map(c => c.replace(/^["']|["']$/g, '').trim())
+      .filter(Boolean);
+    for (let i = 0; i < cells.length - 1; i++) {
+      const label = cells[i].toLowerCase().replace(/[:\s]+/g, ' ').trim();
+      if (!labelValue.has(label)) labelValue.set(label, cells[i + 1]);
+    }
+  }
+
+  const get = (...labels: string[]) => {
+    for (const l of labels) {
+      const v = labelValue.get(l);
+      if (v) return v;
+    }
+    return null;
+  };
+
+  const statement_date = normalizeDate(get('statement date') ?? '');
+  const due_date = normalizeDate(get('payment due date', 'due date') ?? '');
+  const credit_limit_minor = parseCardMetaMoney(get('total credit limit', 'credit limit') ?? '');
+  const total_due_minor = parseCardMetaMoney(get('total amount due') ?? '');
+
+  if (!statement_date && !due_date && credit_limit_minor === null && total_due_minor === null) {
+    return null;
+  }
+
+  const dayOf = (iso: string | null): number | null =>
+    iso ? Math.min(31, Math.max(1, Number(iso.slice(8, 10)))) : null;
+
+  return {
+    statement_date,
+    statement_day: dayOf(statement_date),
+    due_date,
+    due_day: dayOf(due_date),
+    credit_limit_minor,
+    total_due_minor,
+  };
+}
+
 export async function parseBankCsv(file: File): Promise<ParseReport> {
   const text = await file.text();
   const allRows = tokenizeCsv(text);
@@ -499,6 +586,9 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
   const parsedRows: (CanonicalRow & { _rawIndex: number })[] = [];
 
   let headerRowIdx = -1;
+  let headerCleanCols: string[] = [];
+  let preambleText = '';
+  let preambleRows: string[][] = [];
   let colMap = {
     date: -1,
     narr: -1,
@@ -523,6 +613,9 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
 
     if (anyDateIdx !== -1 && narrIdx !== -1) {
       headerRowIdx = i;
+      headerCleanCols = cleanCols;
+      preambleRows = allRows.slice(0, i);
+      preambleText = preambleRows.map(r => r.join(' ')).join('\n');
       colMap = {
         date: anyDateIdx,
         narr: narrIdx,
@@ -544,12 +637,33 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
     throw new Error('Could not find valid transaction headers (Date & Narration/Remarks) in CSV.');
   }
 
+  // ICICI Credit Card statement: `Transaction Date` + `Details` + `Amount (INR)` +
+  // `Reference Number`, with a preamble (VIEW LAST STATEMENT / Total Amount Due) and
+  // no running balance / separate debit & credit columns. Columns sit in merged-cell
+  // gaps (`,,,,`), so indices come from the trimmed header row above.
+  const isICICIccStatement =
+    colMap.debit === -1 &&
+    colMap.credit === -1 &&
+    colMap.balance === -1 &&
+    colMap.amount !== -1 &&
+    (headerCleanCols.some(c => /^reference\s*number$/i.test(c)) ||
+      /total\s*amount\s*due|view\s*last\s*statement/i.test(preambleText));
+
   for (let i = headerRowIdx + 1; i < allRows.length; i++) {
     const r = allRows[i];
     const rowNum = i + 1;
 
     const joinedRowText = r.join(' ').trim();
     if (/legends?\s+used\s+in\s+account\s+statement/i.test(joinedRowText)) {
+      break;
+    }
+    // CC statement tail: statement summary rows are not transactions.
+    if (
+      isICICIccStatement &&
+      /total\s*amount\s*due|minimum\s*amount\s*due|total\s*payable|closing\s*balance|closure\s*balance/i.test(
+        joinedRowText,
+      )
+    ) {
       break;
     }
 
@@ -589,6 +703,11 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
 
     // Stitch ICICI multi-line wrapped narrations
     if (!txn_date) {
+      if (isICICIccStatement) {
+        // CC statements have no multi-line wrapped narrations; blank/comma-only
+        // rows and summary tails are skipped silently.
+        continue;
+      }
       if (amount_minor === null || amount_minor === 0) {
         if (rawNarr && parsedRows.length > 0) {
           const prev = parsedRows[parsedRows.length - 1];
@@ -627,18 +746,41 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
 
     const smart = analyzeIndianNarration(rawNarr, amount_minor);
 
+    let payee = explicitPayee || smart.payee;
+    let rule_key = smart.rule_key;
+    let kind = smart.kind;
+    let category_hint = smart.category_hint;
+    let is_card_payment: boolean | undefined;
+
+    if (isICICIccStatement) {
+      // Amount cell carries Dr./Cr. suffix → signed amount already parsed:
+      //   "34999 Dr." → -3499900 (expense), "1636.2 Cr." → +163620 (income).
+      // CC statements have no per-row running balance, so balance_minor stays null.
+      const merchant = cleanMerchantName(rawNarr);
+      const isCardPayment = amount_minor > 0 && CARD_PAYMENT_RE.test(rawNarr);
+      is_card_payment = isCardPayment;
+      payee = isCardPayment ? 'Card Bill Payment' : toTitleCase(merchant) || smart.payee;
+      rule_key = isCardPayment
+        ? 'CARD BILL PAYMENT'
+        : merchant.toUpperCase().replace(/\d{4,}/g, '').replace(/\s+/g, ' ').trim().slice(0, 28) ||
+          smart.rule_key;
+      kind = isCardPayment ? 'transfer' : amount_minor < 0 ? 'expense' : 'income';
+      category_hint = isCardPayment ? 'credit card|bills|transfer' : smart.category_hint;
+    }
+
     parsedRows.push({
       _rawIndex: i,
       row_no,
       txn_date,
       narration: rawNarr,
-      payee: explicitPayee || smart.payee,
+      payee,
       amount_minor,
       balance_minor,
       ref: explicitRef || smart.ref,
-      rule_key: smart.rule_key,
-      kind: smart.kind,
-      category_hint: smart.category_hint,
+      rule_key,
+      kind,
+      category_hint,
+      is_card_payment,
     });
   }
 
@@ -677,6 +819,7 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
     failed,
     opening_balance_minor,
     closing_balance_minor,
+    card_meta: isICICIccStatement ? extractCardMeta(preambleRows) : null,
   };
 }
 

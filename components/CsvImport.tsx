@@ -9,6 +9,7 @@ import {
   type CanonicalRow,
   type ParseReport,
 } from '@/lib/csv';
+import { fmtDate } from '@/lib/creditCard';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type { CategoryRow, ImportResult, RuleRow } from '@/lib/types';
@@ -23,6 +24,13 @@ interface Acc {
 
 interface StagedRow extends CanonicalRow {
   _uid: string;
+}
+
+interface CardSetting {
+  id: number;
+  statement_day: number | null;
+  due_day: number | null;
+  credit_limit_minor: number | null;
 }
 
 type RowOverride = Partial<
@@ -103,6 +111,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [fileName, setFileName] = useState('statement.csv');
 
   const [report, setReport] = useState<ParseReport | null>(null);
+  const [cardSettings, setCardSettings] = useState<Record<number, CardSetting>>({});
+  const [saveCardMeta, setSaveCardMeta] = useState(false);
   const [stagedRows, setStagedRows] = useState<StagedRow[]>([]);
   const [showStaging, setShowStaging] = useState(false);
   const [syncOpeningBalance, setSyncOpeningBalance] = useState(true);
@@ -116,7 +126,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
   const loadMeta = useCallback(async () => {
     const db = supabase();
-    const [accRes, catRes, ruleRes] = await Promise.all([
+    const [accRes, catRes, ruleRes, cardSetRes] = await Promise.all([
       db
         .from('account_balances')
         .select('id,name,type,subtype,balance_minor')
@@ -132,6 +142,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         .select('id,name,search_term,payee_name,category_id,priority,is_active')
         .eq('is_active', true)
         .order('priority'),
+      db
+        .from('accounts')
+        .select('id,statement_day,due_day,credit_limit_minor')
+        .eq('is_active', true),
     ]);
 
     if (accRes.error) {
@@ -151,6 +165,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     }
     setCategories((catRes.data ?? []) as CategoryRow[]);
     setRules((ruleRes.data ?? []) as RuleRow[]);
+
+    const cMap: Record<number, CardSetting> = {};
+    ((cardSetRes.data ?? []) as CardSetting[]).forEach(a => {
+      cMap[a.id] = a;
+    });
+    setCardSettings(cMap);
   }, []);
 
   useEffect(() => {
@@ -353,6 +373,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [stagedRows]);
 
+  // ICICI CC statements: Cr. rows that are card bill payments (likely already
+  // present in the Bank CSV as ATD/Auto Debit CC debit rows).
+  const cardPaymentCount = useMemo(
+    () => stagedRows.filter(r => r.is_card_payment).length,
+    [stagedRows],
+  );
+
   const visibleRows = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
     const base =
@@ -390,6 +417,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         const parsed = await parseBankCsv(file);
         setReport(parsed);
 
+        // CC statements carry statement/due day + limit in the preamble — offer to save.
+        setSaveCardMeta(
+          Boolean(
+            parsed.card_meta &&
+            selectedAccount?.subtype === 'credit_card' &&
+            !cardSettings[Number(accountId)]?.statement_day,
+          ),
+        );
+
         if (!parsed.rows.length) {
           setError('No importable rows found in CSV. Check the parse errors below.');
           return;
@@ -412,7 +448,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [accountId, applyRulesToRows, rules, categories, selectedAccount],
+    [accountId, applyRulesToRows, rules, categories, selectedAccount, cardSettings],
   );
 
   const updateRowPayee = useCallback(
@@ -658,7 +694,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
       // 2. Commit staged transactions
       const payload: CanonicalRow[] = stagedRows.map(
-        ({ _uid, category_hint, row_no, ...rest }) => rest,
+        ({ _uid, category_hint, row_no, is_card_payment, ...rest }) => rest,
       );
       const { data, error: rpcErr } = await db.rpc('import_statement', {
         p_account_id: targetAccId,
@@ -668,6 +704,24 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       });
 
       if (rpcErr) throw new Error(rpcErr.message);
+
+      // Save card metadata (statement day / due day / credit limit) from the CC preamble.
+      const cm = report?.card_meta;
+      if (saveCardMeta && cm && selectedAccount?.subtype === 'credit_card') {
+        const patch: Record<string, number> = {};
+        if (cm.statement_day != null) patch.statement_day = cm.statement_day;
+        if (cm.due_day != null) patch.due_day = cm.due_day;
+        if (cm.credit_limit_minor != null) patch.credit_limit_minor = cm.credit_limit_minor;
+        if (Object.keys(patch).length > 0) {
+          const { error: metaErr } = await db
+            .from('accounts')
+            .update(patch)
+            .eq('id', targetAccId);
+          if (metaErr) {
+            throw new Error(`Statement imported, but card details update failed: ${metaErr.message}`);
+          }
+        }
+      }
 
       setResult(data as ImportResult);
       setShowStaging(false);
@@ -894,6 +948,41 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               </div>
             </div>
 
+            {report?.card_meta && selectedAccount?.subtype === 'credit_card' ? (
+              <div className="border-b border-gray-800 bg-sky-950/25 px-4 py-2 text-[11px] text-sky-200">
+                <label className="flex flex-wrap cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={saveCardMeta}
+                    onChange={e => setSaveCardMeta(e.target.checked)}
+                    className="rounded border-gray-600 bg-gray-950 text-sky-500"
+                  />
+                  <span className="font-medium text-sky-100">
+                    {cardSettings[Number(accountId)]?.statement_day
+                      ? 'Update card details from statement'
+                      : 'Save card details to this card'}
+                  </span>
+                  <span className="font-mono text-sky-300">
+                    Statement day: {report.card_meta.statement_day ?? '—'} · Due day:{' '}
+                    {report.card_meta.due_day ?? '—'}
+                    {report.card_meta.due_date ? ` (Due ${fmtDate(report.card_meta.due_date)})` : ''}
+                    {report.card_meta.credit_limit_minor != null
+                      ? ` · Limit: ${formatINR(report.card_meta.credit_limit_minor)}`
+                      : ''}
+                    {report.card_meta.total_due_minor != null
+                      ? ` · Total due: ${formatINR(report.card_meta.total_due_minor)}`
+                      : ''}
+                  </span>
+                </label>
+              </div>
+            ) : null}
+
+            {cardPaymentCount > 0 ? (
+              <div className="border-b border-gray-800 bg-amber-950/20 px-4 py-1.5 text-[11px] text-amber-300">
+                {cardPaymentCount} card bill payment row(s) detected — remove already-imported ones with ✕ (they usually appear as “ATD/Auto Debit CC” in the Bank CSV) to avoid duplicates.
+              </div>
+            ) : null}
+
             {/* Staging Table */}
             <div className="flex-1 overflow-auto p-3 sm:p-4">
               <table className="w-full min-w-[1020px] border-collapse text-left text-xs">
@@ -949,6 +1038,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                           <div className="max-w-md break-all leading-relaxed">
                             {row.narration}
                           </div>
+                          {row.is_card_payment ? (
+                            <span
+                              className="mt-1 inline-block rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-normal font-mono text-amber-300"
+                              title="Card payment — remove with × if already imported from Bank CSV to avoid duplicate"
+                            >
+                              Card payment — remove with × if already imported from Bank CSV to avoid duplicate
+                            </span>
+                          ) : null}
                         </td>
                         <td className="p-2">
                           <select
