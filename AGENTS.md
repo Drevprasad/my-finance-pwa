@@ -71,3 +71,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - There are two schema files (`database/database_schema.sql` and `database-schema.sql`) and two migration folders (`database/migrations` and `supabase/migrations`). Ask the user which is current before editing any of them.
 - Only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are used, so security depends on RLS policies. Never weaken or remove RLS policies without asking.
 - Baseline `npx tsc --noEmit` is clean; any error after an edit was introduced by the edit.
+- Baseline `npm run lint` reports 23 problems (18 errors, 5 warnings), all pre-existing, mostly `react-hooks/set-state-in-effect` plus issues in `components/lite/*` and `lib/csv.ts`. Do not fix them unless asked. After an edit, compare against this baseline and only report problems on lines you changed.
