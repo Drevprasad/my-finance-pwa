@@ -310,7 +310,7 @@ export default function Reports() {
 
   if (!today || nowYear === null || pickerYear === null) {
     return (
-      <AppShell title="Reports" subtitle="Loading…">
+      <AppShell title="Reports & Trends" subtitle="Loading…">
         <Card>
           <div className="p-6 text-center text-sm text-gray-400">Loading reports…</div>
         </Card>
@@ -323,7 +323,7 @@ export default function Reports() {
   const isFiltered = activeFilterCount(filters) > 0;
 
   return (
-    <AppShell title="Reports" subtitle={filterText ? `${label} · ${filterText}` : label}>
+    <AppShell title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
