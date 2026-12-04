@@ -119,6 +119,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [viewMode, setViewMode] = useState<'all' | 'grouped'>('grouped');
   const [searchFilter, setSearchFilter] = useState('');
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
 
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -350,6 +351,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         representative: StagedRow;
         count: number;
         totalMinor: number;
+        rows: StagedRow[];
       }
     >();
 
@@ -360,12 +362,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       if (existing) {
         existing.count += 1;
         existing.totalMinor += row.amount_minor;
+        existing.rows.push(row);
       } else {
         map.set(key, {
           groupKey: key,
           representative: row,
           count: 1,
           totalMinor: row.amount_minor,
+          rows: [row],
         });
       }
     });
@@ -388,8 +392,22 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             ...g.representative,
             _groupCount: g.count,
             _groupTotal: g.totalMinor,
+            // Editing the payee changes the group key, so the panel closes — intended.
+            _groupRows:
+              openGroups[g.representative._uid] && g.count > 1
+                ? [...g.rows].sort(
+                    (a, b) =>
+                      b.txn_date.localeCompare(a.txn_date) ||
+                      (b.row_no ?? 0) - (a.row_no ?? 0),
+                  )
+                : []
           }))
-        : stagedRows.map(r => ({ ...r, _groupCount: 1, _groupTotal: r.amount_minor }));
+        : stagedRows.map(r => ({
+            ...r,
+            _groupCount: 1,
+            _groupTotal: r.amount_minor,
+            _groupRows: [],
+          }));
 
     if (!q) return base;
     return base.filter(
@@ -399,7 +417,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         (r.notes ?? '').toLowerCase().includes(q) ||
         r.txn_date.includes(q),
     );
-  }, [viewMode, groupedMerchants, stagedRows, searchFilter]);
+  }, [viewMode, groupedMerchants, stagedRows, searchFilter, openGroups]);
 
   const onFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -598,6 +616,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       const open = !prev[uid];
       const next = { ...prev };
       if (open) next[uid] = true; else delete next[uid];
+      return next;
+    });
+  }, []);
+
+  const toggleGroup = useCallback((uid: string) => {
+    setOpenGroups(prev => {
+      const next = { ...prev };
+      if (next[uid]) delete next[uid];
+      else next[uid] = true;
       return next;
     });
   }, []);
@@ -1011,6 +1038,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                       viewMode === 'grouped' ? row._groupTotal : row.amount_minor;
                     const hasNote = Boolean((row.notes ?? '').trim());
                     const noteOpen = Boolean(openNotes[row._uid]);
+                    const groupOpen = Boolean(openGroups[row._uid]);
                     const colSpan = viewMode === 'all' ? 8 : 7;
 
                     return (
@@ -1018,9 +1046,25 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         <tr key={row._uid} className="hover:bg-gray-800/40">
                         <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
                           {viewMode === 'grouped' ? (
-                            <span className="inline-flex items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300">
-                              {row._groupCount}×
-                            </span>
+                            row._groupCount > 1 ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleGroup(row._uid)}
+                                title={
+                                  groupOpen
+                                    ? 'Hide transactions in this group'
+                                    : 'Show transactions in this group'
+                                }
+                                aria-expanded={!!openGroups[row._uid]}
+                                className="inline-flex cursor-pointer items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300 hover:bg-blue-900/70"
+                              >
+                                {row._groupCount}×
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300">
+                                {row._groupCount}×
+                              </span>
+                            )
                           ) : (
                             row.txn_date
                           )}
@@ -1153,6 +1197,44 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                           </button>
                         </td>
                       </tr>
+                      {viewMode === 'grouped' && row._groupRows.length > 0 ? (
+                        <tr className="bg-blue-950/15">
+                          <td colSpan={colSpan} className="p-2 pt-1">
+                            <div className="mb-1 flex items-center justify-between text-[11px] text-blue-300">
+                              <span>
+                                {row._groupRows.length} transactions in this group · net
+                                total
+                              </span>
+                              <span className="tabular font-mono font-semibold">
+                                {formatINRSigned(row._groupTotal)}
+                              </span>
+                            </div>
+                            <table className="w-full">
+                              <tbody className="divide-y divide-gray-800/60">
+                                {row._groupRows.map(r => (
+                                  <tr key={r._uid}>
+                                    <td className="whitespace-nowrap py-1 pr-3 align-top font-mono text-[11px] text-gray-300">
+                                      {r.txn_date}
+                                    </td>
+                                    <td
+                                      className={`whitespace-nowrap py-1 pr-3 text-right align-top font-mono text-[11px] ${
+                                        r.amount_minor < 0
+                                          ? 'text-red-400'
+                                          : 'text-emerald-400'
+                                      }`}
+                                    >
+                                      {formatINRSigned(r.amount_minor)}
+                                    </td>
+                                    <td className="break-all py-1 align-top font-mono text-[11px] leading-relaxed text-gray-400">
+                                      {r.narration}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </td>
+                        </tr>
+                      ) : null}
                       {noteOpen ? (
                         <tr className="bg-amber-950/15">
                           <td colSpan={colSpan} className="p-2 pt-0">
