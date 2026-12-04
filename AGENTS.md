@@ -68,6 +68,10 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Run `npx tsc --noEmit` after creating files to verify no build errors.
 
 ## Gotchas
+- `components/CsvImport.tsx` is very large (~1290 lines): grep first, then read by line range — never whole.
+  - `amount_minor` is signed paise: negative = expense (kind falls back to `amount_minor < 0`).
+  - `groupedMerchants` useMemo keys groups by `(rule_key || payee || narration).toUpperCase() + '|' + kind`, so editing a payee (`updateRowPayee`) can re-key a group.
+  - Commit (`commitImport` → `db.rpc('import_statement')`) and Download Cleaned CSV (`downloadCleanedCsv` → `buildCleanedTemplateCsv`) each use their own code path over `stagedRows` as-is, not the grouped view.
 - There are two schema files (`database/database_schema.sql` and `database-schema.sql`) and two migration folders (`database/migrations` and `supabase/migrations`). Ask the user which is current before editing any of them.
 - Only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are used, so security depends on RLS policies. Never weaken or remove RLS policies without asking.
 - Baseline `npx tsc --noEmit` is clean; any error after an edit was introduced by the edit.
