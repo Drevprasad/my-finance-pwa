@@ -352,6 +352,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         count: number;
         totalMinor: number;
         rows: StagedRow[];
+        firstDate: string;
+        lastDate: string;
       }
     >();
 
@@ -363,6 +365,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         existing.count += 1;
         existing.totalMinor += row.amount_minor;
         existing.rows.push(row);
+        if (row.txn_date < existing.firstDate) existing.firstDate = row.txn_date;
+        if (row.txn_date > existing.lastDate) existing.lastDate = row.txn_date;
       } else {
         map.set(key, {
           groupKey: key,
@@ -370,11 +374,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
           count: 1,
           totalMinor: row.amount_minor,
           rows: [row],
+          firstDate: row.txn_date,
+          lastDate: row.txn_date,
         });
       }
     });
 
-    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+    // Display order only: commit and Download Cleaned CSV use stagedRows as-is.
+    return Array.from(map.values()).sort(
+      (a, b) => b.count - a.count || b.lastDate.localeCompare(a.lastDate),
+    );
   }, [stagedRows]);
 
   // ICICI CC statements: Cr. rows that are card bill payments (likely already
@@ -392,6 +401,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             ...g.representative,
             _groupCount: g.count,
             _groupTotal: g.totalMinor,
+            _groupFirst: g.firstDate,
+            _groupLast: g.lastDate,
             // Editing the payee changes the group key, so the panel closes — intended.
             _groupRows:
               openGroups[g.representative._uid] && g.count > 1
@@ -407,6 +418,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupCount: 1,
             _groupTotal: r.amount_minor,
             _groupRows: [],
+            _groupFirst: r.txn_date,
+            _groupLast: r.txn_date,
           }));
 
     if (!q) return base;
@@ -1016,7 +1029,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 <thead>
                   <tr className="border-b border-gray-800 bg-gray-950/70 text-gray-400">
                     <th className="w-28 p-2.5">
-                      {viewMode === 'grouped' ? 'Txns' : 'Date'}
+                      {viewMode === 'grouped' ? 'Count / Date' : 'Date'}
                     </th>
                     <th className="w-56 p-2.5">Payee (Auto-Extracted)</th>
                     <th className="p-2.5">Sample Transaction Remarks</th>
@@ -1047,23 +1060,33 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
                           {viewMode === 'grouped' ? (
                             row._groupCount > 1 ? (
-                              <button
-                                type="button"
-                                onClick={() => toggleGroup(row._uid)}
-                                title={
-                                  groupOpen
-                                    ? 'Hide transactions in this group'
-                                    : 'Show transactions in this group'
-                                }
-                                aria-expanded={!!openGroups[row._uid]}
-                                className="inline-flex cursor-pointer items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300 hover:bg-blue-900/70"
-                              >
-                                {row._groupCount}×
-                              </button>
+                              <div className="flex flex-col gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleGroup(row._uid)}
+                                  title={
+                                    groupOpen
+                                      ? 'Hide transactions in this group'
+                                      : 'Show transactions in this group'
+                                  }
+                                  aria-expanded={!!openGroups[row._uid]}
+                                  className="inline-flex w-fit cursor-pointer items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300 hover:bg-blue-900/70"
+                                >
+                                  {row._groupCount}×
+                                </button>
+                                <span className="flex flex-col">
+                                  <span className="whitespace-nowrap text-[11px] text-gray-400">
+                                    {row._groupFirst}
+                                  </span>
+                                  {row._groupLast !== row._groupFirst ? (
+                                    <span className="whitespace-nowrap text-[11px] text-gray-400">
+                                      {row._groupLast}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              </div>
                             ) : (
-                              <span className="inline-flex items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300">
-                                {row._groupCount}×
-                              </span>
+                              row.txn_date
                             )
                           ) : (
                             row.txn_date
