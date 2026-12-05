@@ -33,6 +33,23 @@ interface StagedRow extends CanonicalRow {
 const transferNeedsCounterpart = (r: StagedRow): boolean =>
   r.kind === 'transfer' && !r.is_card_payment && !r._transferChosen;
 
+/** Group key shared by the Unique Merchants memo and group-wide edits. */
+const groupKeyOf = (r: StagedRow): string => {
+  const rKind = r.kind ?? (r.amount_minor < 0 ? 'expense' : 'income');
+  return `${(r.rule_key || r.payee || r.narration).trim().toUpperCase()}|${rKind}`;
+};
+
+/** True when a group's transfer rows disagree on the counterpart account.
+ *  Card-payment rows are excluded: they keep their default by design. */
+const groupTransferMixed = (rows: StagedRow[]): boolean => {
+  const t = rows.filter(r => r.kind === 'transfer' && !r.is_card_payment);
+  if (t.length < 2) return false;
+  return (
+    new Set(t.map(r => (r.transfer_account_id != null ? String(r.transfer_account_id) : null)))
+      .size > 1
+  );
+};
+
 interface CardSetting {
   id: number;
   statement_day: number | null;
@@ -287,6 +304,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
         const rowKey = getRowKey(r, idx);
         const override = overrides[rowKey] ?? {};
+        // Brokerage transfers always route to the investment account; stored overrides to other accounts are treated as stale.
+        const effOverride =
+          isBrokerageTransfer &&
+          override.transfer_account_id != null &&
+          String(override.transfer_account_id) !== String(investmentAcc)
+            ? { ...override, transfer_account_id: investmentAcc }
+            : override;
 
         return {
           ...r,
@@ -301,7 +325,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
           // A counterpart restored from a saved override counts as a real choice.
           _transferChosen: isBrokerageTransfer || override.transfer_account_id != null,
           // Re-apply the user's persisted per-row edits on top of auto-matching.
-          ...override,
+          ...effOverride,
         };
       });
     },
@@ -372,8 +396,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     >();
 
     stagedRows.forEach(row => {
-      const rKind = row.kind ?? (row.amount_minor < 0 ? 'expense' : 'income');
-      const key = `${(row.rule_key || row.payee || row.narration).trim().toUpperCase()}|${rKind}`;
+      const key = groupKeyOf(row);
       const existing = map.get(key);
       if (existing) {
         existing.count += 1;
@@ -408,10 +431,21 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   );
 
   // Transfer rows whose counterpart account has not been confirmed yet.
-  const unconfirmedTransferCount = useMemo(
-    () => stagedRows.filter(transferNeedsCounterpart).length,
-    [stagedRows],
-  );
+  const unconfirmedTransferCount = useMemo(() => {
+    // A row needs a counterpart if it needs one on its own, or if its
+    // merchant group has mixed transfer counterparts.
+    const byKey = new Map<string, StagedRow[]>();
+    for (const r of stagedRows) {
+      const k = groupKeyOf(r);
+      const g = byKey.get(k);
+      if (g) g.push(r);
+      else byKey.set(k, [r]);
+    }
+    return stagedRows.filter(r => {
+      const g = byKey.get(groupKeyOf(r)) ?? [r];
+      return transferNeedsCounterpart(r) || g.length > 1 && groupTransferMixed(g);
+    }).length;
+  }, [stagedRows]);
 
   const visibleRows = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -422,7 +456,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupCount: g.count,
             _groupTotal: g.totalMinor,
             // Flagged if any row in the group still needs a counterpart.
-            _transferFlagged: g.rows.some(transferNeedsCounterpart),
+            _transferFlagged:
+              g.rows.some(transferNeedsCounterpart) || groupTransferMixed(g.rows),
+            _transferMixed: groupTransferMixed(g.rows),
             _groupFirst: g.firstDate,
             _groupLast: g.lastDate,
             // Editing the payee changes the group key, so the panel closes — intended.
@@ -440,6 +476,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupCount: 1,
             _groupTotal: r.amount_minor,
             _transferFlagged: transferNeedsCounterpart(r),
+            _transferMixed: false,
             _groupRows: [],
             _groupFirst: r.txn_date,
             _groupLast: r.txn_date,
@@ -624,6 +661,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       setStagedRows(prev => {
         const targetRow = prev.find(r => r._uid === uid);
         const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
+        const targetGroupKey = targetRow ? groupKeyOf(targetRow) : '';
         const changes: { idx: number; override: RowOverride }[] = [];
 
         // Only a concrete account clears the "needs counterpart" flag.
@@ -633,10 +671,18 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             changes.push({ idx, override: { transfer_account_id: targetAccId } });
             return { ...row, transfer_account_id: targetAccId, _transferChosen: chosen };
           }
+          // Grouped view: every transfer row in the clicked row's group.
+          const groupHit =
+            viewMode === 'grouped' &&
+            row.kind === 'transfer' &&
+            groupKeyOf(row) === targetGroupKey;
           if (
-            targetKey.length >= 3 &&
-            (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
-            row.kind === 'transfer'
+            groupHit ||
+            (
+              targetKey.length >= 3 &&
+              (row.rule_key ?? '').trim().toUpperCase() === targetKey &&
+              row.kind === 'transfer'
+            )
           ) {
             changes.push({ idx, override: { transfer_account_id: targetAccId } });
             return { ...row, transfer_account_id: targetAccId, _transferChosen: chosen };
@@ -648,7 +694,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         return next;
       });
     },
-    [persistOverrides],
+    [persistOverrides, viewMode],
   );
 
   const toggleNoteEditor = useCallback((uid: string) => {
@@ -1168,7 +1214,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         <td className="p-2">
                           {rowKind === 'transfer' ? (
                             <select
-                              value={row.transfer_account_id ?? ''}
+                              value={row._transferMixed ? '' : row.transfer_account_id ?? ''}
                               onChange={e =>
                                 updateRowTransferAcc(
                                   row._uid,
@@ -1182,7 +1228,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                               }`}
                             >
                               {needTransferAcc ? (
-                                <option value="">Choose account…</option>
+                                <option value="">
+                                  {row._transferMixed
+                                    ? 'Mixed — choose account…'
+                                    : 'Choose account…'}
+                                </option>
                               ) : null}
                               {accounts
                                 .filter(
@@ -1289,6 +1339,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                                       }`}
                                     >
                                       {formatINRSigned(r.amount_minor)}
+                                    </td>
+                                    <td className="whitespace-nowrap py-1 pl-3 align-top text-[11px] text-gray-400">
+                                      {r.kind === 'transfer'
+                                        ? accounts.find(
+                                            a => String(a.id) === String(r.transfer_account_id),
+                                          )?.name ??
+                                          '—'
+                                        : ''}
                                     </td>
                                     <td className="break-all py-1 align-top font-mono text-[11px] leading-relaxed text-gray-400">
                                       {r.narration}
