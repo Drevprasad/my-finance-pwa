@@ -24,7 +24,14 @@ interface Acc {
 
 interface StagedRow extends CanonicalRow {
   _uid: string;
+  /** True when the transfer counterpart is real: auto-routed to the investment
+   *  account, kept for an ICICI card-payment row, or explicitly chosen/persisted. */
+  _transferChosen: boolean;
 }
+
+/** A Transfer row still needs a counterpart the user has explicitly confirmed. */
+const transferNeedsCounterpart = (r: StagedRow): boolean =>
+  r.kind === 'transfer' && !r.is_card_payment && !r._transferChosen;
 
 interface CardSetting {
   id: number;
@@ -239,11 +246,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       return rawRows.map((r, idx) => {
         const upperNarr = r.narration.toUpperCase();
         const upperKey = (r.rule_key ?? '').toUpperCase();
+        const upperPayee = (r.payee ?? '').toUpperCase();
 
         // Automatically treat capital transfers to/from Zerodha as Asset-to-Asset Transfers
         const isBrokerageTransfer =
           Boolean(investmentAcc) &&
           (upperKey === 'ZERODHA' ||
+            upperKey.startsWith('ZERODHA') ||
+            upperPayee.startsWith('ZERODHA') ||
             upperNarr.includes('ZERODHA BROKING') ||
             upperNarr.includes('UPI/ZERODHA'));
 
@@ -263,7 +273,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
         const targetTransferAcc = isBrokerageTransfer
           ? investmentAcc
-          : (r.transfer_account_id ?? defaultTransferAcc);
+          : (r.transfer_account_id ??
+            // ICICI card-payment rows are transfers by design — keep their default.
+            (r.is_card_payment ? defaultTransferAcc : null));
 
         const hintedCatId =
           kind === 'transfer'
@@ -286,6 +298,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               ? null
               : (matchedRule?.category_id ?? r.category_id ?? hintedCatId ?? defaultCat),
           transfer_account_id: kind === 'transfer' ? targetTransferAcc : null,
+          // A counterpart restored from a saved override counts as a real choice.
+          _transferChosen: isBrokerageTransfer || override.transfer_account_id != null,
           // Re-apply the user's persisted per-row edits on top of auto-matching.
           ...override,
         };
@@ -393,6 +407,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     [stagedRows],
   );
 
+  // Transfer rows whose counterpart account has not been confirmed yet.
+  const unconfirmedTransferCount = useMemo(
+    () => stagedRows.filter(transferNeedsCounterpart).length,
+    [stagedRows],
+  );
+
   const visibleRows = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
     const base =
@@ -401,6 +421,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             ...g.representative,
             _groupCount: g.count,
             _groupTotal: g.totalMinor,
+            // Flagged if any row in the group still needs a counterpart.
+            _transferFlagged: g.rows.some(transferNeedsCounterpart),
             _groupFirst: g.firstDate,
             _groupLast: g.lastDate,
             // Editing the payee changes the group key, so the panel closes — intended.
@@ -417,6 +439,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             ...r,
             _groupCount: 1,
             _groupTotal: r.amount_minor,
+            _transferFlagged: transferNeedsCounterpart(r),
             _groupRows: [],
             _groupFirst: r.txn_date,
             _groupLast: r.txn_date,
@@ -575,6 +598,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               newKind === 'transfer'
                 ? (row.transfer_account_id ?? otherAcc)
                 : row.transfer_account_id,
+            // Flipping a row to Transfer does not confirm its counterpart.
+            _transferChosen: newKind === 'transfer' ? false : row._transferChosen,
           };
           changes.push({
             idx,
@@ -601,10 +626,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
         const changes: { idx: number; override: RowOverride }[] = [];
 
+        // Only a concrete account clears the "needs counterpart" flag.
+        const chosen = targetAccId != null;
         const next = prev.map((row, idx) => {
           if (row._uid === uid) {
             changes.push({ idx, override: { transfer_account_id: targetAccId } });
-            return { ...row, transfer_account_id: targetAccId };
+            return { ...row, transfer_account_id: targetAccId, _transferChosen: chosen };
           }
           if (
             targetKey.length >= 3 &&
@@ -612,7 +639,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             row.kind === 'transfer'
           ) {
             changes.push({ idx, override: { transfer_account_id: targetAccId } });
-            return { ...row, transfer_account_id: targetAccId };
+            return { ...row, transfer_account_id: targetAccId, _transferChosen: chosen };
           }
           return row;
         });
@@ -734,7 +761,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
       // 2. Commit staged transactions
       const payload: CanonicalRow[] = stagedRows.map(
-        ({ _uid, category_hint, row_no, is_card_payment, ...rest }) => rest,
+        ({ _uid, _transferChosen, category_hint, row_no, is_card_payment, ...rest }) => rest,
       );
       const { data, error: rpcErr } = await db.rpc('import_statement', {
         p_account_id: targetAccId,
@@ -894,12 +921,19 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 </button>
                 <button
                   type="button"
-                  disabled={busy || stagedRows.length === 0}
+                  disabled={
+                    busy || stagedRows.length === 0 || unconfirmedTransferCount > 0
+                  }
                   onClick={() => void commitImport()}
                   className={btn('primary', 'text-xs')}
                 >
                   {busy ? 'Importing…' : `Commit ${stagedRows.length} Row(s)`}
                 </button>
+                {unconfirmedTransferCount > 0 ? (
+                  <p className="text-xs text-amber-400">
+                    {unconfirmedTransferCount} transfer row(s) need a counterpart account
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -1050,6 +1084,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                     const displayAmount =
                       viewMode === 'grouped' ? row._groupTotal : row.amount_minor;
                     const hasNote = Boolean((row.notes ?? '').trim());
+                    const needTransferAcc = row._transferFlagged;
                     const noteOpen = Boolean(openNotes[row._uid]);
                     const groupOpen = Boolean(openGroups[row._uid]);
                     const colSpan = viewMode === 'all' ? 8 : 7;
@@ -1140,8 +1175,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                                   e.target.value ? Number(e.target.value) : null,
                                 )
                               }
-                              className="w-full rounded border border-purple-700/70 bg-gray-950 px-2 py-1.5 text-xs text-purple-200"
+                              className={`w-full rounded border bg-gray-950 px-2 py-1.5 text-xs ${
+                                needTransferAcc
+                                  ? 'border-amber-500 text-amber-200'
+                                  : 'border-purple-700/70 text-purple-200'
+                              }`}
                             >
+                              {needTransferAcc ? (
+                                <option value="">Choose account…</option>
+                              ) : null}
                               {accounts
                                 .filter(
                                   a =>
