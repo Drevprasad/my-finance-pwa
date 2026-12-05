@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import { dueDayFromGrace, fmtDate, previewCard } from '@/lib/creditCard';
@@ -12,6 +12,11 @@ import { useToday } from '@/lib/use-today';
 import DeleteAccountDialog from '@/components/DeleteAccountDialog';
 
 type Status = { kind: 'info' | 'error' | 'success'; msg: string } | null;
+
+/** Names the CSV import path uses as default categories — renaming them breaks auto-matching. */
+function isImportDefaultName(name: string): boolean {
+  return /^(uncategori[sz]ed|general income|other income)$/i.test(name.trim());
+}
 
 function ord(n: number): string {
   const s = ['th', 'st', 'nd', 'rd'];
@@ -41,6 +46,11 @@ export default function Settings() {
 
   const [catName, setCatName] = useState('');
   const [catKind, setCatKind] = useState<'expense' | 'income'>('expense');
+
+  // Category list filter (client-side only, over the loaded list) + inline name edit
+  const [catFilter, setCatFilter] = useState('all');   // 'all' | kind
+  const [catEditId, setCatEditId] = useState<number | null>(null);
+  const [catEditName, setCatEditName] = useState('');
 
   const [accName, setAccName] = useState('');
   const [accKind, setAccKind] = useState('bank');
@@ -93,6 +103,21 @@ export default function Settings() {
 
   useEffect(() => { void fetchData(); }, [fetchData]);
 
+  const catCounts = useMemo(() => {
+    const m: Record<string, number> = {};
+    for (const c of categories) m[c.kind] = (m[c.kind] ?? 0) + 1;
+    return m;
+  }, [categories]);
+
+  const catKinds = useMemo(() => Object.keys(catCounts).sort(), [catCounts]);
+
+  const activeFilter = catFilter === 'all' || catKinds.includes(catFilter) ? catFilter : 'all';
+
+  const visibleCats = useMemo(
+    () => (activeFilter === 'all' ? categories : categories.filter(c => c.kind === activeFilter)),
+    [categories, activeFilter],
+  );
+
   const addCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = catName.trim();
@@ -101,6 +126,30 @@ export default function Settings() {
     if (error) { setStatus({ kind: 'error', msg: error.message }); return; }
     setStatus({ kind: 'success', msg: `Added category "${name}".` });
     setCatName('');
+    await fetchData();
+  };
+
+  const startCatEdit = (c: CategoryRow) => {
+    setCatEditId(c.id);
+    setCatEditName(c.name);
+  };
+
+  const saveCatEdit = async (c: CategoryRow) => {
+    const name = catEditName.trim();
+    if (!name) { setStatus({ kind: 'error', msg: 'Category name cannot be empty.' }); return; }
+    const dup = categories.some(x =>
+      x.id !== c.id && x.kind === c.kind && x.name.trim().toLowerCase() === name.toLowerCase());
+    if (dup) { setStatus({ kind: 'error', msg: `A "${name}" ${c.kind} category already exists.` }); return; }
+
+    const { data, error } = await supabase().from('categories').update({ name }).eq('id', c.id).select('id');
+    if (error) { setStatus({ kind: 'error', msg: error.message }); return; }
+    if (!data || data.length === 0) {
+      setStatus({ kind: 'error', msg: 'Nothing was updated (no matching row was returned).' });
+      return;
+    }
+
+    setCatEditId(null);
+    setStatus({ kind: 'success', msg: `Renamed "${c.name}" to "${name}".` });
     await fetchData();
   };
 
@@ -302,20 +351,79 @@ export default function Settings() {
 
           <Card>
             <CardTitle>Categories ({categories.length})</CardTitle>
-            <ul className="max-h-96 space-y-2 overflow-y-auto pr-1">
-              {categories.map(c => (
-                <li key={c.id} className="flex items-center justify-between gap-3 rounded-lg border border-gray-800 bg-gray-900 p-2.5">
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-medium text-gray-100">{c.name}</div>
-                    <div className="text-[11px] capitalize text-gray-500">{c.kind}</div>
-                  </div>
-                  <button type="button" onClick={() => archive('categories', c.id, c.name)}
-                          aria-label={`Archive ${c.name}`}
-                          className="min-h-11 min-w-11 shrink-0 rounded text-xs text-gray-500 hover:text-red-400">
-                    Archive
-                  </button>
-                </li>
+
+            <div className="mb-3 flex flex-wrap gap-1.5">
+              {['all', ...catKinds].map(k => (
+                <button key={k} type="button" onClick={() => setCatFilter(k)}
+                        aria-pressed={activeFilter === k}
+                        className={`min-h-9 rounded border px-2.5 text-xs font-medium capitalize ${
+                          activeFilter === k
+                            ? 'border-blue-700 bg-blue-900/40 text-blue-200'
+                            : 'border-gray-700 bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>
+                  {k === 'all' ? `All (${categories.length})` : `${k} (${catCounts[k]})`}
+                </button>
               ))}
+            </div>
+
+            <ul className="max-h-96 space-y-2 overflow-y-auto pr-1">
+              {visibleCats.length === 0 ? (
+                <li className="text-xs text-gray-500">No categories in this type.</li>
+              ) : null}
+              {visibleCats.map(c => {
+                const isEditing = catEditId === c.id;
+                const isImportDefault = isImportDefaultName(c.name);
+                return (
+                  <li key={c.id} className="rounded-lg border border-gray-800 bg-gray-900 p-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      {isEditing ? (
+                        <input id={`cat-${c.id}`} value={catEditName}
+                               onChange={e => setCatEditName(e.target.value)}
+                               onKeyDown={e => {
+                                 if (e.key === 'Enter') { e.preventDefault(); void saveCatEdit(c); }
+                                 else if (e.key === 'Escape') { e.preventDefault(); setCatEditId(null); }
+                               }}
+                               className={inputCls} />
+                      ) : (
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-gray-100">{c.name}</div>
+                          <div className="text-[11px] capitalize text-gray-500">{c.kind}</div>
+                        </div>
+                      )}
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {isEditing ? (
+                          <>
+                            <button type="button" onClick={() => void saveCatEdit(c)}
+                                    className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700">
+                              Save
+                            </button>
+                            <button type="button" onClick={() => setCatEditId(null)}
+                                    className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-gray-300 hover:bg-gray-700">
+                              Cancel
+                            </button>
+                          </>
+                        ) : isImportDefault ? (
+                          <span title="Used by CSV import defaults"
+                                className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs text-gray-400">
+                            import default
+                          </span>
+                        ) : (
+                          <button type="button" onClick={() => startCatEdit(c)}
+                                  aria-label={`Edit ${c.name}`}
+                                  className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700">
+                            Edit
+                          </button>
+                        )}
+                        <button type="button" onClick={() => archive('categories', c.id, c.name)}
+                                aria-label={`Archive ${c.name}`}
+                                className="min-h-11 min-w-11 shrink-0 rounded text-xs text-gray-500 hover:text-red-400">
+                          Archive
+                        </button>
+                      </div>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           </Card>
         </div>
