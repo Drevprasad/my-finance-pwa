@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getSupabase } from '@/lib/supabase';
 import { Banner } from '@/components/ui';
 import { LiteCharts } from '@/components/lite/LiteCharts';
@@ -111,6 +111,23 @@ export function LiteDashboardLive({
   const tabs: Tab[] = readOnly ? ['entries', 'charts'] : ['entries', 'charts', 'manage'];
   const activeTab = tabs.includes(tab) ? tab : 'entries';
 
+  // Compact Remaining in the sticky bar, shown only once the big summary card has
+  // scrolled out from under it. Defaults to true so SSR and first paint agree.
+  const summaryRef = useRef<HTMLDivElement | null>(null);
+  const [summaryVisible, setSummaryVisible] = useState(true);
+
+  useEffect(() => {
+    const el = summaryRef.current;
+    // -160px top inset: "intersecting" only while the card is still below the bar.
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      ([entry]) => setSummaryVisible(entry.isIntersecting),
+      { rootMargin: '-160px 0px 0px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
   async function signOut() {
     setBusy(true);
     const { error: err } = await getSupabase().auth.signOut();
@@ -137,7 +154,7 @@ export function LiteDashboardLive({
   }
 
   return (
-    <div className="lite-light mx-auto max-w-xl space-y-4 p-4">
+    <div className={`lite-light mx-auto max-w-xl space-y-4 p-4 ${readOnly ? '' : 'pb-[calc(5.5rem+env(safe-area-inset-bottom))]'}`}>
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-lg font-semibold text-slate-100">{title ?? 'Lite Finance'}</h1>
         {!readOnly && (
@@ -145,35 +162,56 @@ export function LiteDashboardLive({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          aria-label="Previous month"
-          className={NAV_BTN}
-          onClick={() => setMonth(shiftMonth(month, -1))}
-        >
-          ‹
-        </button>
-        <input
-          type="month"
-          aria-label="Month"
-          className="min-h-14 w-full flex-1 rounded-xl border border-white/10 bg-slate-900/60 px-3 text-base font-semibold text-slate-200"
-          value={month}
-          onChange={(e) => setMonth(e.target.value || currentMonth())}
-        />
-        <button
-          type="button"
-          aria-label="Next month"
-          className={NAV_BTN}
-          onClick={() => setMonth(shiftMonth(month, 1))}
-        >
-          ›
-        </button>
+      <div className="sticky top-0 z-40 -mx-4 space-y-1.5 border-b border-slate-600 bg-slate-950 px-4 pb-2 pt-2 sm:-mx-6 sm:px-6">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="Previous month"
+            className={NAV_BTN}
+            onClick={() => setMonth(shiftMonth(month, -1))}
+          >
+            ‹
+          </button>
+          <input
+            type="month"
+            aria-label="Month"
+            className="min-h-14 w-full flex-1 rounded-xl border border-white/10 bg-slate-900/60 px-3 text-base font-semibold text-slate-200"
+            value={month}
+            onChange={(e) => setMonth(e.target.value || currentMonth())}
+          />
+          <button
+            type="button"
+            aria-label="Next month"
+            className={NAV_BTN}
+            onClick={() => setMonth(shiftMonth(month, 1))}
+          >
+            ›
+          </button>
+        </div>
+        {!summaryVisible && (
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="text-base font-semibold text-slate-400">Remaining</span>
+            <span className="text-xl font-bold text-slate-100">{fmtMinor(remaining)}</span>
+          </div>
+        )}
+        <div className="flex gap-2">
+          {tabs.map((t) => (
+            <button
+              key={t}
+              className={`min-h-12 flex-1 rounded-xl px-3 text-base font-semibold ${
+                activeTab === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400'
+              }`}
+              onClick={() => setTab(t)}
+            >
+              {t === 'entries' ? 'Entries' : t === 'charts' ? 'Charts' : 'Manage'}
+            </button>
+          ))}
+        </div>
       </div>
 
       {error && <Banner kind="error">{error}</Banner>}
 
-      <div className={CARD}>
+      <div className={CARD} ref={summaryRef}>
         <div className="text-base font-semibold uppercase tracking-wide text-slate-400">Remaining</div>
         <div className="mt-1 text-4xl font-bold text-slate-100">{fmtMinor(remaining)}</div>
         <div className="mt-3 grid grid-cols-3 gap-2">
@@ -190,37 +228,6 @@ export function LiteDashboardLive({
             <div className="text-lg font-bold text-rose-400">{fmtMinor(spent)}</div>
           </div>
         </div>
-      </div>
-
-      {!readOnly && (
-        <div className="flex gap-2">
-          <button
-            className="min-h-14 flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 text-base font-bold text-rose-300"
-            onClick={() => setModal({ editing: null, defaultKind: 'expense' })}
-          >
-            + Expense
-          </button>
-          <button
-            className="min-h-14 flex-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-base font-bold text-emerald-300"
-            onClick={() => setModal({ editing: null, defaultKind: 'received' })}
-          >
-            + Received
-          </button>
-        </div>
-      )}
-
-      <div className="flex gap-2">
-        {tabs.map((t) => (
-          <button
-            key={t}
-            className={`min-h-12 flex-1 rounded-xl px-3 text-base font-semibold ${
-              activeTab === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400'
-            }`}
-            onClick={() => setTab(t)}
-          >
-            {t === 'entries' ? 'Entries' : t === 'charts' ? 'Charts' : 'Manage'}
-          </button>
-        ))}
       </div>
 
       {activeTab === 'entries' && (
@@ -292,6 +299,29 @@ export function LiteDashboardLive({
           payees={payees}
           onChanged={refresh}
         />
+      )}
+
+      {/* Fixed add bar — write-only, so read-only viewers never see it. */}
+      {!readOnly && (
+        <nav
+          aria-label="Add entry"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-600 bg-slate-950 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
+          <div className="mx-auto flex max-w-xl gap-2">
+            <button
+              className="min-h-14 flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 text-lg font-bold text-rose-300"
+              onClick={() => setModal({ editing: null, defaultKind: 'expense' })}
+            >
+              + Expense
+            </button>
+            <button
+              className="min-h-14 flex-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-lg font-bold text-emerald-300"
+              onClick={() => setModal({ editing: null, defaultKind: 'received' })}
+            >
+              + Received
+            </button>
+          </div>
+        </nav>
       )}
 
       {modal && (
