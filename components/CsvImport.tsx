@@ -61,6 +61,53 @@ type RowOverride = Partial<
   Pick<StagedRow, 'payee' | 'category_id' | 'kind' | 'transfer_account_id' | 'notes'>
 >;
 
+/** Brokerage keywords that identify a transfer row on their own (no account match needed). */
+const isBrokerageKeyword = (upperNarr: string, upperPayee: string, upperKey: string): boolean =>
+  upperKey === 'ZERODHA' ||
+  upperKey.startsWith('ZERODHA') ||
+  upperPayee.startsWith('ZERODHA') ||
+  upperNarr.includes('ZERODHA BROKING') ||
+  upperNarr.includes('UPI/ZERODHA');
+
+/** Picks the investment account whose name matches the brokerage row.
+ *  A name word of 4+ letters must appear as a whole word (case-insensitive, word
+ *  boundaries) in the narration/payee/rule key — plain substring matches are not
+ *  enough. Longest matching word wins; a tie leaves the row unrouted. */
+const matchBrokerAccount = (
+  investmentAccs: Acc[],
+  upperNarr: string,
+  upperPayee: string,
+  upperKey: string,
+): number | null => {
+  let bestId: number | null = null;
+  let bestLen = 0;
+  for (const a of investmentAccs) {
+    const words = a.name
+      .trim()
+      .split(/\s+/)
+      .filter(w => w.replace(/[^A-Za-z]/g, '').length >= 4);
+    const hitLen = words.reduce(
+      (max, w) =>
+        new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(
+          `${upperNarr} ${upperPayee} ${upperKey}`,
+        )
+          ? Math.max(max, w.length)
+          : max,
+      0,
+    );
+    if (hitLen === 0) continue;
+    if (hitLen > bestLen) {
+      bestLen = hitLen;
+      bestId = a.id;
+    } else if (hitLen === bestLen) {
+      // Two accounts match on words of equal length — do not guess.
+      bestId = null;
+      bestLen = hitLen;
+    }
+  }
+  return bestId;
+};
+
 const getRowKey = (r: CanonicalRow, idx: number): string =>
   r.row_no != null
     ? `r:${r.row_no}|${r.txn_date}|${r.amount_minor}`
@@ -241,13 +288,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       const defExpCat = pickDefaultCat(activeCats, 'expense');
       const defIncCat = pickDefaultCat(activeCats, 'income');
 
-      // Locate user's Investment account (e.g. Zerodha) and preferred fallback Bank account
-      const investmentAcc =
-        accounts.find(
-          a =>
-            String(a.id) !== accountId &&
-            (a.subtype === 'investment' || /zerodha|groww|upstox|kuvera|mf|demat/i.test(a.name)),
-        )?.id ?? null;
+      // Candidate investment accounts (e.g. Zerodha) that brokerage rows may route to
+      const investmentAccs: Acc[] = accounts.filter(
+        a =>
+          String(a.id) !== accountId &&
+          (a.subtype === 'investment' || /zerodha|groww|upstox|kuvera|mf|demat/i.test(a.name)),
+      );
 
       // Transfer destination candidates: active asset accounts first, then liabilities
       // (credit cards / loans). System accounts and the source account are excluded.
@@ -271,14 +317,25 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         const upperKey = (r.rule_key ?? '').toUpperCase();
         const upperPayee = (r.payee ?? '').toUpperCase();
 
-        // Automatically treat capital transfers to/from Zerodha as Asset-to-Asset Transfers
-        const isBrokerageTransfer =
-          Boolean(investmentAcc) &&
-          (upperKey === 'ZERODHA' ||
-            upperKey.startsWith('ZERODHA') ||
-            upperPayee.startsWith('ZERODHA') ||
-            upperNarr.includes('ZERODHA BROKING') ||
-            upperNarr.includes('UPI/ZERODHA'));
+        const rowKey = getRowKey(r, idx);
+        const override = overrides[rowKey] ?? {};
+        const overrideTransferAcc = override.transfer_account_id ?? null;
+
+        // Brokerage keywords alone identify the row; the investment account comes from a
+        // name match, and a row is only auto-routed when both are present.
+        const isBrokerage = isBrokerageKeyword(upperNarr, upperPayee, upperKey);
+        const brokerAcc = matchBrokerAccount(investmentAccs, upperNarr, upperPayee, upperKey);
+        const isBrokerageTransfer = isBrokerage && brokerAcc != null;
+
+        // A stored override pointing at some other investment-subtype account is stale
+        // for a brokerage row; overrides to non-investment accounts still stand.
+        const isStaleBrokerOverride =
+          isBrokerage &&
+          overrideTransferAcc != null &&
+          String(overrideTransferAcc) !== String(brokerAcc) &&
+          accounts.some(
+            a => String(a.id) === String(overrideTransferAcc) && a.subtype === 'investment',
+          );
 
         const matchedRule = activeRules.find(rule => {
           const term = rule.search_term.trim().toUpperCase();
@@ -294,8 +351,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               ? 'expense'
               : 'income';
 
-        const targetTransferAcc = isBrokerageTransfer
-          ? investmentAcc
+        const targetTransferAcc = isBrokerage
+          ? brokerAcc
           : (r.transfer_account_id ??
             // ICICI card-payment rows are transfers by design — keep their default.
             (r.is_card_payment ? defaultTransferAcc : null));
@@ -308,14 +365,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         const defaultCat =
           kind === 'expense' ? defExpCat : kind === 'income' ? defIncCat : null;
 
-        const rowKey = getRowKey(r, idx);
-        const override = overrides[rowKey] ?? {};
-        // Brokerage transfers always route to the investment account; stored overrides to other accounts are treated as stale.
+        // Brokerage rows always route to the matched account; stored overrides pointing
+        // at a different investment account are treated as stale.
         const effOverride =
-          isBrokerageTransfer &&
-          override.transfer_account_id != null &&
-          String(override.transfer_account_id) !== String(investmentAcc)
-            ? { ...override, transfer_account_id: investmentAcc }
+          isBrokerage &&
+          overrideTransferAcc != null &&
+          isStaleBrokerOverride
+            ? { ...override, transfer_account_id: brokerAcc }
             : override;
 
         return {
@@ -329,7 +385,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               : (matchedRule?.category_id ?? r.category_id ?? hintedCatId ?? defaultCat),
           transfer_account_id: kind === 'transfer' ? targetTransferAcc : null,
           // A counterpart restored from a saved override counts as a real choice.
-          _transferChosen: isBrokerageTransfer || override.transfer_account_id != null,
+          _transferChosen:
+            isBrokerageTransfer ||
+            (overrideTransferAcc != null && !isStaleBrokerOverride),
           // Re-apply the user's persisted per-row edits on top of auto-matching.
           ...effOverride,
         };
