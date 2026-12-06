@@ -13,9 +13,11 @@ import {
 } from '@/lib/dates';
 import { formatINR, formatINRSigned, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
+import { buildSearchOr, escapeIlikeTerm, LEDGER_SELECT } from '@/app/ledger-query';
 import type {
-  AccountRow, BalanceRow, CategoryRow, TxnRow,
+  AccountRow, BalanceRow, CategoryRow, DashboardSummary, TxnRow,
 } from '@/lib/types';
+import { idsOrNull, rangesToPayload } from '@/lib/reportFilters';
 import { useToday } from '@/lib/use-today';
 
 const PAGE_SIZE = 100;
@@ -68,6 +70,8 @@ export default function Home() {
 
   // Filter & Sort state
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  // Debounced copy of searchQuery: what actually drives the server-side search.
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortField>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingTxn, setEditingTxn] = useState<TxnRow | null>(null);
@@ -91,6 +95,9 @@ export default function Home() {
 
   // Request sequence counter: ignore stale (older/slower) responses.
   const txnReqSeq = useRef(0);
+  // Separate counter so a slow list response can't clobber fresh totals.
+  const summaryReqSeq = useRef(0);
+  const [summary, setSummary] = useState<DashboardSummary | null>(null);
 
   useEffect(() => {
     if (today) setTxnDate(prev => prev || today);
@@ -99,7 +106,13 @@ export default function Home() {
   // Bulk selection must never include rows hidden by the current filter/search/account.
   useEffect(() => {
     setSelectedIds([]);
-  }, [kindFilter, searchQuery, selectedAccountId]);
+  }, [kindFilter, debouncedSearch, selectedAccountId]);
+
+  // 300 ms debounce on the search box.
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebouncedSearch(searchQuery), 300);
+    return () => window.clearTimeout(id);
+  }, [searchQuery]);
 
   useEffect(() => {
     if (txnType === 'transfer') return;
@@ -157,7 +170,10 @@ export default function Home() {
 
     let q = supabase()
       .from('transactions')
-      .select('id,txn_date,payee,narration,notes,kind,voided_at,postings(id,txn_id,account_id,amount_minor,category_id,accounts(name,type))')
+      // `postings` is the displayed embed (all legs); `ledger_postings` is a second,
+      // aliased embed used ONLY to filter by account server-side, so no leg is dropped
+      // from the displayed postings.
+      .select(LEDGER_SELECT)
       .is('voided_at', null)
       .neq('kind', 'opening')
       .order('txn_date', { ascending: false })
@@ -165,6 +181,12 @@ export default function Home() {
 
     if (range.from) q = q.gte('txn_date', range.from);
     if (range.to) q = q.lte('txn_date', range.to);
+    if (kindFilter !== 'all') q = q.eq('kind', kindFilter);
+    if (selectedAccountId !== null) q = q.eq('ledger_postings.account_id', selectedAccountId);
+    // Search is server-side over payee / narration / notes only — category-name and
+    // amount are deliberately NOT matched server-side any more.
+    const term = escapeIlikeTerm(debouncedSearch.trim());
+    if (term) q = q.or(buildSearchOr(term));
     q = q.range(offset, offset + PAGE_SIZE - 1);
 
     const { data, error } = await q;
@@ -176,7 +198,7 @@ export default function Home() {
     setTxns(prev => (offset === 0 ? rows : [...prev, ...rows]));
     setHasMore(rows.length === PAGE_SIZE);
     return rows;
-  }, [range]);
+  }, [range, kindFilter, selectedAccountId, debouncedSearch]);
 
   const refreshAll = useCallback(async () => {
     if (!range) return;
@@ -186,47 +208,26 @@ export default function Home() {
     setIsLoading(false);
   }, [range, loadReference, loadTxns]);
 
+  // Any change to period / account / tab / search resets to page 0 and re-fetches.
+  // (refreshAll already depends on range, loadTxns on the rest.)
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
 
-  /* ---------------- Client Filter & Sort ---------------- */
+  /* ---------------- Sorting (kind/account/search are applied server-side) ---------------- */
   const visibleTxns = useMemo(() => {
     const getTxnAmount = (t: TxnRow) => {
       const nonSys = t.postings.find(p => p.accounts?.type !== 'expense' && p.accounts?.type !== 'income');
       return Math.abs(nonSys?.amount_minor ?? t.postings[0]?.amount_minor ?? 0);
-    }
+    };
     const getTxnCategory = (t: TxnRow) => {
       const catLeg = t.postings.find(p => p.category_id != null);
       if (catLeg?.category_id && catNameById[catLeg.category_id]) return catNameById[catLeg.category_id];
       return t.kind === 'transfer' ? 'Transfer' : 'Uncategorized';
     };
 
-    const filtered = txns.filter(t => {
-      // 1. Filter by kind
-      if (kindFilter !== 'all' && t.kind !== kindFilter) return false;
-
-      // 0. Filter by the account clicked on in the cards
-      if (selectedAccountId !== null && !t.postings.some(p => p.account_id === selectedAccountId)) return false;
-
-      // 2. Filter by search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const payeeMatch = (t.payee || '').toLowerCase().includes(q);
-        const catMatch = getTxnCategory(t).toLowerCase().includes(q);
-        const noteMatch = (t.notes || t.narration || '').toLowerCase().includes(q);
-        
-        // Convert minor units back to standard format for searching (e.g., 50000 -> "500")
-        const amountMatch = (getTxnAmount(t) / 100).toString().includes(q);
-
-        return payeeMatch || catMatch || noteMatch || amountMatch;
-      }
-      
-      return true;
-    });
-
     const mult = sortDir === 'asc' ? 1 : -1;
-    return [...filtered].sort((a, b) => {
+    return [...txns].sort((a, b) => {
       if (sortBy === 'date') {
         if (a.txn_date !== b.txn_date) return a.txn_date < b.txn_date ? -1 * mult : 1 * mult;
         return (a.id - b.id) * mult;
@@ -242,20 +243,32 @@ export default function Home() {
       }
       return 0;
     });
-  }, [txns, kindFilter, sortBy, sortDir, catNameById, searchQuery, selectedAccountId]);
+  }, [txns, sortBy, sortDir, catNameById]);
 
-  // Period totals (transfers excluded from In/Out, matching the In/Out semantics).
+  // In/Out/Net come from the dashboard_summary RPC for the selected period and
+  // account only (not search / tabs). Same p_ranges payload shape as Reports.
+  useEffect(() => {
+    if (!range) return;
+    const seq = ++summaryReqSeq.current;
+    const payload = range.from && range.to ? rangesToPayload([range]) : [];
+    void supabase()
+      .rpc('dashboard_summary', {
+        p_ranges: payload,
+        p_account_ids: idsOrNull(selectedAccountId === null ? [] : [selectedAccountId]),
+        p_category_ids: null,
+      })
+      .then(({ data, error }) => {
+        if (seq !== summaryReqSeq.current) return; // stale — a newer request is in flight
+        if (error) { setStatus({ kind: 'error', msg: `Summary load failed: ${error.message}` }); return; }
+        setSummary((data as DashboardSummary) ?? null);
+      });
+  }, [range, selectedAccountId]);
+
   const periodTotals = useMemo(() => {
-    let income = 0, expense = 0;
-    for (const t of txns) {
-      if (t.kind === 'transfer') continue;
-      const leg = t.postings.find(p => p.accounts?.type !== 'expense' && p.accounts?.type !== 'income');
-      const amt = Math.abs(leg?.amount_minor ?? 0);
-      if (t.kind === 'income') income += amt;
-      else expense += amt;
-    }
+    const income = summary?.income_minor ?? 0;
+    const expense = summary?.expense_minor ?? 0;
     return { income, expense, net: income - expense };
-  }, [txns]);
+  }, [summary]);
 
   const selectedAccName = accounts.find(a => a.id === selectedAccountId)?.name ?? null;
   const prevPeriodLabel = today
@@ -561,6 +574,7 @@ export default function Home() {
                   <span>In: <span className="tabular font-semibold text-emerald-300">{formatINR(periodTotals.income)}</span></span>
                   <span>Out: <span className="tabular font-semibold text-red-300">{formatINR(periodTotals.expense)}</span></span>
                   <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
+                  <span className="text-gray-500">for the selected period and account</span>
                   {selectedAccountId !== null ? (
                     <button
                       type="button"
