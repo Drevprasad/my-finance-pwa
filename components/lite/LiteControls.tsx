@@ -5,6 +5,21 @@ import { supabase } from '@/lib/supabase';
 import { Card, CardTitle, Banner, Field, btn, inputCls } from '@/components/ui';
 import type { LiteCategoryRow, LitePayeeRow, LiteEntryRow, LiteKind } from '@/lib/lite/types';
 
+/**
+ * Big, high-contrast form styling for phone use. Colours are chosen for the
+ * inverted `.lite-light` palette (app/globals.css): slate-950 is the near-white
+ * field/sheet background, slate-200 the dark text, slate-500/400 the dark greys.
+ */
+const FIELD_CLS =
+  'min-h-14 w-full rounded-xl border-2 border-slate-300 bg-slate-950 px-4 py-3 text-lg font-medium text-slate-200 placeholder:text-slate-500 focus:border-blue-600 focus:outline-none';
+const SELECT_CLS = `${FIELD_CLS} pr-8`;
+/** One column on narrow screens, two from sm: up; large labels via a descendant selector. */
+const GRID_CLS =
+  '[&_label]:mb-1.5 [&_label]:text-base [&_label]:font-semibold [&_label]:text-slate-400 grid grid-cols-1 gap-4 sm:grid-cols-2';
+/** Same 56px height as the fields, but outlined and neutral. */
+const CANCEL_BTN =
+  'inline-flex min-h-14 flex-1 items-center justify-center gap-2 rounded-xl border-2 border-slate-300 bg-slate-950 px-4 text-lg font-bold text-slate-500 hover:bg-slate-800';
+
 export function LiteEntryForm({
   ownerId, categories, payees, editing, onSaved, onCancel, defaultKind,
 }: {
@@ -57,15 +72,19 @@ export function LiteEntryForm({
   }
 
   return (
-    <Card>
+    <Card className="[&_h2]:text-xl [&_h2]:font-bold">
       <CardTitle>{editing ? 'Edit entry' : 'Add entry'}</CardTitle>
-      {error && <Banner kind="error">{error}</Banner>}
-      <div className="grid grid-cols-2 gap-3">
+      {error && (
+        <div className="sticky top-0 z-10 -mx-4 bg-slate-950 px-4 pb-2 pt-3 sm:-mx-6 sm:px-6">
+          <Banner kind="error">{error}</Banner>
+        </div>
+      )}
+      <div className={GRID_CLS}>
         <Field label="Date" htmlFor="lite-entry-date">
-          <input id="lite-entry-date" type="date" className={inputCls} value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
+          <input id="lite-entry-date" type="date" className={FIELD_CLS} value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
         </Field>
         <Field label="Kind" htmlFor="lite-entry-kind">
-          <select id="lite-entry-kind" className={inputCls} value={kind} onChange={(e) => {
+          <select id="lite-entry-kind" className={SELECT_CLS} value={kind} onChange={(e) => {
             setKind(e.target.value as LiteKind);
             setCategoryId('');
           }}>
@@ -74,27 +93,27 @@ export function LiteEntryForm({
           </select>
         </Field>
         <Field label="Amount (₹)" htmlFor="lite-entry-amount">
-          <input id="lite-entry-amount" type="number" min="0" step="0.01" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
+          <input id="lite-entry-amount" type="number" min="0" step="0.01" inputMode="decimal" className={FIELD_CLS} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
         </Field>
         <Field label="Category" htmlFor="lite-entry-category">
-          <select id="lite-entry-category" className={inputCls} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          <select id="lite-entry-category" className={SELECT_CLS} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
             <option value="">— none —</option>
             {kindCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </Field>
-        <Field label="Payee" htmlFor="lite-entry-payee" className="col-span-2">
-          <select id="lite-entry-payee" className={inputCls} value={payeeId} onChange={(e) => setPayeeId(e.target.value)}>
+        <Field label="Payee" htmlFor="lite-entry-payee" className="sm:col-span-2">
+          <select id="lite-entry-payee" className={SELECT_CLS} value={payeeId} onChange={(e) => setPayeeId(e.target.value)}>
             <option value="">— none —</option>
             {activePayees.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </Field>
-        <Field label="Notes" htmlFor="lite-entry-notes" className="col-span-2">
-          <textarea id="lite-entry-notes" className={inputCls} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        <Field label="Notes" htmlFor="lite-entry-notes" className="sm:col-span-2">
+          <textarea id="lite-entry-notes" className={`${FIELD_CLS} resize-none`} rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
       </div>
-      <div className="mt-3 flex gap-2">
-        <button className={btn('primary')} onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
-        <button className={btn('ghost')} onClick={onCancel} disabled={busy}>Cancel</button>
+      <div className="sticky bottom-0 -mx-4 -mb-4 mt-4 flex gap-3 rounded-b-xl border-t border-slate-600 bg-slate-950 px-4 pb-4 pt-3 sm:-mx-6 sm:-mb-6 sm:px-6">
+        <button className={`${btn('primary')} min-h-14 flex-1 text-lg font-bold`} onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        <button className={CANCEL_BTN} onClick={onCancel} disabled={busy}>Cancel</button>
       </div>
     </Card>
   );

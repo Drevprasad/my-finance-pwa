@@ -300,7 +300,7 @@ export function LiteDashboardLive({
           onClick={() => setModal(null)}
         >
           <div
-            className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-t-2xl bg-slate-950 p-4"
+            className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-2xl bg-slate-950 p-4"
             onClick={(ev) => ev.stopPropagation()}
           >
             <LiteEntryForm
