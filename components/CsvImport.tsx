@@ -143,7 +143,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [viewMode, setViewMode] = useState<'all' | 'grouped'>('grouped');
   const [searchFilter, setSearchFilter] = useState('');
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+  /** Merchant group panels, keyed by groupKeyOf() so a skipped first row cannot
+   *  change the panel's identity (the representative may change). */
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  /** Rows the user chose not to import. Never persisted — reset per import. */
+  const [skippedUids, setSkippedUids] = useState<Record<string, boolean>>({});
+  /** Checkbox selection inside an open group panel (keyed by row _uid). */
+  const [skippedSel, setSkippedSel] = useState<Record<string, boolean>>({});
 
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -345,9 +351,28 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     [accountId, fileName],
   );
 
+  // Rows that will actually be committed / downloaded (skips excluded).
+  const activeRows = useMemo(
+    () => stagedRows.filter(r => !skippedUids[r._uid]),
+    [stagedRows, skippedUids],
+  );
+
+  // Skipped rows are kept in state (not deleted) so Restore all can put them back.
+  const skippedRows = useMemo(
+    () => stagedRows.filter(r => skippedUids[r._uid]),
+    [stagedRows, skippedUids],
+  );
+
+  const skippedNetMinor = useMemo(
+    () => skippedRows.reduce((acc, r) => acc + r.amount_minor, 0),
+    [skippedRows],
+  );
+
   // Statement reconciliation metrics
   const stagingMetrics = useMemo(() => {
-    const netChangeMinor = stagedRows.reduce((acc, r) => acc + r.amount_minor, 0);
+    // Net reflects only the rows that will be committed; the opening and closing
+    // balances stay on the statement's own values so skips cannot rewrite them.
+    const netChangeMinor = activeRows.reduce((acc, r) => acc + r.amount_minor, 0);
     const firstWithBal = stagedRows.find(r => r.balance_minor != null);
     const lastWithBal = [...stagedRows].reverse().find(r => r.balance_minor != null);
 
@@ -378,7 +403,19 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       projectedLedgerMinor,
       alreadyReconciled,
     };
-  }, [stagedRows, report, selectedAccount, syncOpeningBalance]);
+  }, [stagedRows, activeRows, report, selectedAccount, syncOpeningBalance]);
+
+  // What the statement itself says the closing balance is, skips or no skips.
+  const statementClosingMinor = useMemo(() => {
+    const lastWithBal = [...stagedRows].reverse().find(r => r.balance_minor != null);
+    return lastWithBal?.balance_minor ?? report?.closing_balance_minor ?? null;
+  }, [stagedRows, report]);
+
+  // Preview closing balance if the skipped rows are left out.
+  const previewClosingMinor =
+    stagingMetrics.csvOpeningMinor != null
+      ? stagingMetrics.csvOpeningMinor + stagingMetrics.netChangeMinor
+      : null;
 
   // Unique merchant groups for fast bulk editing
   const groupedMerchants = useMemo(() => {
@@ -395,7 +432,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       }
     >();
 
-    stagedRows.forEach(row => {
+    activeRows.forEach(row => {
       const key = groupKeyOf(row);
       const existing = map.get(key);
       if (existing) {
@@ -417,17 +454,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       }
     });
 
-    // Display order only: commit and Download Cleaned CSV use stagedRows as-is.
+    // Display order only: commit and Download Cleaned CSV use activeRows as-is.
     return Array.from(map.values()).sort(
       (a, b) => b.count - a.count || b.lastDate.localeCompare(a.lastDate),
     );
-  }, [stagedRows]);
+  }, [activeRows]);
 
   // ICICI CC statements: Cr. rows that are card bill payments (likely already
   // present in the Bank CSV as ATD/Auto Debit CC debit rows).
   const cardPaymentCount = useMemo(
-    () => stagedRows.filter(r => r.is_card_payment).length,
-    [stagedRows],
+    () => activeRows.filter(r => r.is_card_payment).length,
+    [activeRows],
   );
 
   // Transfer rows whose counterpart account has not been confirmed yet.
@@ -435,17 +472,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     // A row needs a counterpart if it needs one on its own, or if its
     // merchant group has mixed transfer counterparts.
     const byKey = new Map<string, StagedRow[]>();
-    for (const r of stagedRows) {
+    for (const r of activeRows) {
       const k = groupKeyOf(r);
       const g = byKey.get(k);
       if (g) g.push(r);
       else byKey.set(k, [r]);
     }
-    return stagedRows.filter(r => {
+    return activeRows.filter(r => {
       const g = byKey.get(groupKeyOf(r)) ?? [r];
       return transferNeedsCounterpart(r) || g.length > 1 && groupTransferMixed(g);
     }).length;
-  }, [stagedRows]);
+  }, [activeRows]);
 
   const visibleRows = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
@@ -463,7 +500,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupLast: g.lastDate,
             // Editing the payee changes the group key, so the panel closes — intended.
             _groupRows:
-              openGroups[g.representative._uid] && g.count > 1
+              openGroups[g.groupKey] && g.count > 1
                 ? [...g.rows].sort(
                     (a, b) =>
                       b.txn_date.localeCompare(a.txn_date) ||
@@ -471,7 +508,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   )
                 : []
           }))
-        : stagedRows.map(r => ({
+        : activeRows.map(r => ({
             ...r,
             _groupCount: 1,
             _groupTotal: r.amount_minor,
@@ -490,7 +527,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         (r.notes ?? '').toLowerCase().includes(q) ||
         r.txn_date.includes(q),
     );
-  }, [viewMode, groupedMerchants, stagedRows, searchFilter, openGroups]);
+  }, [viewMode, groupedMerchants, activeRows, searchFilter, openGroups]);
 
   const onFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -534,6 +571,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
         setViewMode(enriched.length > 25 ? 'grouped' : 'all');
         setSearchFilter('');
+        // Skips never carry over between imports.
+        setSkippedUids({});
+        setSkippedSel({});
         setShowStaging(true);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -706,8 +746,76 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     });
   }, []);
 
-  const toggleGroup = useCallback((uid: string) => {
+  const toggleGroup = useCallback((groupKey: string) => {
+    // Closing a panel drops any pending row selection inside it.
+    setSkippedSel({});
     setOpenGroups(prev => {
+      const next = { ...prev };
+      if (next[groupKey]) delete next[groupKey];
+      else next[groupKey] = true;
+      return next;
+    });
+  }, []);
+
+  /** Note for one row only — unlike updateRowNote it never fans out to the group. */
+  const updateRowNoteOnly = useCallback(
+    (uid: string, newNote: string) => {
+      setStagedRows(prev => {
+        const idx = prev.findIndex(r => r._uid === uid);
+        if (idx < 0) return prev;
+        persistOverrides(prev, [{ idx, override: { notes: newNote } }]);
+        return prev.map(r => (r._uid === uid ? { ...r, notes: newNote } : r));
+      });
+    },
+    [persistOverrides],
+  );
+
+  /** Rows the user opted out of this import. Kept in state, never deleted,
+   *  never persisted: Restore all puts them straight back. */
+  const skipRows = useCallback(
+    (uids: string[]) => {
+      if (!uids.length) return;
+      setSkippedUids(prev => {
+        const next = { ...prev };
+        for (const uid of uids) next[uid] = true;
+        return next;
+      });
+      setSkippedSel({});
+      setOpenNotes(prev => {
+        const next = { ...prev };
+        for (const uid of uids) delete next[uid];
+        return next;
+      });
+      // Skipped rows would make the calibrated opening balance silently absorb
+      // the difference, so calibration is forced off while anything is skipped.
+      setSyncOpeningBalance(false);
+    },
+    [],
+  );
+
+  const skipRow = useCallback(
+    (uid: string) => skipRows([uid]),
+    [skipRows],
+  );
+
+  /** Skip every active row sharing the clicked row's merchant group. */
+  const skipMerchantGroup = useCallback(
+    (uid: string) => {
+      const target = activeRows.find(r => r._uid === uid);
+      if (!target) return;
+      const key = groupKeyOf(target);
+      skipRows(activeRows.filter(r => groupKeyOf(r) === key).map(r => r._uid));
+    },
+    [activeRows, skipRows],
+  );
+
+  const restoreAllSkipped = useCallback(() => {
+    setSkippedUids({});
+    setSkippedSel({});
+  }, []);
+
+  const toggleRowSelection = useCallback((uid: string) => {
+    setSkippedSel(prev => {
       const next = { ...prev };
       if (next[uid]) delete next[uid];
       else next[uid] = true;
@@ -744,31 +852,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     [persistOverrides, viewMode],
   );
 
-  const removeStagedRow = useCallback(
-    (uid: string) => {
-      setStagedRows(prev => {
-        if (viewMode === 'grouped') {
-          const targetRow = prev.find(r => r._uid === uid);
-          const targetKey = (targetRow?.rule_key ?? '').trim().toUpperCase();
-          if (targetKey.length >= 3) {
-            return prev.filter(
-              r =>
-                !(
-                  (r.rule_key ?? '').trim().toUpperCase() === targetKey &&
-                  r.kind === targetRow?.kind
-                ),
-            );
-          }
-        }
-        return prev.filter(row => row._uid !== uid);
-      });
-    },
-    [viewMode],
-  );
-
   const downloadCleanedCsv = useCallback(() => {
-    if (!stagedRows.length) return;
-    const csvText = buildCleanedTemplateCsv(stagedRows, catNameById);
+    if (!activeRows.length) return;
+    const csvText = buildCleanedTemplateCsv(activeRows, catNameById);
     const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -776,10 +862,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     a.download = `cleaned-${fileName}`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [stagedRows, catNameById, fileName]);
+  }, [activeRows, catNameById, fileName]);
 
   const commitImport = async () => {
-    if (!accountId || !stagedRows.length) return;
+    if (!accountId || !activeRows.length) return;
     setBusy(true);
     setError(null);
 
@@ -787,11 +873,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       const db = supabase();
       const targetAccId = Number(accountId);
 
-      // 1. Calibrate account opening balance from CSV's implied opening balance
-      if (syncOpeningBalance && stagingMetrics.csvOpeningMinor != null) {
-        const earliestDate = stagedRows.reduce(
+      // 1. Calibrate account opening balance from CSV's implied opening balance.
+      //    Skipped rows disable this: calibrating would silently absorb the gap.
+      if (syncOpeningBalance && skippedRows.length === 0 && stagingMetrics.csvOpeningMinor != null) {
+        const earliestDate = activeRows.reduce(
           (min, r) => (r.txn_date < min ? r.txn_date : min),
-          stagedRows[0].txn_date,
+          activeRows[0].txn_date,
         );
         const openingDateObj = new Date(`${earliestDate}T00:00:00Z`);
         openingDateObj.setUTCDate(openingDateObj.getUTCDate() - 1);
@@ -806,7 +893,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       }
 
       // 2. Commit staged transactions
-      const payload: CanonicalRow[] = stagedRows.map(
+      const payload: CanonicalRow[] = activeRows.map(
         ({ _uid, _transferChosen, category_hint, row_no, is_card_payment, ...rest }) => rest,
       );
       const { data, error: rpcErr } = await db.rpc('import_statement', {
@@ -838,6 +925,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
       setResult(data as ImportResult);
       setShowStaging(false);
+      // Skips belong to this import only.
+      setSkippedUids({});
+      setSkippedSel({});
       await loadMeta();
       onImported?.();
     } catch (err) {
@@ -938,7 +1028,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 p-4">
               <div>
                 <h3 id="staging-modal-title" className="text-base font-bold text-white sm:text-lg">
-                  Review & Categorize CSV ({stagedRows.length} transactions · {groupedMerchants.length} unique merchants)
+                  Review & Categorize CSV ({activeRows.length} transactions · {groupedMerchants.length} unique merchants)
                 </h3>
                 <p className="text-xs text-gray-400">
                   Target account:{' '}
@@ -960,7 +1050,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => setShowStaging(false)}
+                  onClick={() => {
+                    setSkippedUids({});
+                    setSkippedSel({});
+                    setShowStaging(false);
+                  }}
                   className={btn('ghost', 'text-xs')}
                 >
                   Cancel
@@ -968,12 +1062,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 <button
                   type="button"
                   disabled={
-                    busy || stagedRows.length === 0 || unconfirmedTransferCount > 0
+                    busy || activeRows.length === 0 || unconfirmedTransferCount > 0
                   }
                   onClick={() => void commitImport()}
                   className={btn('primary', 'text-xs')}
                 >
-                  {busy ? 'Importing…' : `Commit ${stagedRows.length} Row(s)`}
+                  {busy ? 'Importing…' : `Commit ${activeRows.length} Row(s)`}
                 </button>
                 {unconfirmedTransferCount > 0 ? (
                   <p className="text-xs text-amber-400">
@@ -995,7 +1089,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 <div className="inline-flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
                   <button
                     type="button"
-                    onClick={() => setViewMode('grouped')}
+                    onClick={() => {
+                      setSkippedSel({});
+                      setViewMode('grouped');
+                    }}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition ${
                       viewMode === 'grouped'
                         ? 'bg-blue-600 text-white'
@@ -1006,14 +1103,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setViewMode('all')}
+                    onClick={() => {
+                      setSkippedSel({});
+                      setViewMode('all');
+                    }}
                     className={`rounded-md px-3 py-1 text-xs font-medium transition ${
                       viewMode === 'all'
                         ? 'bg-blue-600 text-white'
                         : 'text-gray-400 hover:text-white'
                     }`}
                   >
-                    All Rows ({stagedRows.length})
+                    All Rows ({activeRows.length})
                   </button>
                 </div>
 
@@ -1055,9 +1155,19 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   </div>
                 )}
                 {stagingMetrics.csvOpeningMinor != null && (
-                  <label className="flex cursor-pointer items-center gap-1.5 rounded border border-gray-700 bg-gray-900 px-2.5 py-1 text-[11px] text-gray-300">
+                  <label
+                    className={`flex items-center gap-1.5 rounded border border-gray-700 bg-gray-900 px-2.5 py-1 text-[11px] text-gray-300 ${
+                      skippedRows.length > 0 ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+                    }`}
+                    title={
+                      skippedRows.length > 0
+                        ? 'Disabled while rows are skipped — calibrating would hide the balance difference the skipped rows create'
+                        : undefined
+                    }
+                  >
                     <input
                       type="checkbox"
+                      disabled={skippedRows.length > 0}
                       checked={syncOpeningBalance}
                       onChange={e => setSyncOpeningBalance(e.target.checked)}
                       className="rounded border-gray-600 bg-gray-950 text-blue-500"
@@ -1067,6 +1177,35 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 )}
               </div>
             </div>
+
+            {/* Skipped rows: never deleted, never committed, never persisted */}
+            {skippedRows.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-gray-800 bg-orange-950/25 px-4 py-1.5 text-[11px] text-orange-200">
+                <span>
+                  {skippedRows.length} row(s) skipped (net{' '}
+                  <span className="font-mono">{formatINRSigned(skippedNetMinor)}</span>) –{' '}
+                  <button
+                    type="button"
+                    onClick={restoreAllSkipped}
+                    className="cursor-pointer font-semibold text-orange-300 underline hover:text-orange-100"
+                  >
+                    Restore all
+                  </button>
+                </span>
+                {previewClosingMinor != null && statementClosingMinor != null ? (
+                  <span className="font-medium">
+                    Skipped rows change the closing balance: preview{' '}
+                    <span className="font-mono">{formatINR(previewClosingMinor)}</span> vs
+                    statement{' '}
+                    <span className="font-mono">{formatINR(statementClosingMinor)}</span> (net{' '}
+                    <span className="font-mono">
+                      {formatINRSigned(previewClosingMinor - statementClosingMinor)}
+                    </span>
+                    ). Opening-balance calibration stays off.
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
 
             {report?.card_meta && selectedAccount?.subtype === 'credit_card' ? (
               <div className="border-b border-gray-800 bg-sky-950/25 px-4 py-2 text-[11px] text-sky-200">
@@ -1132,7 +1271,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                     const hasNote = Boolean((row.notes ?? '').trim());
                     const needTransferAcc = row._transferFlagged;
                     const noteOpen = Boolean(openNotes[row._uid]);
-                    const groupOpen = Boolean(openGroups[row._uid]);
+                    const groupKey = groupKeyOf(row);
+                    const groupOpen = Boolean(openGroups[groupKey]);
+                    const selectedInGroup = row._groupRows.filter(r => skippedSel[r._uid]).length;
                     const colSpan = viewMode === 'all' ? 8 : 7;
 
                     return (
@@ -1144,13 +1285,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                               <div className="flex flex-col gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => toggleGroup(row._uid)}
+                                  onClick={() => toggleGroup(groupKey)}
                                   title={
                                     groupOpen
                                       ? 'Hide transactions in this group'
                                       : 'Show transactions in this group'
                                   }
-                                  aria-expanded={!!openGroups[row._uid]}
+                                  aria-expanded={groupOpen}
                                   className="inline-flex w-fit cursor-pointer items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300 hover:bg-blue-900/70"
                                 >
                                   {row._groupCount}×
@@ -1300,7 +1441,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                           </button>
                           <button
                             type="button"
-                            onClick={() => removeStagedRow(row._uid)}
+                            onClick={() =>
+                              viewMode === 'grouped'
+                                ? skipMerchantGroup(row._uid)
+                                : skipRow(row._uid)
+                            }
                             title={
                               viewMode === 'grouped'
                                 ? `Skip all ${row._groupCount} row(s) for this merchant`
@@ -1316,9 +1461,26 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         <tr className="bg-blue-950/15">
                           <td colSpan={colSpan} className="p-2 pt-1">
                             <div className="mb-1 flex items-center justify-between text-[11px] text-blue-300">
-                              <span>
-                                {row._groupRows.length} transactions in this group · net
-                                total
+                              <span className="flex flex-wrap items-center gap-2">
+                                <span>
+                                  {row._groupRows.length} transactions in this group · net
+                                  total
+                                </span>
+                                {selectedInGroup > 0 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      skipRows(
+                                        row._groupRows
+                                          .filter(r => skippedSel[r._uid])
+                                          .map(r => r._uid),
+                                      )
+                                    }
+                                    className="cursor-pointer rounded border border-red-800/70 bg-red-950/60 px-2 py-0.5 font-semibold text-red-300 hover:bg-red-900/60"
+                                  >
+                                    Skip selected ({selectedInGroup})
+                                  </button>
+                                ) : null}
                               </span>
                               <span className="tabular font-mono font-semibold">
                                 {formatINRSigned(row._groupTotal)}
@@ -1327,7 +1489,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                             <table className="w-full">
                               <tbody className="divide-y divide-gray-800/60">
                                 {row._groupRows.map(r => (
+                                  <Fragment key={r._uid}>
                                   <tr key={r._uid}>
+                                    <td className="w-8 py-1 pr-2 align-top">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(skippedSel[r._uid])}
+                                        onChange={() => toggleRowSelection(r._uid)}
+                                        aria-label={`Skip ${r.txn_date} transaction`}
+                                        className="cursor-pointer rounded border-gray-600 bg-gray-950 text-blue-500"
+                                      />
+                                    </td>
                                     <td className="whitespace-nowrap py-1 pr-3 align-top font-mono text-[11px] text-gray-300">
                                       {r.txn_date}
                                     </td>
@@ -1351,7 +1523,45 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                                     <td className="break-all py-1 align-top font-mono text-[11px] leading-relaxed text-gray-400">
                                       {r.narration}
                                     </td>
+                                    <td className="w-16 whitespace-nowrap py-1 pl-3 text-right align-top">
+                                      <button
+                                        type="button"
+                                        onClick={() => skipRow(r._uid)}
+                                        title="Skip this row only"
+                                        className="cursor-pointer rounded px-1.5 py-0.5 text-gray-500 hover:bg-gray-800 hover:text-red-400"
+                                      >
+                                        ✕
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleNoteEditor(r._uid)}
+                                        title="Note for this row only"
+                                        className={`cursor-pointer rounded px-1.5 py-0.5 hover:bg-gray-800 ${
+                                          (r.notes ?? '').trim()
+                                            ? 'text-amber-300'
+                                            : 'text-gray-500 hover:text-amber-300'
+                                        }`}
+                                      >
+                                        📝
+                                      </button>
+                                    </td>
                                   </tr>
+                                  {openNotes[r._uid] ? (
+                                    <tr className="bg-amber-950/20">
+                                      <td colSpan={7} className="p-1">
+                                        <input
+                                          type="text"
+                                          value={r.notes ?? ''}
+                                          onChange={e => updateRowNoteOnly(r._uid, e.target.value)}
+                                          placeholder="Note for this row only"
+                                          maxLength={200}
+                                          autoFocus
+                                          className="w-full rounded border border-amber-700/50 bg-gray-950 px-2 py-1 text-[11px] text-amber-100 placeholder-gray-500 focus:border-amber-500 focus:outline-none"
+                                        />
+                                      </td>
+                                    </tr>
+                                  ) : null}
+                                  </Fragment>
                                 ))}
                               </tbody>
                             </table>
