@@ -37,7 +37,12 @@ type ModalState = { editing: LiteEntryRow | null; defaultKind?: LiteKind } | nul
 const CARD = 'rounded-2xl border border-white/10 bg-slate-900/60 p-4';
 const TEXT_BTN = 'min-h-[44px] inline-flex items-center text-sm text-slate-400';
 const NAV_BTN =
-  'min-h-[44px] w-11 shrink-0 rounded-xl border border-white/10 bg-slate-900/60 text-lg leading-none text-slate-200';
+  'min-h-14 w-11 shrink-0 rounded-xl border border-white/10 bg-slate-900/60 text-lg leading-none text-slate-200';
+/** min-h-12 = 48px, w-26 = 104px: large touch targets for phone use. */
+const ACTION_BTN =
+  'inline-flex min-h-12 w-26 items-center justify-center gap-2 rounded-xl px-4 text-base font-semibold';
+const EDIT_BTN = `${ACTION_BTN} bg-blue-600 text-white hover:bg-blue-500`;
+const DELETE_BTN = `${ACTION_BTN} border-2 border-red-500 bg-red-50 text-red-500 hover:bg-red-100`;
 
 export function LiteDashboardLive({
   ownerId,
@@ -54,6 +59,7 @@ export function LiteDashboardLive({
   const [payees, setPayees] = useState<LitePayeeRow[]>([]);
   const [tab, setTab] = useState<Tab>('entries');
   const [modal, setModal] = useState<ModalState>(null);
+  const [pendingDelete, setPendingDelete] = useState<LiteEntryRow | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -81,12 +87,12 @@ export function LiteDashboardLive({
   }, [refresh]);
 
   useEffect(() => {
-    if (!modal) return;
+    if (!modal && !pendingDelete) return;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = '';
     };
-  }, [modal]);
+  }, [modal, pendingDelete]);
 
   const monthEntries = useMemo(
     () => entries.filter((e) => e.entry_date.slice(0, 7) === month),
@@ -116,8 +122,8 @@ export function LiteDashboardLive({
     window.location.reload();
   }
 
+  /** Only ever called from the "Yes, delete" button of the confirm dialog. */
   async function removeEntry(entry: LiteEntryRow) {
-    if (!window.confirm(`Delete entry from ${entry.entry_date}?`)) return;
     setBusy(true);
     setError(null);
     const { error: err } = await getSupabase().from('lite_entries').delete().eq('id', entry.id);
@@ -151,7 +157,7 @@ export function LiteDashboardLive({
         <input
           type="month"
           aria-label="Month"
-          className="h-11 w-full flex-1 rounded-xl border border-white/10 bg-slate-900/60 px-3 text-sm text-slate-200"
+          className="min-h-14 w-full flex-1 rounded-xl border border-white/10 bg-slate-900/60 px-3 text-base font-semibold text-slate-200"
           value={month}
           onChange={(e) => setMonth(e.target.value || currentMonth())}
         />
@@ -168,20 +174,20 @@ export function LiteDashboardLive({
       {error && <Banner kind="error">{error}</Banner>}
 
       <div className={CARD}>
-        <div className="text-xs uppercase tracking-wide text-slate-400">Remaining</div>
-        <div className="mt-1 text-3xl font-semibold text-slate-100">{fmtMinor(remaining)}</div>
+        <div className="text-base font-semibold uppercase tracking-wide text-slate-400">Remaining</div>
+        <div className="mt-1 text-4xl font-bold text-slate-100">{fmtMinor(remaining)}</div>
         <div className="mt-3 grid grid-cols-3 gap-2">
           <div>
-            <div className="text-xs text-slate-400">Carried over</div>
-            <div className="text-lg font-semibold text-slate-300">{fmtMinor(carriedOver)}</div>
+            <div className="text-base font-semibold text-slate-400">Carried over</div>
+            <div className="text-lg font-bold text-slate-300">{fmtMinor(carriedOver)}</div>
           </div>
           <div>
-            <div className="text-xs text-slate-400">Received</div>
-            <div className="text-lg font-semibold text-emerald-400">{fmtMinor(received)}</div>
+            <div className="text-base font-semibold text-slate-400">Received</div>
+            <div className="text-lg font-bold text-emerald-400">{fmtMinor(received)}</div>
           </div>
           <div>
-            <div className="text-xs text-slate-400">Spent</div>
-            <div className="text-lg font-semibold text-rose-400">{fmtMinor(spent)}</div>
+            <div className="text-base font-semibold text-slate-400">Spent</div>
+            <div className="text-lg font-bold text-rose-400">{fmtMinor(spent)}</div>
           </div>
         </div>
       </div>
@@ -189,13 +195,13 @@ export function LiteDashboardLive({
       {!readOnly && (
         <div className="flex gap-2">
           <button
-            className="min-h-[44px] flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 text-sm font-medium text-rose-300"
+            className="min-h-14 flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 text-base font-bold text-rose-300"
             onClick={() => setModal({ editing: null, defaultKind: 'expense' })}
           >
             + Expense
           </button>
           <button
-            className="min-h-[44px] flex-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-sm font-medium text-emerald-300"
+            className="min-h-14 flex-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-base font-bold text-emerald-300"
             onClick={() => setModal({ editing: null, defaultKind: 'received' })}
           >
             + Received
@@ -207,7 +213,7 @@ export function LiteDashboardLive({
         {tabs.map((t) => (
           <button
             key={t}
-            className={`min-h-[44px] flex-1 rounded-xl px-3 text-sm font-medium ${
+            className={`min-h-12 flex-1 rounded-xl px-3 text-base font-semibold ${
               activeTab === t ? 'bg-slate-800 text-slate-100' : 'text-slate-400'
             }`}
             onClick={() => setTab(t)}
@@ -235,27 +241,36 @@ export function LiteDashboardLive({
             <div key={e.id} className={CARD}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-medium text-slate-200">
+                  <div className="truncate text-lg font-semibold text-slate-200">
                     {mapName(catName, e.category_id) ?? (e.kind === 'expense' ? 'Expense' : 'Received')}
                     {mapName(payeeName, e.payee_id) ? ` · ${mapName(payeeName, e.payee_id)}` : ''}
                   </div>
                 </div>
-                <div className={`shrink-0 text-sm font-semibold ${e.kind === 'expense' ? 'text-rose-400' : 'text-emerald-400'}`}>
+                <div className={`shrink-0 text-xl font-bold ${e.kind === 'expense' ? 'text-rose-400' : 'text-emerald-400'}`}>
                   {e.kind === 'expense' ? '−' : '+'}{fmtMinor(e.amount_minor)}
                 </div>
               </div>
-              <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0 text-xs text-slate-400">
-                  {fmtDay(e.entry_date)}
-                  {e.notes ? <span className="ml-2 break-words">{e.notes}</span> : null}
-                </div>
-                {!readOnly && (
-                  <div className="flex shrink-0 gap-2">
-                    <button className={TEXT_BTN} onClick={() => setModal({ editing: e })}>Edit</button>
-                    <button className={TEXT_BTN} onClick={() => removeEntry(e)} disabled={busy}>Delete</button>
-                  </div>
-                )}
+              <div className="mt-1 min-w-0 break-words text-base font-medium text-slate-400">
+                {fmtDay(e.entry_date)}
+                {e.notes ? <span className="ml-2 break-words">{e.notes}</span> : null}
               </div>
+              {!readOnly && (
+                <div className="mt-3 flex justify-between gap-4 border-t border-white/10 pt-3">
+                  <button type="button" className={EDIT_BTN} onClick={() => setModal({ editing: e })}>
+                    <span aria-hidden="true">✎</span>
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className={DELETE_BTN}
+                    onClick={() => setPendingDelete(e)}
+                    disabled={busy}
+                  >
+                    <span aria-hidden="true">🗑</span>
+                    Delete
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -301,6 +316,53 @@ export function LiteDashboardLive({
               }}
               onCancel={() => setModal(null)}
             />
+          </div>
+        </div>
+      )}
+
+      {pendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60"
+          onClick={() => setPendingDelete(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete this entry?"
+            className="w-full max-w-xl rounded-t-2xl bg-slate-950 p-4"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="text-xl font-bold text-slate-100">Delete this entry?</div>
+            <div className="mt-1 text-base font-medium text-slate-400">
+              {mapName(catName, pendingDelete.category_id) ??
+                (pendingDelete.kind === 'expense' ? 'Expense' : 'Received')}
+              {' · '}
+              {fmtMinor(pendingDelete.amount_minor)}
+              {' · '}
+              {fmtDay(pendingDelete.entry_date)}
+            </div>
+            <div className="mt-4 flex gap-3">
+              <button
+                type="button"
+                className={`${ACTION_BTN} flex-1 bg-slate-800 text-slate-100`}
+                onClick={() => setPendingDelete(null)}
+                disabled={busy}
+              >
+                No, keep it
+              </button>
+              <button
+                type="button"
+                className={`${DELETE_BTN} flex-1`}
+                disabled={busy}
+                onClick={() => {
+                  const entry = pendingDelete;
+                  setPendingDelete(null);
+                  void removeEntry(entry);
+                }}
+              >
+                Yes, delete
+              </button>
+            </div>
           </div>
         </div>
       )}
