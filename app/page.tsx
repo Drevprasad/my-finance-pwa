@@ -13,7 +13,7 @@ import {
 } from '@/lib/dates';
 import { formatINR, formatINRSigned, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
-import { buildSearchOr, escapeIlikeTerm, LEDGER_SELECT } from '@/app/ledger-query';
+import { LEDGER_SELECT } from '@/app/ledger-query';
 import type {
   AccountRow, BalanceRow, CategoryRow, DashboardSummary, TxnRow,
 } from '@/lib/types';
@@ -168,35 +168,81 @@ export default function Home() {
     if (!range) return [];
     const seq = ++txnReqSeq.current;
 
-    let q = supabase()
-      .from('transactions')
-      // `postings` is the displayed embed (all legs); `ledger_postings` is a second,
-      // aliased embed used ONLY to filter by account server-side, so no leg is dropped
-      // from the displayed postings.
-      .select(LEDGER_SELECT)
-      .is('voided_at', null)
-      .neq('kind', 'opening')
-      .order('txn_date', { ascending: false })
-      .order('id', { ascending: false });
+    const term = debouncedSearch.trim();
+    let rows: TxnRow[];
+    let hitLimit: boolean;
 
-    if (range.from) q = q.gte('txn_date', range.from);
-    if (range.to) q = q.lte('txn_date', range.to);
-    if (kindFilter !== 'all') q = q.eq('kind', kindFilter);
-    if (selectedAccountId !== null) q = q.eq('ledger_postings.account_id', selectedAccountId);
-    // Search is server-side over payee / narration / notes only — category-name and
-    // amount are deliberately NOT matched server-side any more.
-    const term = escapeIlikeTerm(debouncedSearch.trim());
-    if (term) q = q.or(buildSearchOr(term));
-    q = q.range(offset, offset + PAGE_SIZE - 1);
+    if (term) {
+      // Search goes through search_transaction_ids(): matches payee / narration /
+      // notes / category name / amount / kind words, already ordered and paginated
+      // server-side, excluding voided and opening transactions.
+      const { data, error } = await supabase()
+        .rpc('search_transaction_ids', {
+          p_query: term,
+          p_from: range.from ?? null,
+          p_to: range.to ?? null,
+          p_kind: kindFilter === 'all' ? null : kindFilter,
+          p_account_id: selectedAccountId,
+          p_limit: PAGE_SIZE,
+          p_offset: offset,
+        });
+      // A newer request started while this one was in flight — drop the stale response.
+      if (seq !== txnReqSeq.current) return [];
+      if (error) { setStatus({ kind: 'error', msg: `Ledger load failed: ${error.message}` }); return []; }
 
-    const { data, error } = await q;
-    // A newer request started while this one was in flight — drop the stale response.
-    if (seq !== txnReqSeq.current) return [];
-    if (error) { setStatus({ kind: 'error', msg: `Ledger load failed: ${error.message}` }); return []; }
+      // Defensive: accept either an array of numbers or an array of objects with one
+      // numeric field (e.g. { id: 42 }).
+      const ids = ((data ?? []) as unknown[])
+        .map((r: unknown) => (typeof r === 'number' ? r : Number(Object.values(r as Record<string, unknown>)[0])))
+        .filter((n: number) => Number.isFinite(n));
+      hitLimit = ids.length === PAGE_SIZE;
 
-    const rows = (data ?? []) as unknown as TxnRow[];
+      if (ids.length === 0) {
+        rows = [];
+      } else {
+        const { data: txData, error: txError } = await supabase()
+          .from('transactions')
+          .select(LEDGER_SELECT)
+          .in('id', ids);
+        // A newer request started while this one was in flight — drop the stale response.
+        if (seq !== txnReqSeq.current) return [];
+        if (txError) { setStatus({ kind: 'error', msg: `Ledger load failed: ${txError.message}` }); return []; }
+
+        // Keep the order of the ids returned by the RPC (txn_date desc, id desc).
+        const byId = new Map<number, TxnRow>(
+          ((txData ?? []) as unknown as TxnRow[]).map(t => [t.id, t]),
+        );
+        rows = ids.map((id: number) => byId.get(id)).filter((t): t is TxnRow => t != null);
+      }
+    } else {
+      let q = supabase()
+        .from('transactions')
+        // `postings` is the displayed embed (all legs); `ledger_postings` is a second,
+        // aliased embed used ONLY to filter by account server-side, so no leg is dropped
+        // from the displayed postings.
+        .select(LEDGER_SELECT)
+        .is('voided_at', null)
+        .neq('kind', 'opening')
+        .order('txn_date', { ascending: false })
+        .order('id', { ascending: false });
+
+      if (range.from) q = q.gte('txn_date', range.from);
+      if (range.to) q = q.lte('txn_date', range.to);
+      if (kindFilter !== 'all') q = q.eq('kind', kindFilter);
+      if (selectedAccountId !== null) q = q.eq('ledger_postings.account_id', selectedAccountId);
+      q = q.range(offset, offset + PAGE_SIZE - 1);
+
+      const { data, error } = await q;
+      // A newer request started while this one was in flight — drop the stale response.
+      if (seq !== txnReqSeq.current) return [];
+      if (error) { setStatus({ kind: 'error', msg: `Ledger load failed: ${error.message}` }); return []; }
+
+      rows = (data ?? []) as unknown as TxnRow[];
+      hitLimit = rows.length === PAGE_SIZE;
+    }
+
     setTxns(prev => (offset === 0 ? rows : [...prev, ...rows]));
-    setHasMore(rows.length === PAGE_SIZE);
+    setHasMore(hitLimit);
     return rows;
   }, [range, kindFilter, selectedAccountId, debouncedSearch]);
 
