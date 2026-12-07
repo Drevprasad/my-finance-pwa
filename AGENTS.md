@@ -61,18 +61,22 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 <!-- END:nextjs-agent-rules -->
 
 ## Experimental Mode Rules (Dad Sharing)
-- DO NOT modify, rename, or delete ANY existing files in the repository.
-- Only create NEW files under `lib/lite/`, `components/lite/`, `app/lite/`, and `app/dad/`.
-- Reuse existing UI primitives from `@/components/ui` and the client from `@/lib/supabase` (read-only).
-- Money is always stored and passed as integer paise in `*_minor` columns.
-- Run `npx tsc --noEmit` after creating files to verify no build errors.
+- Dad's lite app (/lite) is the live editable app; /dad is the owner's read-only view of Dad's data and must stay read-only (every edit control sits behind !readOnly).
+- Never change lite_shares, RLS policies, or anything in supabase/migrations or database/ without asking.
+- Lite pages remap the Tailwind palette in app/globals.css (.lite-light): slate-400/500 render dark, slate-600/700 render light, slate-950 renders near white. Check the hex there before choosing colours.
+- Lite UI is for an elderly user: tap targets at least 48px, text at least 16px, dark readable colours, confirm before deleting.
 
 ## Gotchas
 - `components/CsvImport.tsx` is very large (~1290 lines): grep first, then read by line range — never whole.
   - `amount_minor` is signed paise: negative = expense (kind falls back to `amount_minor < 0`).
   - `groupedMerchants` useMemo keys groups by `(rule_key || payee || narration).toUpperCase() + '|' + kind`, so editing a payee (`updateRowPayee`) can re-key a group.
   - Commit (`commitImport` → `db.rpc('import_statement')`) and Download Cleaned CSV (`downloadCleanedCsv` → `buildCleanedTemplateCsv`) each use their own code path over `stagedRows` as-is, not the grouped view.
+  - CSV import: brokerage transfers route to an investment account only when the account name matches the broker; transfers need an explicitly chosen counterpart before Commit (card payments are exempt).
+- Voided transactions stay in the database (voided_at is not null) and are ignored by balances and lists; repeated imports of the same file leave thousands of voided rows. Do not delete them.
+- `account_balances` sums every non-voided posting of an account, including opening entries. There can be duplicate accounts with the same name (an inactive old "ICICI Bank" exists); always match accounts by id, not by name.
+- Home page search runs in the database via the SQL function `search_transaction_ids` (migration `supabase/migrations/20261206_search_transaction_ids.sql`). The account filter uses an aliased postings embed in `app/ledger-query.ts` so all legs of a transaction stay visible.
+- Mediclaim categories are ordinary categories; do not special-case them by name.
 - There are two schema files (`database/database_schema.sql` and `database-schema.sql`) and two migration folders (`database/migrations` and `supabase/migrations`). Ask the user which is current before editing any of them.
 - Only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are used, so security depends on RLS policies. Never weaken or remove RLS policies without asking.
 - Baseline `npx tsc --noEmit` is clean; any error after an edit was introduced by the edit.
-- Baseline `npm run lint` reports 23 problems (18 errors, 5 warnings), all pre-existing, mostly `react-hooks/set-state-in-effect` plus issues in `components/lite/*` and `lib/csv.ts`. Do not fix them unless asked. After an edit, compare against this baseline and only report problems on lines you changed.
+- Baseline `npm run lint` reports 24 problems (18 errors, 6 warnings), all pre-existing, mostly `react-hooks/set-state-in-effect` plus issues in `components/lite/*` and `lib/csv.ts`. Do not fix them unless asked. After an edit, compare against this baseline and only report problems on lines you changed.
