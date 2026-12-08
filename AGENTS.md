@@ -49,6 +49,10 @@
 - For UI changes also run `npm run lint`.
 - When asked to review or explain, do not edit files.
 - After finishing, summarize what changed in 2 lines.
+- Investigations and bug analysis: label every claim VERIFIED (quote the file and exact line) or HYPOTHESIS. Never present a hypothesis as the cause.
+- Cross-check any theory against the facts the user already gave (screenshots, numbers, query results). If the theory contradicts a fact, say so and drop the theory.
+- The schema files may differ from the deployed Supabase database. When an answer depends on what is in the tables or on the deployed function text, say it needs a data check and give the user a read-only SQL query to run in the Supabase editor; do not guess from code.
+- Never recode, void or delete transactions, and never change schema or SQL functions, as a fix without asking first. For a "read-only" task, do not edit any file.
 
 <!-- BEGIN:nextjs-agent-rules -->
 
