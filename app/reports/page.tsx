@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AppShell from '@/components/AppShell';
 import CashflowCharts from '@/components/CashflowCharts';
 import CategoryTrend from '@/components/CategoryTrend';
@@ -9,7 +9,7 @@ import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
-  dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
+  addDaysISO, dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
 } from '@/lib/dates';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import {
@@ -81,6 +81,21 @@ const PRESETS: Preset[] = [
   { key: 'all', label: 'All time', ranges: () => [] },
 ];
 
+/** Day number of a fixed ISO date (deterministic UTC arithmetic, not "now"). */
+function isoDayNum(iso: string): number {
+  return Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000;
+}
+
+function isLeapYear(y: number): boolean {
+  return y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+}
+
+/** Clamp a day-of-month to the length of `firstISO`'s month. */
+function clampDayISO(firstISO: string, day: number): string {
+  const last = endOfMonthISO(firstISO);
+  return `${firstISO.slice(0, 8)}${String(Math.min(day, +last.slice(8, 10))).padStart(2, '0')}`;
+}
+
 /** Order-insensitive exact comparison of two selections (same months, same span). */
 function sameRanges(a: DateRange[], b: DateRange[]): boolean {
   if (a.length !== b.length) return false;
@@ -94,6 +109,7 @@ export default function Reports() {
   const nowYear = today ? Number(today.slice(0, 4)) : null;
   const [mode, setMode] = useState<Mode>('months');
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
+  const [prevSummary, setPrevSummary] = useState<DashboardSummary | null>(null);
   const [trend, setTrend] = useState<TrendData | null>(null);
   const [invTrend, setInvTrend] = useState<InvestmentTrend | null>(null);
   const [txns, setTxns] = useState<TxnRow[]>([]);
@@ -148,6 +164,53 @@ export default function Reports() {
 
   const payload = useMemo(() => rangesToPayload(ranges), [ranges]);
   const span = useMemo(() => spanOf(payload), [payload]);
+
+  // Previous-period window for the KPI comparison lines; null when no fair comparison exists
+  // (days mode, all time, non-contiguous months, half-set custom range, window not reached).
+  const prevInfo = useMemo(() => {
+    if (mode === 'days' || payload.length === 0 || !span || !today) return null;
+    const includesToday = today >= span.from && today <= span.to;
+    let prev: RangePayload[] | null = null;
+    if (mode === 'months') {
+      const firsts = months.map(r => r.from!).slice().sort();
+      if (!firsts.length) return null;
+      for (let i = 1; i < firsts.length; i++) {
+        if (shiftMonth(firsts[i - 1], 1) !== firsts[i]) return null; // non-contiguous run
+      }
+      const from = shiftMonth(firsts[0], -firsts.length);
+      // Fair cut: only the FINAL previous month is trimmed to today's day-of-month.
+      const to = includesToday
+        ? clampDayISO(shiftMonth(firsts[0], -1), +today.slice(8, 10))
+        : endOfMonthISO(shiftMonth(firsts[0], -1));
+      prev = [{ from, to }];
+    } else if (mode === 'years') {
+      if (!years.length) return null;
+      const shiftY = (iso: string) => `${Number(iso.slice(0, 4)) - years.length}${iso.slice(4)}`;
+      const from = shiftY(span.from);
+      let to = shiftY(span.to);
+      if (includesToday) {
+        let sameDate = shiftY(today);
+        if (sameDate.slice(5) === '02-29' && !isLeapYear(Number(sameDate.slice(0, 4)))) {
+          sameDate = `${sameDate.slice(0, 8)}28`;
+        }
+        if (sameDate < to) to = sameDate;
+      }
+      prev = [{ from, to }];
+    } else {
+      if (!rangeFrom || !rangeTo) return null; // half-set custom range = effectively all time
+      const len = isoDayNum(rangeTo) - isoDayNum(rangeFrom) + 1;
+      const from = addDaysISO(rangeFrom, -len);
+      let to = addDaysISO(rangeTo, -len);
+      if (includesToday) {
+        // Cut at the same number of elapsed days.
+        const cut = addDaysISO(from, isoDayNum(today) - isoDayNum(rangeFrom));
+        if (cut < to) to = cut;
+      }
+      prev = [{ from, to }];
+    }
+    if (prev[0].from > today) return null; // previous window not reached yet
+    return prev;
+  }, [mode, payload, span, today, months, years, rangeFrom, rangeTo]);
 
   // Category trend window: the user's selection PLUS the 3 months before its last month,
   // so bars/comparisons have real history even when a single month is picked.
@@ -232,6 +295,7 @@ export default function Reports() {
     const my = ++mainReq.current;
     setIsLoading(true);
     setErr(null);
+    setPrevSummary(null); // never show a stale comparison while loading
 
     const db = supabase();
     const accIds = filters.accountIds;
@@ -262,12 +326,20 @@ export default function Reports() {
     if (accIds.length) q = q.in('fa.account_id', accIds);
     if (catIds.length) q = q.in('fc.category_id', catIds);
 
-    const [sumRes, txnRes] = await Promise.all([
+    const [sumRes, prevRes, txnRes] = await Promise.all([
       db.rpc('dashboard_summary', {
         p_ranges: payload,
         p_account_ids: idsOrNull(accIds),
         p_category_ids: idsOrNull(catIds),
       }),
+      // Previous period, same filters. Skipped entirely when no comparison applies.
+      prevInfo
+        ? db.rpc('dashboard_summary', {
+            p_ranges: prevInfo,
+            p_account_ids: idsOrNull(accIds),
+            p_category_ids: idsOrNull(catIds),
+          })
+        : Promise.resolve({ data: null, error: null }),
       q,
     ]);
     if (my !== mainReq.current) return;
@@ -277,8 +349,10 @@ export default function Reports() {
     }
     setSummary((sumRes.data as DashboardSummary) ?? null);
     setTxns(((txnRes.data ?? []) as unknown) as TxnRow[]);
+    // Previous-period errors are ignored on purpose: main figures stand alone.
+    setPrevSummary(prevRes && !prevRes.error ? ((prevRes.data as DashboardSummary | null) ?? null) : null);
     setIsLoading(false);
-  }, [today, payload, filters]);
+  }, [today, payload, filters, prevInfo]);
   useEffect(() => { void load(); }, [load]);
 
   // Category trend + investment balances: same period and filters.
@@ -423,6 +497,40 @@ export default function Reports() {
     else if (mode === 'days') setDays([]);
   };
 
+  // KPI comparison lines vs the previous period (from the second dashboard_summary call).
+  const incomeNow = summary?.income_minor ?? 0;
+  const expenseNow = summary?.expense_minor ?? 0;
+  const netNow = incomeNow - expenseNow;
+  const prevLabel = mode === 'months' && months.length === 1 && prevInfo
+    ? monthChipLabel(prevInfo[0].from)
+    : 'previous period';
+  const pctCmp = (cur: number, prev: number | null, upGood: boolean): ReactNode => {
+    if (prev === null || (cur === 0 && prev === 0)) return null;
+    const diff = cur - prev;
+    const body = prev === 0
+      ? 'new'
+      : `${diff >= 0 ? '▲' : '▼'} ${Math.round((Math.abs(diff) / prev) * 100)}% vs ${prevLabel}`;
+    const good = upGood ? diff >= 0 : diff <= 0;
+    return (
+      <div title={formatINRSigned(diff)}
+           className={`mt-0.5 break-words text-xs ${good ? 'text-emerald-400' : 'text-red-400'}`}>
+        {body}
+      </div>
+    );
+  };
+  const prevNet = prevSummary ? prevSummary.income_minor - prevSummary.expense_minor : null;
+  const netDiff = prevNet === null ? null : netNow - prevNet;
+  const netCmp = netDiff === null || (netNow === 0 && prevNet === 0) ? null : (
+    <div title={formatINRSigned(netDiff)}
+         className={`mt-0.5 break-words text-xs ${netDiff >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+      {netDiff >= 0 ? '▲' : '▼'} {formatINRSigned(netDiff)} vs {prevLabel}
+    </div>
+  );
+  // Average spend per day: elapsed days up to today when the period includes today.
+  const spendDays = span
+    ? isoDayNum(span.to < (today ?? span.to) ? span.to : (today ?? span.to)) - isoDayNum(span.from) + 1
+    : 0;
+
   return (
     <AppShell title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
@@ -454,14 +562,28 @@ export default function Reports() {
           ) : null}
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-6">
-          <Kpi label="Income" value={formatINR(summary?.income_minor ?? 0)} tone="text-emerald-400" />
-          <Kpi label="Expenses" value={formatINR(summary?.expense_minor ?? 0)} tone="text-red-400" />
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6">
+          <Kpi label="Income" value={formatINR(incomeNow)} tone="text-emerald-400"
+               sub={pctCmp(incomeNow, prevSummary?.income_minor ?? null, true)} />
+          <Kpi label="Expenses" value={formatINR(expenseNow)} tone="text-red-400"
+               sub={pctCmp(expenseNow, prevSummary?.expense_minor ?? null, false)} />
           <Kpi
             label="Net"
-            value={formatINRSigned((summary?.income_minor ?? 0) - (summary?.expense_minor ?? 0))}
-            tone={((summary?.income_minor ?? 0) - (summary?.expense_minor ?? 0)) >= 0 ? 'text-blue-400' : 'text-amber-400'}
+            className="col-span-2 sm:col-span-1"
+            value={formatINRSigned(netNow)}
+            tone={netNow >= 0 ? 'text-blue-400' : 'text-amber-400'}
+            sub={netCmp}
           />
+          {incomeNow > 0 ? (
+            <Kpi label="Savings rate"
+                 value={`${Math.round((netNow / incomeNow) * 100)}%`}
+                 tone={netNow < 0 ? 'text-red-400' : 'text-gray-200'} />
+          ) : null}
+          {spendDays > 0 ? (
+            <Kpi label="Avg spend/day"
+                 value={formatINR(Math.round(expenseNow / spendDays))}
+                 tone="text-gray-200" />
+          ) : null}
         </div>
 
         {panelOpen ? (
@@ -760,11 +882,14 @@ export default function Reports() {
   );
 }
 
-function Kpi({ label, value, tone }: { label: string; value: string; tone: string }) {
+function Kpi({ label, value, tone, sub, className }: {
+  label: string; value: string; tone: string; sub?: ReactNode; className?: string;
+}) {
   return (
-    <div className="min-w-0 rounded-xl border border-gray-800 bg-gray-800/60 p-4">
-      <div className="truncate text-xs text-gray-400">{label}</div>
-      <div className={`tabular mt-1 truncate text-lg font-bold ${tone}`}>{value}</div>
+    <div className={`min-w-0 rounded-xl border border-gray-800 bg-gray-800/60 p-4 ${className ?? ''}`}>
+      <div className="text-xs text-gray-400">{label}</div>
+      <div className={`tabular mt-1 text-lg sm:text-xl font-bold ${tone}`}>{value}</div>
+      {sub}
     </div>
   );
 }
