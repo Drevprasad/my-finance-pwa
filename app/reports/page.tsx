@@ -6,7 +6,7 @@ import CashflowCharts from '@/components/CashflowCharts';
 import CategoryTrend from '@/components/CategoryTrend';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
 import EditTxnModal from '@/components/EditTxnModal';
-import ReportFilters from '@/components/ReportFilters';
+import ReportFilters, { FilterChips } from '@/components/ReportFilters';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
   dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
@@ -38,6 +38,55 @@ function shiftMonth(firstISO: string, delta: number): string {
   const ny = Math.floor(idx / 12);
   const nm = (idx % 12) + 1;
   return `${ny}-${String(nm).padStart(2, '0')}-01`;
+}
+
+/** Chip/label text for a month range, always with the year: "Apr '26". */
+function monthChipLabel(firstISO: string): string {
+  return shortMonthLabel(firstISO);
+}
+
+/** A whole calendar month built from its 'YYYY-MM-01' first day. */
+function monthFromFirst(firstISO: string): DateRange {
+  return { from: firstISO, to: endOfMonthISO(firstISO), label: monthChipLabel(firstISO) };
+}
+
+/** `count` months ending at the month containing `fromISO` (0 = that month). */
+function lastNMonths(fromISO: string, count: number): DateRange[] {
+  const first = startOfMonthISO(fromISO);
+  return Array.from({ length: count }, (_, i) => monthFromFirst(shiftMonth(first, -i)));
+}
+
+/** Indian financial year (April to March) containing `fromISO`; its start year. */
+function fyStartYear(fromISO: string): number {
+  const y = Number(fromISO.slice(0, 4));
+  return Number(fromISO.slice(5, 7)) >= 4 ? y : y - 1;
+}
+
+/** The 12 months of the FY starting in April `startYear`. */
+function fyMonths(startYear: number): DateRange[] {
+  return Array.from({ length: 12 }, (_, i) => monthFromFirst(shiftMonth(`${startYear}-04-01`, i)));
+}
+
+interface Preset { key: string; label: string; ranges: (todayISO: string) => DateRange[] }
+
+/** Quick presets. Each one only produces the same DateRange[] the month buttons produce. */
+const PRESETS: Preset[] = [
+  { key: 'thisMonth', label: 'This month', ranges: t => [monthFromFirst(startOfMonthISO(t))] },
+  { key: 'lastMonth', label: 'Last month', ranges: t => lastNMonths(t, 2).slice(1) },
+  { key: 'last3', label: 'Last 3 months', ranges: t => lastNMonths(t, 3) },
+  { key: 'thisFY', label: 'This FY', ranges: t => fyMonths(fyStartYear(t)) },
+  { key: 'lastFY', label: 'Last FY', ranges: t => fyMonths(fyStartYear(t) - 1) },
+  { key: 'last12', label: 'Last 12 months', ranges: t => lastNMonths(t, 12) },
+  // No ranges = the RPC's all-time branch, which is also what an empty selection means.
+  { key: 'all', label: 'All time', ranges: () => [] },
+];
+
+/** Order-insensitive exact comparison of two selections (same months, same span). */
+function sameRanges(a: DateRange[], b: DateRange[]): boolean {
+  if (a.length !== b.length) return false;
+  const key = (r: DateRange) => `${r.from ?? ''}..${r.to ?? ''}`;
+  const left = new Set(a.map(key));
+  return a.every(r => left.has(key(r))) && b.every(r => left.has(key(r)));
 }
 
 export default function Reports() {
@@ -137,6 +186,27 @@ export default function Reports() {
 
   const toggleYear = (y: number) =>
     setYears(prev => (prev.includes(y) ? prev.filter(x => x !== y) : [...prev, y].sort()));
+
+  // Period + Filters live in one panel that is collapsed until "Change" is tapped.
+  const [panelOpen, setPanelOpen] = useState(false);
+
+  /** Presets only ever write the state the month buttons write, so loading is untouched. */
+  const applyPreset = useCallback((p: Preset) => {
+    if (!today) return;
+    const r = p.ranges(today);
+    setMode('months');
+    setMonths(r);
+    if (r.length) {
+      const last = r[r.length - 1];
+      if (last.from) setPickerYear(Number(last.from.slice(0, 4)));
+    }
+  }, [today]);
+
+  // Highlighted only on an exact match, and only while the Months tab is showing it.
+  const activePreset = useMemo(() => {
+    if (!today || mode !== 'months') return null;
+    return PRESETS.find(p => sameRanges(p.ranges(today), months))?.key ?? null;
+  }, [today, mode, months]);
 
   // Accounts + categories: loaded once (they feed the filter UI and the edit modal).
   const loadReference = useCallback(async () => {
@@ -322,13 +392,96 @@ export default function Reports() {
   const filterText = filterLabel(filters);
   const isFiltered = activeFilterCount(filters) > 0;
 
+  // Summary bar text: "Dec '26 · All accounts · All categories".
+  const periodText = mode === 'range'
+    ? (rangeFrom || rangeTo ? `${rangeFrom || 'start'} → ${rangeTo || 'end'}` : 'All time')
+    : label;
+  const accountText = filters.accountIds.length
+    ? `${filters.accountIds.length} account${filters.accountIds.length > 1 ? 's' : ''}`
+    : 'All accounts';
+  const categoryText = filters.categoryIds.length
+    ? `${filters.categoryIds.length} categor${filters.categoryIds.length > 1 ? 'ies' : 'y'}`
+    : 'All categories';
+  const summaryText = `${periodText} · ${accountText} · ${categoryText}`;
+
+  // The same removable chips, shown in the bar while the panel is collapsed.
+  const periodChips = mode === 'months'
+    ? months.map(r => ({ key: r.from!, text: monthChipLabel(r.from!) }))
+    : mode === 'years'
+      ? years.map(y => ({ key: String(y), text: String(y) }))
+      : mode === 'days'
+        ? days.map(r => ({ key: r.from!, text: r.label }))
+        : [];
+  const removePeriodChip = (key: string) => {
+    if (mode === 'months') setMonths(prev => prev.filter(r => r.from !== key));
+    else if (mode === 'years') setYears(prev => prev.filter(y => String(y) !== key));
+    else if (mode === 'days') setDays(prev => prev.filter(r => r.from !== key));
+  };
+  const clearPeriod = () => {
+    if (mode === 'months') setMonths([]);
+    else if (mode === 'years') setYears([]);
+    else if (mode === 'days') setDays([]);
+  };
+
   return (
     <AppShell title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
+        {/* Compact summary bar: the current selection + the Change button that opens the panel. */}
+        <div className="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1 truncate text-xs text-gray-300" title={summaryText}>
+              {summaryText}
+            </span>
+            <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
+                    className={`ml-auto min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
+                      panelOpen ? 'border-blue-400 bg-blue-600 text-white'
+                                : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
+                    }`}>
+              {panelOpen ? 'Done' : 'Change'}
+            </button>
+          </div>
+
+          {periodChips.length || isFiltered ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {mode === 'range' ? null : (
+                <Chips items={periodChips} onRemove={removePeriodChip} onClear={clearPeriod} />
+              )}
+              <FilterChips accounts={accounts} categories={categories}
+                           value={filters} onChange={setFilters} />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-6">
+          <Kpi label="Income" value={formatINR(summary?.income_minor ?? 0)} tone="text-emerald-400" />
+          <Kpi label="Expenses" value={formatINR(summary?.expense_minor ?? 0)} tone="text-red-400" />
+          <Kpi
+            label="Net"
+            value={formatINRSigned((summary?.income_minor ?? 0) - (summary?.expense_minor ?? 0))}
+            tone={((summary?.income_minor ?? 0) - (summary?.expense_minor ?? 0)) >= 0 ? 'text-blue-400' : 'text-amber-400'}
+          />
+        </div>
+
+        {panelOpen ? (
+        <div className="flex flex-col gap-4 sm:gap-6">
         <Card>
           <CardTitle>Period</CardTitle>
+
+          <div className="hide-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-1">
+            {PRESETS.map(p => (
+              <button key={p.key} type="button" onClick={() => applyPreset(p)}
+                      aria-pressed={activePreset === p.key}
+                      className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
+                        activePreset === p.key
+                          ? 'border-blue-400 bg-blue-600 text-white'
+                          : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
+                      }`}>
+                {p.label}
+              </button>
+            ))}
+          </div>
 
           <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-gray-700 bg-gray-900 p-1">
             {([
@@ -370,21 +523,22 @@ export default function Reports() {
                 {MONTHS.map((m, i) => {
                   const r = monthRange(pickerYear, i + 1);
                   const on = months.some(x => x.from === r.from);
+                  // Months after the current one are not selectable (today comes from useToday).
+                  const future = pickerYear > nowYear
+                    || (pickerYear === nowYear && i + 1 > Number(today.slice(5, 7)));
                   return (
                     <button key={m} type="button" onClick={() => toggleMonthRange(r)}
-                            aria-pressed={on}
+                            aria-pressed={on} disabled={future}
                             className={`min-h-11 rounded-lg border text-xs font-semibold ${
-                              on ? 'border-blue-400 bg-blue-600 text-white'
-                                 : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
+                              future ? 'cursor-not-allowed border-gray-800 bg-gray-900 text-gray-600 opacity-40'
+                                     : on ? 'border-blue-400 bg-blue-600 text-white'
+                                          : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
                             }`}>
                       {m}
                     </button>
                   );
                 })}
               </div>
-              <Chips items={months.map(r => ({ key: r.from!, text: r.label }))}
-                     onRemove={key => setMonths(prev => prev.filter(r => r.from !== key))}
-                     onClear={() => setMonths([])} />
             </div>
           ) : null}
 
@@ -432,9 +586,6 @@ export default function Reports() {
                   Add
                 </button>
               </div>
-              <Chips items={days.map(r => ({ key: r.from!, text: r.label }))}
-                     onRemove={key => setDays(prev => prev.filter(r => r.from !== key))}
-                     onClear={() => setDays([])} />
             </div>
           ) : null}
         </Card>
@@ -445,16 +596,8 @@ export default function Reports() {
           value={filters}
           onChange={setFilters}
         />
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 sm:gap-6">
-          <Kpi label="Income" value={formatINR(summary?.income_minor ?? 0)} tone="text-emerald-400" />
-          <Kpi label="Expenses" value={formatINR(summary?.expense_minor ?? 0)} tone="text-red-400" />
-          <Kpi
-            label="Net"
-            value={formatINRSigned((summary?.income_minor ?? 0) - (summary?.expense_minor ?? 0))}
-            tone={((summary?.income_minor ?? 0) - (summary?.expense_minor ?? 0)) >= 0 ? 'text-blue-400' : 'text-amber-400'}
-          />
         </div>
+        ) : null}
 
         <CashflowCharts summary={summary} filtered={isFiltered} />
 
@@ -631,7 +774,7 @@ function Chips({
 }: { items: { key: string; text: string }[]; onRemove: (key: string) => void; onClear: () => void }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {items.length === 0 ? <span className="text-xs text-red-400">Nothing selected.</span> : null}
+      {items.length === 0 ? <span className="text-xs text-gray-500">All time</span> : null}
       {items.map(i => (
         <span key={i.key} className="flex items-center gap-1.5 rounded-full border border-blue-700 bg-blue-900/50 px-2.5 py-1 text-xs text-blue-200">
           {i.text}

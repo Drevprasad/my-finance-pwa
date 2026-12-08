@@ -36,8 +36,6 @@ export default function ReportFilters({
   const [open, setOpen] = useState<Panel>(null);
   const active = activeFilterCount(value);
 
-  const accName = (id: number) => accounts.find(a => a.id === id)?.name ?? `#${id}`;
-  const catName = (id: number) => categories.find(c => c.id === id)?.name ?? `#${id}`;
   const toggle = useCallback(
     (p: Exclude<Panel, null>) => setOpen(prev => (prev === p ? null : p)),
     [],
@@ -98,21 +96,8 @@ export default function ReportFilters({
       </div>
 
       {active > 0 ? (
-        <div className="mt-4 space-y-3">
-          <div className="flex flex-wrap gap-2">
-            {value.accountIds.map(id => (
-              <Chip key={`a${id}`} text={accName(id)}
-                    onRemove={() => onChange({ ...value, accountIds: value.accountIds.filter(x => x !== id) })} />
-            ))}
-            {value.categoryIds.map(id => (
-              <Chip key={`c${id}`} text={catName(id)}
-                    onRemove={() => onChange({ ...value, categoryIds: value.categoryIds.filter(x => x !== id) })} />
-            ))}
-          </div>
-          <button type="button" className={btn('neutral', 'w-full text-xs sm:w-auto')}
-                  onClick={() => onChange({ accountIds: [], categoryIds: [] })}>
-            Clear filters
-          </button>
+        <div className="mt-4">
+          <FilterChips accounts={accounts} categories={categories} value={value} onChange={onChange} />
         </div>
       ) : null}
 
@@ -274,7 +259,40 @@ function Option({
   );
 }
 
-function Chip({ text, onRemove }: { text: string; onRemove: () => void }) {
+/**
+ * Removable account/category chips + "Clear filters".
+ * Rendered inside the filters panel and also in the reports summary bar, so it is shared.
+ */
+export function FilterChips({
+  accounts, categories, value, onChange,
+}: {
+  accounts: AccountRow[];
+  categories: CategoryRow[];
+  value: ReportFilterState;
+  onChange: (next: ReportFilterState) => void;
+}) {
+  const name = (list: { id: number; name: string }[], id: number) =>
+    list.find(x => x.id === id)?.name ?? `#${id}`;
+  if (!activeFilterCount(value)) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {value.accountIds.map(id => (
+        <Chip key={`a${id}`} text={name(accounts, id)}
+              onRemove={() => onChange({ ...value, accountIds: value.accountIds.filter(x => x !== id) })} />
+      ))}
+      {value.categoryIds.map(id => (
+        <Chip key={`c${id}`} text={name(categories, id)}
+              onRemove={() => onChange({ ...value, categoryIds: value.categoryIds.filter(x => x !== id) })} />
+      ))}
+      <button type="button" className={btn('neutral', 'text-xs')}
+              onClick={() => onChange({ accountIds: [], categoryIds: [] })}>
+        Clear filters
+      </button>
+    </div>
+  );
+}
+
+export function Chip({ text, onRemove }: { text: string; onRemove: () => void }) {
   return (
     <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-blue-700 bg-blue-900/50 py-0.5 pl-2.5 pr-1 text-xs text-blue-200">
       <span className="truncate">{text}</span>
