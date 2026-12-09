@@ -17,17 +17,17 @@ Personal finance PWA (`~/projects/my-finance-pwa`: Next.js 16, React 19, Tailwin
 - Workflow: one task per Pi session; read-only plan first, wait for "go"; `npx tsc --noEmit` after each step; lint baseline 24 (18 errors, 6 warnings); label claims VERIFIED/HYPOTHESIS; show `git diff --stat`; commit each piece separately.
 
 ## Current State & Files Changed
-- `app/reports/page.tsx` — presets row, compact summary bar, collapsible Period/Filters done. Previous-period comparison, Savings rate, Avg spend/day applied by Pi: UNCOMMITTED, not yet browser-verified ("This month": previous expenses should equal Nov 1-8 = ₹13,753.26 when today is 8 Dec; "Oct only" should say "new").
+- `app/reports/page.tsx` — presets row, compact summary bar, collapsible Period/Filters done. Previous-period comparison, Savings rate, Avg spend/day applied by Pi: committed (28a71f3), browser checks still pending ("This month": previous expenses should equal Nov 1 to the same day of the month; "Oct only" should say "new").
 - `components/ReportFilters.tsx` — searchable Accounts/Categories dropdowns; exports `Chip`, `FilterChips`.
 - `app/page.tsx`, `app/ledger-query.ts` — server-side filters, totals from `dashboard_summary`, search via the RPC; run `git status` to confirm committed.
 - `supabase/migrations/20261206_search_transaction_ids.sql` — committed; the function exists in the live DB.
 - `components/CsvImport.tsx` — breakdown panel, date range, transfer guard, group-wide counterpart, per-row skip/notes; confirm all committed via `git log`.
 - `components/lite/LiteDashboardLive.tsx`, `components/lite/LiteControls.tsx` — bigger text, Edit/Delete buttons with confirm dialog, sticky bars, larger entry form. Manage panel (`NameList`) Delete buttons still old style, no confirm.
 - `app/settings/page.tsx` — category type tabs and rename done. `AGENTS.md` refreshed with these rules.
-- Balances (verified vs bank statement): ICICI Bank ₹1,56,677.00, Cash ₹50,000, Zerodha ₹25,965.86, Bhishi ₹2,500. Credit card shows a ₹1,636.20 credit: needs opening balance owed ₹1,636.20 dated ~2026-09-30 via Edit Initial ₹ on the card account (confirm on the card statement first; skip its payment-received rows when importing).
-- Known issue: one earlier Reports total (₹36,981) was never explained; retest Sep-Dec with categories 33, 34, 46 (expect expenses ₹44,861, income ₹34,864).
+- Balances were verified vs bank statements (figures not kept here). Credit card shows a small credit: needs an opening balance owed dated ~2026-09-30 via Edit Initial ₹ on the card account (confirm on the card statement first; skip its payment-received rows when importing).
+- Known issue: one earlier Reports total was never explained; retest Sep-Dec with categories 33, 34, 46 against a manual calculation.
 - Known issue: home list column sort only sorts loaded rows; Save may sit behind the keyboard in the lite entry form (unverified); `components/LiteDashboard.tsx` is dead code.
 
 ## Next Step
-1. Verify and commit the Reports KPI comparison, then build the Reports charts (donut + cash flow above): read-only plan first; weekly buckets may need client-side aggregation because `dashboard_summary.by_period` is daily up to 62 days, else monthly.
+1. Browser-verify the Reports KPI comparison (already committed), then build the Reports charts (donut + cash flow above): read-only plan first; weekly buckets may need client-side aggregation because `dashboard_summary.by_period` is daily up to 62 days, else monthly.
 2. Then: read-only investigation of duplicate detection in `import_statement`; card opening balance; large buttons + confirm for the lite Manage panel; draft the investment tables migration for review.
