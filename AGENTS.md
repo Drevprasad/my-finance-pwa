@@ -54,6 +54,15 @@
 - The schema files may differ from the deployed Supabase database. When an answer depends on what is in the tables or on the deployed function text, say it needs a data check and give the user a read-only SQL query to run in the Supabase editor; do not guess from code.
 - Never recode, void or delete transactions, and never change schema or SQL functions, as a fix without asking first. For a "read-only" task, do not edit any file.
 
+## Handoff Maintenance
+- At the start of a session, read `HANDOFF.md` (project root) before anything else.
+- After a turn that edits code, fixes a bug, or settles a decision, update `HANDOFF.md` before finishing the reply. Do not update it for Q&A, investigations, or any read-only turn.
+- Edit only the lines that changed; never rewrite the whole file, and never delete a Key Decisions line unless the user says so.
+- Keep the fixed structure (Goal, Key Decisions, Current State & Files Changed, Next Step) and stay under 60 lines. If over, condense finished items to one line each.
+- Status must be honest: write "UNCOMMITTED" or "unverified" until the user confirms testing or committing. Never state that something was tested in the browser unless the user said so.
+- Never put keys, tokens, account numbers or money balances in `HANDOFF.md`.
+- Include `HANDOFF.md` in the reported `git diff --stat`; it is committed together with the code change it describes.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
