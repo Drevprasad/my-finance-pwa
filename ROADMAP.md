@@ -46,7 +46,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
   - Tooltip displays Income, Expense, Net, and Savings Rate `%`; compact `₹` y-axis ticks.
 
 ### Phase 2 — Spending Breakdown, Top Payees & New Reports SQL RPC
-- **Status:** `[~] BUILT` — Phase 2a (SQL RPC) `[x] DONE` (Supabase-editor verified; see `progress.md`); Phase 2b (UI) `[ ] TODO`
+- **Status:** `[x] DONE` — Phase 2a (SQL RPC) `[x] DONE` (Supabase-editor verified; see `progress.md`); Phase 2b (UI) `[x] DONE` (browser-verified by user 2026-12-19: SpendingBreakdown, Expenses/Income toggle, click-to-filter, Top Payees; see `progress.md`)
 - **Files:** `supabase/migrations/<date>_reports_analytics.sql`, `components/reports/SpendingBreakdown.tsx`
 - **SQL:** New read-only RPC (do not edit `dashboard_summary`) returning: expenses & income by category, `-1` sentinel support for `category_id IS NULL`, optional `p_granularity` (`day` / `week` / `month`) for >62-day weekly bars, and Top Payees aggregate. Draft & review SQL before UI coding.
 - **Scope:**
@@ -69,6 +69,35 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
 - **Scope:**
   - **Wealth Trajectory:** Stacked Area chart (Liquid Cash + Investments) replacing the Investments bar chart, with clean rounded ticks and `%` allocation list. Investigate/explain the Oct '26 negative investment bar.
   - **Projection Simulator:** Client-side 1/3/5-year curve clearly labeled **"Illustration, not a forecast"**. Defaults to conservative assumptions, lets user set their own monthly savings, savings-rate goal, expected return, and **inflation rate** (showing real vs nominal value).
+
+---
+
+## Desktop UI Overhaul (Owner Routes Only)
+
+Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/lite` or `/dad`** — `/dad` stays on the existing compact top-bar AppShell layout (`wide` defaults to `false`). One commit per phase.
+
+### UI-1 — Sidebar Navigation Shell
+- **Status:** `[ ] TODO`
+- **Files:** `components/AppShell.tsx`
+- **Scope:**
+  - Left sidebar navigation shell on owner pages: fixed rail **`220px–240px`** wide (nav items, active state, branding), replacing the top-bar nav for `wide` shells.
+  - Bounded desktop canvas: content area capped at **`max-w-[1440px]`** (centered within the remaining width) instead of edge-to-edge fluid.
+  - `/dad` must render exactly as today (compact top bar, `max-w-6xl`) — verify byte-identical layout.
+
+### UI-2 — Home & Settings Desktop Layouts
+- **Status:** `[ ] TODO`
+- **Files:** `app/page.tsx`, `app/settings/page.tsx` (extract widgets under `components/` as needed)
+- **Scope:**
+  - **Home (`/`):** true desktop layout — side-by-side accounts row + a 2-column workspace (Transactions list left / Quick Entry right).
+  - **Settings (`/settings`):** sub-tabs (e.g., Accounts · Categories · Import · Session), capped form widths (`max-w-2xl`-ish for forms), dense tables.
+
+### UI-3 — Reports Desktop Polish
+- **Status:** `[ ] TODO`
+- **Files:** `app/reports/page.tsx`, `components/reports/*`
+- **Scope:**
+  - Compact **single-row filter toolbar** (period, filters, Change) instead of the stacked summary bar + panel.
+  - **`maxBarSize={44}`** on Cash Flow bars.
+  - Tighter KPI rhythm (consistent card padding/gaps) and a balanced **7/5 bento grid** for the Act-2 rows (e.g., breakdown 7 / cash flow 5).
 
 ---
 

@@ -19,7 +19,7 @@
 ## Structure
 - `app/` — App Router pages: `page.tsx`, `reports/`, `settings/`, `login/`, `lite/`, `dad/`, `layout.tsx`, `globals.css`; no API route handlers.
 - Large files, always read by range: `components/CsvImport.tsx`, `app/page.tsx`, `lib/csv.ts`, `app/reports/page.tsx`, `app/settings/page.tsx`.
-- `components/` — widgets: `AccountCards`, `EditTxnModal`, `DeleteAccountDialog`, `CashflowCharts`, `CategoryTrend`, `InvestmentsPanel`, `ReportFilters`, `AppShell`, `AuthGate`; `components/lite/` — `LiteDashboardLive`, `LiteControls`, `LiteCharts`; `components/reports/` — `SnapshotStrip`, `PeriodKpiRow`.
+- `components/` — widgets: `AccountCards`, `EditTxnModal`, `DeleteAccountDialog`, `CategoryTrend`, `InvestmentsPanel`, `ReportFilters`, `AppShell`, `AuthGate`; `components/lite/` — `LiteDashboardLive`, `LiteControls`, `LiteCharts`; `components/reports/` — `SnapshotStrip`, `PeriodKpiRow`, `CashflowCombo`, `SpendingBreakdown`.
 - `components/ui.tsx` — shared UI primitives (`Card`, `Banner`, `btn`), imported as `@/components/ui`.
 - `lib/supabase.ts` — canonical `getSupabase()` accessor plus a temporary `supabase` compat Proxy shim.
 - `lib/` — helpers: `money.ts`, `dates.ts`, `use-today.ts`, `csv.ts`, `accounts.ts`, `creditCard.ts`, `reportFilters.ts`, `types.ts`; `lib/lite/` — `balance.ts`, `types.ts`.

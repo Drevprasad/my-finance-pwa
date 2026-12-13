@@ -37,6 +37,19 @@ export interface DashboardSummary {
   income_minor: number; expense_minor: number;
   by_category: SummaryCategory[]; by_period: SummaryPeriod[];
 }
+export type ReportsGranularity = 'day' | 'week' | 'month';
+/** Category slice from `reports_analytics`; category_id -1 is the NULL-leg sentinel. */
+export interface AnalyticsCategory { category_id: number; name: string; amount_minor: number }
+export interface TopPayee { payee: string; amount_minor: number; txn_count: number }
+/** Result shape of the public.reports_analytics(...) RPC (jsonb). */
+export interface ReportsAnalytics {
+  granularity: ReportsGranularity;
+  income_minor: number; expense_minor: number;
+  expenses_by_category: AnalyticsCategory[];
+  income_by_category: AnalyticsCategory[];
+  by_period: SummaryPeriod[];
+  top_payees: TopPayee[];
+}
 export interface ImportFailure { row: number; reason: string }
 export interface ImportResult {
   batch_id: number | null; inserted: number; skipped: number; failed: ImportFailure[];

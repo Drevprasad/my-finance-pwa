@@ -321,7 +321,7 @@ export default function Settings() {
   };
 
   return (
-    <AppShell
+    <AppShell wide
       title="Settings"
       subtitle="Accounts, opening balances, categories and session"
       actions={<button type="button" onClick={signOut} className={btn('neutral', 'text-xs')}>Sign out</button>}

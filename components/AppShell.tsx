@@ -14,8 +14,8 @@ const BASE_TABS = [
 const DAD_TAB = { href: '/dad', label: 'Dad', icon: '👨' };
 
 export default function AppShell({
-  title, subtitle, actions, children,
-}: { title: string; subtitle?: string; actions?: ReactNode; children: ReactNode }) {
+  title, subtitle, actions, children, wide = false,
+}: { title: string; subtitle?: string; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
   const pathname = usePathname();
   const [showDad, setShowDad] = useState(false);
 
@@ -49,7 +49,9 @@ export default function AppShell({
   return (
     <div className="min-h-dvh bg-gray-900 text-gray-100" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
       <header className="sticky top-0 z-30 border-b border-gray-800 bg-gray-900/95 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className={`flex w-full flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between ${
+          wide ? 'px-6' : 'mx-auto max-w-6xl px-4 sm:px-6'
+        }`}>
           <div className="min-w-0">
             <h1 className="truncate text-lg font-bold text-white sm:text-xl">{title}</h1>
             {subtitle ? <p className="truncate text-xs text-gray-400 sm:text-sm">{subtitle}</p> : null}
@@ -81,7 +83,9 @@ export default function AppShell({
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl px-4 py-4 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-6 sm:pb-8">
+      <main className={`w-full py-4 pb-[calc(5rem+env(safe-area-inset-bottom))] sm:py-6 sm:pb-8 ${
+        wide ? 'px-6' : 'mx-auto max-w-6xl px-4 sm:px-6'
+      }`}>
         {children}
       </main>
 

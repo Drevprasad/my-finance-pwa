@@ -2,25 +2,27 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import CashflowCharts from '@/components/CashflowCharts';
 import CategoryTrend from '@/components/CategoryTrend';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
 import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
+import CashflowCombo from '@/components/reports/CashflowCombo';
 import PeriodKpiRow from '@/components/reports/PeriodKpiRow';
 import SnapshotStrip from '@/components/reports/SnapshotStrip';
+import SpendingBreakdown from '@/components/reports/SpendingBreakdown';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
   addDaysISO, dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
 } from '@/lib/dates';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import {
-  EMPTY_FILTERS, activeFilterCount, filterLabel, idsOrNull, rangesToPayload, spanOf,
+  EMPTY_FILTERS, activeFilterCount, filterLabel, idsOrNull, rangesToPayload, spanOf, toggleId,
   type RangePayload, type ReportFilterState,
 } from '@/lib/reportFilters';
 import { supabase } from '@/lib/supabase';
 import type {
-  AccountRow, CategoryRow, CategoryTrend as TrendData, DashboardSummary, InvestmentTrend, TxnRow,
+  AccountRow, CategoryRow, CategoryTrend as TrendData, DashboardSummary, InvestmentTrend,
+  ReportsAnalytics, TxnRow,
 } from '@/lib/types';
 import { useToday } from '@/lib/use-today';
 
@@ -112,6 +114,7 @@ export default function Reports() {
   const [mode, setMode] = useState<Mode>('months');
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [prevSummary, setPrevSummary] = useState<DashboardSummary | null>(null);
+  const [analytics, setAnalytics] = useState<ReportsAnalytics | null>(null);
   const [firstTxnDate, setFirstTxnDate] = useState<string | null>(null);
   const [trend, setTrend] = useState<TrendData | null>(null);
   const [invTrend, setInvTrend] = useState<InvestmentTrend | null>(null);
@@ -299,6 +302,7 @@ export default function Reports() {
     setIsLoading(true);
     setErr(null);
     setPrevSummary(null); // never show a stale comparison while loading
+    setAnalytics(null);   // never show a stale spending breakdown while loading
     setFirstTxnDate(null); // never show a stale Avg spend/day basis while loading
 
     const db = supabase();
@@ -346,7 +350,7 @@ export default function Reports() {
     if (accIds.length) fq = fq.in('fa.account_id', accIds);
     if (catIds.length) fq = fq.in('fc.category_id', catIds);
 
-    const [sumRes, prevRes, txnRes, firstTxnRes] = await Promise.all([
+    const [sumRes, prevRes, txnRes, firstTxnRes, analyticsRes] = await Promise.all([
       db.rpc('dashboard_summary', {
         p_ranges: payload,
         p_account_ids: idsOrNull(accIds),
@@ -362,11 +366,19 @@ export default function Reports() {
         : Promise.resolve({ data: null, error: null }),
       q,
       fq,
+      // Spending breakdown + Top payees: same ranges/filters as dashboard_summary.
+      db.rpc('reports_analytics', {
+        p_ranges: payload,
+        p_account_ids: idsOrNull(accIds),
+        p_category_ids: idsOrNull(catIds),
+        p_granularity: 'auto',
+        p_top_n: 6,
+      }),
     ]);
     if (my !== mainReq.current) return;
 
-    if (sumRes.error || txnRes.error) {
-      setErr(sumRes.error?.message ?? txnRes.error?.message ?? 'Unknown error');
+    if (sumRes.error || txnRes.error || analyticsRes.error) {
+      setErr(sumRes.error?.message ?? txnRes.error?.message ?? analyticsRes.error?.message ?? 'Unknown error');
     }
     setSummary((sumRes.data as DashboardSummary) ?? null);
     setTxns(((txnRes.data ?? []) as unknown) as TxnRow[]);
@@ -374,6 +386,7 @@ export default function Reports() {
     setFirstTxnDate(((firstTxnRes.data as { txn_date: string }[] | null)?.[0]?.txn_date) ?? null);
     // Previous-period errors are ignored on purpose: main figures stand alone.
     setPrevSummary(prevRes && !prevRes.error ? ((prevRes.data as DashboardSummary | null) ?? null) : null);
+    setAnalytics(analyticsRes && !analyticsRes.error ? ((analyticsRes.data as ReportsAnalytics | null) ?? null) : null);
     setIsLoading(false);
   }, [today, payload, filters, prevInfo]);
   useEffect(() => { void load(); }, [load]);
@@ -477,7 +490,7 @@ export default function Reports() {
 
   if (!today || nowYear === null || pickerYear === null) {
     return (
-      <AppShell title="Reports & Trends" subtitle="Loading…">
+      <AppShell wide title="Reports & Trends" subtitle="Loading…">
         <Card>
           <div className="p-6 text-center text-sm text-gray-400">Loading reports…</div>
         </Card>
@@ -526,7 +539,7 @@ export default function Reports() {
     : 'previous period';
 
   return (
-    <AppShell title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
+    <AppShell wide title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
@@ -703,7 +716,15 @@ export default function Reports() {
         </div>
         ) : null}
 
-        <CashflowCharts summary={summary} filtered={isFiltered} span={span} />
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
+          <SpendingBreakdown
+            analytics={analytics}
+            filtered={isFiltered}
+            categoryFilterIds={filters.categoryIds}
+            onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
+          />
+          <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
+        </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
           <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />

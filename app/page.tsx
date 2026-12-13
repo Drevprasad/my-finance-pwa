@@ -477,6 +477,7 @@ export default function Home() {
 
   return (
     <AppShell
+      wide
       title="Dashboard"
       subtitle={range?.label ?? 'Loading…'}
       actions={<>{rangePills}{stepperControl}</>}
