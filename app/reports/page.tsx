@@ -7,6 +7,7 @@ import CategoryTrend from '@/components/CategoryTrend';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
 import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
+import SnapshotStrip from '@/components/reports/SnapshotStrip';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
   addDaysISO, dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
@@ -536,6 +537,9 @@ export default function Reports() {
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
+        {/* As-of-today snapshot: balances + runway, independent of period/filters. */}
+        <SnapshotStrip />
+
         {/* Compact summary bar: the current selection + the Change button that opens the panel. */}
         <div className="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -562,7 +566,11 @@ export default function Reports() {
           ) : null}
         </div>
 
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6">
+        <div>
+          <div className="mb-1 text-[11px] font-semibold tracking-wide text-gray-500 uppercase">
+            Selected period
+          </div>
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6">
           <Kpi label="Income" value={formatINR(incomeNow)} tone="text-emerald-400"
                sub={pctCmp(incomeNow, prevSummary?.income_minor ?? null, true)} />
           <Kpi label="Expenses" value={formatINR(expenseNow)} tone="text-red-400"
@@ -584,6 +592,7 @@ export default function Reports() {
                  value={formatINR(Math.round(expenseNow / spendDays))}
                  tone="text-gray-200" />
           ) : null}
+          </div>
         </div>
 
         {panelOpen ? (
