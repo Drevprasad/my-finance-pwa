@@ -45,7 +45,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
   - Tooltip displays Income, Expense, Net, and Savings Rate `%`; compact `₹` y-axis ticks.
 
 ### Phase 2 — Spending Breakdown, Top Payees & New Reports SQL RPC
-- **Status:** `[ ] TODO`
+- **Status:** `[~] BUILT` — Phase 2a (SQL RPC) `[x] DONE` (Supabase-editor verified; see `progress.md`); Phase 2b (UI) `[ ] TODO`
 - **Files:** `supabase/migrations/<date>_reports_analytics.sql`, `components/reports/SpendingBreakdown.tsx`
 - **SQL:** New read-only RPC (do not edit `dashboard_summary`) returning: expenses & income by category, `-1` sentinel support for `category_id IS NULL`, optional `p_granularity` (`day` / `week` / `month`) for >62-day weekly bars, and Top Payees aggregate. Draft & review SQL before UI coding.
 - **Scope:**
