@@ -703,7 +703,7 @@ export default function Reports() {
         </div>
         ) : null}
 
-        <CashflowCharts summary={summary} filtered={isFiltered} />
+        <CashflowCharts summary={summary} filtered={isFiltered} span={span} />
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
           <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />

@@ -36,7 +36,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
   - Prior-period delta shown only when previous period has non-zero data; otherwise show a quiet `—` or `"Baseline period"` (no misleading `new` / `+₹30k` flags).
 
 ### Phase 1c — Cash Flow Combo Chart
-- **Status:** `[ ] TODO`
+- **Status:** `[x] DONE`
 - **Files:** `components/reports/CashflowCombo.tsx`, `app/reports/page.tsx`
 - **SQL:** None for v1 (uses `dashboard_summary.by_period`; >62-day weekly support arrives in Phase 2 RPC)
 - **Scope:**

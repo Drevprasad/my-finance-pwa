@@ -1,13 +1,13 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import {
-  Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Cell, Pie, PieChart, ResponsiveContainer, Tooltip,
 } from 'recharts';
 import { Card, CardTitle } from '@/components/ui';
-import { formatINR, formatINRCompact } from '@/lib/money';
-import { periodLabel, toISODate } from '@/lib/dates';
+import { formatINR } from '@/lib/money';
 import type { DashboardSummary } from '@/lib/types';
+import CashflowCombo from '@/components/reports/CashflowCombo';
 
 const COLORS = ['#3b82f6','#10b981','#8b5cf6','#f59e0b','#ef4444','#06b6d4','#f43f5e','#ec4899'];
 const OTHER_COLOR = '#6b7280';
@@ -15,37 +15,9 @@ const TOP_N = 8;
 
 const tooltipStyle = { backgroundColor: '#1f2937', borderColor: '#374151', color: '#fff' };
 
-type Gran = 'daily' | 'weekly' | 'monthly';
-const MONTH_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-
-function parseISODate(p: string): Date {
-  const [y, m, d] = p.split('-').map(Number);
-  return new Date(y, m - 1, d);
-}
-
-/** Monday on/before the given daily bucket, as YYYY-MM-DD (local, DST-safe). */
-function weekStartISO(iso: string): string {
-  const d = parseISODate(iso);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return toISODate(d);
-}
-
-/** "7–13 Dec", or "28 Dec – 3 Jan" when the week crosses a month boundary. */
-function weekLabel(mondaysISO: string): string {
-  const start = parseISODate(mondaysISO);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 6);
-  if (start.getMonth() === end.getMonth()) {
-    return `${start.getDate()}–${end.getDate()} ${MONTH_SHORT[start.getMonth()]}`;
-  }
-  return `${start.getDate()} ${MONTH_SHORT[start.getMonth()]} – ${end.getDate()} ${MONTH_SHORT[end.getMonth()]}`;
-}
-
 export default function CashflowCharts({
-  summary, filtered = false,
-}: { summary: DashboardSummary | null; filtered?: boolean }) {
-  const [gran, setGran] = useState<Gran>('daily');
-
+  summary, filtered = false, span,
+}: { summary: DashboardSummary | null; filtered?: boolean; span: { from: string; to: string } | null }) {
   const catsAll = useMemo(() => summary?.by_category ?? [], [summary]);
   // Top N categories + an "Other" slice; by_category arrives amount-desc from the RPC.
   const cats = useMemo(() => {
@@ -60,33 +32,6 @@ export default function CashflowCharts({
   }, [catsAll]);
   const uncategorised = catsAll.find(c => c.category_id === null);
   const totalExpense = catsAll.reduce((s, c) => s + c.amount_minor, 0);
-
-  // by_period is daily for spans <= 62 days, else monthly (dashboard_summary decides).
-  const raw = useMemo(() => summary?.by_period ?? [], [summary]);
-  const isDaily = raw.length > 0 && raw.every(p => p.period.length === 10);
-  const eff: Gran = isDaily ? gran : 'monthly';
-  const periods = useMemo(() => {
-    const out: { label: string; Income: number; Expense: number }[] = [];
-    const index = new Map<string, number>();
-    for (const p of raw) {
-      let key: string;
-      if (eff === 'daily') key = p.period;
-      else if (eff === 'weekly') key = weekStartISO(p.period);
-      else key = p.period.slice(0, 7);
-      let i = index.get(key);
-      if (i === undefined) {
-        i = out.length;
-        index.set(key, i);
-        out.push({
-          label: eff === 'daily' ? periodLabel(p.period) : eff === 'weekly' ? weekLabel(key) : periodLabel(key),
-          Income: 0, Expense: 0,
-        });
-      }
-      out[i].Income += p.income_minor / 100;
-      out[i].Expense += p.expense_minor / 100;
-    }
-    return out;
-  }, [raw, eff]);
   const suffix = filtered ? 'match these filters in this period.' : 'in this period.';
 
   return (
@@ -139,51 +84,7 @@ export default function CashflowCharts({
         )}
       </Card>
 
-      <Card>
-        <CardTitle>Cash flow</CardTitle>
-        {raw.length === 0 ? (
-          <Empty text={`No transactions ${suffix}`} />
-        ) : (
-          <>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex gap-1 rounded-lg border border-gray-800 p-0.5" role="group" aria-label="Cash flow granularity">
-                {(['daily','weekly','monthly'] as Gran[]).map(g => (
-                  <button key={g} type="button" disabled={!isDaily && g !== 'monthly'}
-                          onClick={() => setGran(g)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                            eff === g ? 'bg-gray-700 text-white'
-                            : !isDaily && g !== 'monthly' ? 'text-gray-600'
-                            : 'text-gray-400 hover:text-gray-200'}`}
-                          title={!isDaily && g !== 'monthly' ? 'Daily/weekly unavailable for spans over 62 days' : undefined}>
-                    {g === 'daily' ? 'Daily' : g === 'weekly' ? 'Weekly' : 'Monthly'}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-3 text-[11px] text-gray-400">
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#10b981' }} /> Income
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#ef4444' }} /> Expense
-                </span>
-              </div>
-            </div>
-            <div className="h-56 min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={periods} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-                  <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} interval="preserveStartEnd" />
-                  {/* explicit width + compact ticks: ₹12,34,567 labels ate the chart */}
-                  <YAxis width={56} stroke="#9ca3af" fontSize={11} tickFormatter={v => formatINRCompact(Number(v) * 100)} />
-                  <Tooltip cursor={{ fill: '#374151' }} contentStyle={tooltipStyle}
-                           formatter={(v) => formatINR(Number(v ?? 0) * 100)} />
-                  <Bar dataKey="Income"  fill="#10b981" radius={[4, 4, 0, 0]} />
-                  <Bar dataKey="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </>
-        )}
-      </Card>
+      <CashflowCombo summary={summary} filtered={filtered} span={span} />
     </div>
   );
 }
