@@ -19,7 +19,7 @@
 ## Structure
 - `app/` — App Router pages: `page.tsx`, `reports/`, `settings/`, `login/`, `lite/`, `dad/`, `layout.tsx`, `globals.css`; no API route handlers.
 - Large files, always read by range: `components/CsvImport.tsx`, `app/page.tsx`, `lib/csv.ts`, `app/reports/page.tsx`, `app/settings/page.tsx`.
-- `components/` — widgets: `AccountCards`, `EditTxnModal`, `DeleteAccountDialog`, `CashflowCharts`, `CategoryTrend`, `InvestmentsPanel`, `ReportFilters`, `AppShell`, `AuthGate`; `components/lite/` — `LiteDashboardLive`, `LiteControls`, `LiteCharts`.
+- `components/` — widgets: `AccountCards`, `EditTxnModal`, `DeleteAccountDialog`, `CashflowCharts`, `CategoryTrend`, `InvestmentsPanel`, `ReportFilters`, `AppShell`, `AuthGate`; `components/lite/` — `LiteDashboardLive`, `LiteControls`, `LiteCharts`; `components/reports/` — `SnapshotStrip`, `PeriodKpiRow`.
 - `components/ui.tsx` — shared UI primitives (`Card`, `Banner`, `btn`), imported as `@/components/ui`.
 - `lib/supabase.ts` — canonical `getSupabase()` accessor plus a temporary `supabase` compat Proxy shim.
 - `lib/` — helpers: `money.ts`, `dates.ts`, `use-today.ts`, `csv.ts`, `accounts.ts`, `creditCard.ts`, `reportFilters.ts`, `types.ts`; `lib/lite/` — `balance.ts`, `types.ts`.
@@ -54,14 +54,12 @@
 - The schema files may differ from the deployed Supabase database. When an answer depends on what is in the tables or on the deployed function text, say it needs a data check and give the user a read-only SQL query to run in the Supabase editor; do not guess from code.
 - Never recode, void or delete transactions, and never change schema or SQL functions, as a fix without asking first. For a "read-only" task, do not edit any file.
 
-## Handoff Maintenance
-- At the start of a session, read `HANDOFF.md` (project root) before anything else.
-- After a turn that edits code, fixes a bug, or settles a decision, update `HANDOFF.md` before finishing the reply. Do not update it for Q&A, investigations, or any read-only turn.
-- Edit only the lines that changed; never rewrite the whole file, and never delete a Key Decisions line unless the user says so.
-- Keep the fixed structure (Goal, Key Decisions, Current State & Files Changed, Next Step) and stay under 60 lines. If over, condense finished items to one line each.
-- Status must be honest: write "UNCOMMITTED" or "unverified" until the user confirms testing or committing. Never state that something was tested in the browser unless the user said so.
-- Never put keys, tokens, account numbers or money balances in `HANDOFF.md`.
-- Include `HANDOFF.md` in the reported `git diff --stat`; it is committed together with the code change it describes.
+## Planning & Session Workflow
+- **Master roadmap (`ROADMAP.md`, committed):** Tracks multi-phase scope, guardrails, and verified `[x] DONE (<hash>)` status. Read only the active phase section rather than the whole file. Never put keys, tokens, account numbers, or money balances in `ROADMAP.md` or other committed docs.
+- **Active-phase files (`task_plan.md`, `findings.md`, `progress.md`, gitignored):** Managed via `planning-with-files` (`cache-safe` mode). At session start, read `progress.md` and `task_plan.md` (plus only the active phase of `ROADMAP.md`). Keep only the single active phase in `task_plan.md`.
+- **Passive mode by default:** Do not require `/plan-execute` unless the user explicitly runs it; always wait for the user's `"go"` after a read-only investigation before editing app code.
+- **Verification gate:** Record only `VERIFIED` facts (with file and line) in `findings.md`. After coding and running `npx tsc --noEmit` + `npm run lint`, mark the active phase `[~] BUILT (unverified)` in `task_plan.md` and log the result in `progress.md`. Never state something was browser-tested unless the user confirmed it; only the user authorizes marking `[x] DONE` (in `task_plan.md` and `ROADMAP.md`) and committing.
+- **One commit per phase:** Commit message format `Reports: <phase>` (or `<area>: <phase>`), staging only intended app/doc files.
 
 <!-- BEGIN:nextjs-agent-rules -->
 
