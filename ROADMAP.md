@@ -1,0 +1,80 @@
+# Reports Redesign & Project Roadmap
+
+Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] DEFERRED`
+
+## Architecture & Guardrails
+- **3-Act Page Structure:** Act 1 = *As of today* (current status, ignores period/filters) → Act 2 = *Selected period* (cash flow, spending breakdown, pace) → Act 3 = *Path to future* (wealth trajectory & projection).
+- **Modular components:** Keep `app/reports/page.tsx` slim. Build each phase in its own file under `components/reports/` and swap it into the page so the existing page works at every commit.
+- **SQL safety:** Do NOT modify `dashboard_summary` (shared by Home and Reports). Any new aggregation goes into a new read-only SQL function in `supabase/migrations/`, drafted for review first.
+- **Account filtering:** Always filter `is_active = true` and `subtype <> 'system'`, matched by id—never name (inactive "ICICI Bank" id 10 holds a stray opening entry).
+- **Visual standards:** Consistent 12-col grid, `tabular-nums`, compact `₹` axis ticks (`₹2.41L`), full precision in tooltips, semantic colors, and `(i)` popovers instead of multi-line subtitle disclaimers.
+- **Data honesty:** Show the sample basis (e.g., `"based on 2 months"`) whenever trailing averages have fewer than 3 complete months; hide metrics with no supporting data.
+
+---
+
+## Active Track: Reports Redesign
+
+### Phase 1a — "As of today" Snapshot Strip
+- **Status:** `[ ] TODO` (active in `task_plan.md`)
+- **Files:** `components/reports/SnapshotStrip.tsx` (<150 lines), `app/reports/page.tsx`
+- **SQL:** None
+- **Scope:**
+  - Strip labeled **"As of today"** above the existing KPI bar (labeled **"Selected period"**); ignores period and filters.
+  - 4 cards (`2x2` on 360px, 4-col on `lg`):
+    1. **Net worth:** algebraic sum of active non-system asset + liability `balance_minor` (do not double-negate negative liabilities). Sub-pill `"Card owed ₹X"` only when a credit card has `balance_minor < 0`.
+    2. **Liquid cash:** active assets with subtype `bank`, `cash`, or `wallet`.
+    3. **Investments (cost):** active assets with subtype `investment`.
+    4. **Runway:** `liquid cash / avg monthly expense` of up to 3 complete calendar months with expense data via `dashboard_summary`, grouping `by_period` by `YYYY-MM` (handles `<= 62`-day daily rows). Show `"based on N months"`; hide card when `N === 0` or avg `<= 0`.
+  - Uses `formatINR`, `tabular-nums`, `useToday()`.
+
+### Phase 1b — "Selected period" KPI Row
+- **Status:** `[ ] TODO`
+- **Files:** `components/reports/PeriodKpiRow.tsx`, `app/reports/page.tsx`
+- **SQL:** None
+- **Scope:**
+  - Balanced 4-card row: **Income**, **Expenses**, **Net Cash Flow**, **Savings Rate** (with Avg spend/day tucked cleanly as secondary text, computed on actual active span/days and showing basis).
+  - Prior-period delta shown only when previous period has non-zero data; otherwise show a quiet `—` or `"Baseline period"` (no misleading `new` / `+₹30k` flags).
+
+### Phase 1c — Cash Flow Combo Chart
+- **Status:** `[ ] TODO`
+- **Files:** `components/reports/CashflowCombo.tsx`, `app/reports/page.tsx`
+- **SQL:** None for v1 (uses `dashboard_summary.by_period`; >62-day weekly support arrives in Phase 2 RPC)
+- **Scope:**
+  - Smart default granularity: **Monthly** (`>31` days), **Weekly** (`15–31` days), **Daily** (`<=14` days), with manual override.
+  - Paired rounded Income/Expense bars + **Net Cash Flow line** overlay + faint average-expense reference line + custom legend.
+  - Tooltip displays Income, Expense, Net, and Savings Rate `%`; compact `₹` y-axis ticks.
+
+### Phase 2 — Spending Breakdown, Top Payees & New Reports SQL RPC
+- **Status:** `[ ] TODO`
+- **Files:** `supabase/migrations/<date>_reports_analytics.sql`, `components/reports/SpendingBreakdown.tsx`
+- **SQL:** New read-only RPC (do not edit `dashboard_summary`) returning: expenses & income by category, `-1` sentinel support for `category_id IS NULL`, optional `p_granularity` (`day` / `week` / `month`) for >62-day weekly bars, and Top Payees aggregate. Draft & review SQL before UI coding.
+- **Scope:**
+  - Donut with active center readout (Total by default, hovered category on hover) and **Expenses / Income** toggle.
+  - Non-scrolling **Top 6 + Other** list with inline share bars.
+  - Clickable amber **Uncategorised** callout that filters both transactions and summary consistently.
+  - Optional compact **Top Payees** panel fed by the same RPC.
+
+### Phase 3 — Spending Pace & Like-for-Like Category Movers
+- **Status:** `[ ] TODO`
+- **Files:** `components/reports/SpendingPace.tsx` (replaces `CategoryTrend`), new read-only SQL helper (draft for review first)
+- **Scope:**
+  - **Monthly Spending Pace:** Cumulative Day 1–31 current-month spend vs trailing complete-month average (with basis count and projected end-of-month marker).
+  - **Top Category Movers:** Like-for-like comparison only (e.g., MTD Days 1–13 vs prior month Days 1–13, or last complete month vs prior average) — eliminates partial-month `▼ 100%` noise. Option to exclude one-off spikes.
+
+### Phase 4 — Path to Future (Wealth Trajectory & Projection Simulator)
+- **Status:** `[ ] TODO`
+- **Files:** `components/reports/WealthTrajectory.tsx`, `components/reports/FutureSimulator.tsx`
+- **SQL:** Read-only net-worth-over-time function (draft for review first).
+- **Scope:**
+  - **Wealth Trajectory:** Stacked Area chart (Liquid Cash + Investments) replacing the Investments bar chart, with clean rounded ticks and `%` allocation list. Investigate/explain the Oct '26 negative investment bar.
+  - **Projection Simulator:** Client-side 1/3/5-year curve clearly labeled **"Illustration, not a forecast"**. Defaults to conservative assumptions, lets user set their own monthly savings, savings-rate goal, expected return, and **inflation rate** (showing real vs nominal value).
+
+---
+
+## Backlog / Deferred (Outside Reports Redesign)
+- `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
+- `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`
+- `[-] DEFERRED` Lite Manage panel (`NameList`): 48px Delete buttons + confirm dialog
+- `[-] DEFERRED` Investment tracking tables (`instruments`, `investment_txns`) with owner-only RLS
+- `[-] DEFERRED` Investigate earlier unexplained Reports total (Sep–Dec categories 33, 34, 46)
+- `[-] DEFERRED` Upcoming credit-card due date, recurring bills, and budgets
