@@ -1,5 +1,5 @@
 ## Project
-- My Finance: a personal-finance / portfolio-tracker PWA — installable (`public/manifest.json`), phone-first, single user, Supabase-backed.
+- My Finance: a personal-finance / portfolio-tracker PWA — installable (`public/manifest.json`), single user, Supabase-backed. Full-width desktop PC layout across all owner pages (`/`, `/reports`, `/settings`, `/login`, and any future owner pages); a separate owner phone lite view is parked for later; never modify Dad's `/lite` or `/dad` app unless explicitly requested.
 - Owner uses `/`, `/reports`, `/settings`, `/login`.
 - `/lite` (`LitePage`): the signed-in user's own lite dashboard — `getSupabase().auth.getUser()` → `data.user.id`, rendered by `LiteDashboardLive`; with no session it shows "Please sign in to view your expenses."
 - `/dad` (`DadPage`): shared read-only dashboard — resolves `ownerId` from a `LiteShareRow` (`@/lib/lite/types`) and renders `LiteDashboardLive` inside `AppShell`. Dad logs in with his own account; he sees the owner's data only through a row in the `lite_shares` table, enforced by RLS (viewer policies are `for select` only).

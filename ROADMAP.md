@@ -7,6 +7,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
 - **Modular components:** Keep `app/reports/page.tsx` slim. Build each phase in its own file under `components/reports/` and swap it into the page so the existing page works at every commit.
 - **SQL safety:** Do NOT modify `dashboard_summary` (shared by Home and Reports). Any new aggregation goes into a new read-only SQL function in `supabase/migrations/`, drafted for review first.
 - **Account filtering:** Always filter `is_active = true` and `subtype <> 'system'`, matched by id—never name (inactive "ICICI Bank" id 10 holds a stray opening entry).
+- **Layout:** Full-width desktop PC layout on all owner pages (`1280px+`, using the full screen width) — mobile/360px checks no longer apply; owner phone lite view is parked for later, and Dad's `/lite` / `/dad` apps must never be modified unless explicitly requested.
 - **Visual standards:** Consistent 12-col grid, `tabular-nums`, compact `₹` axis ticks (`₹2.41L`), full precision in tooltips, semantic colors, and `(i)` popovers instead of multi-line subtitle disclaimers.
 - **Data honesty:** Show the sample basis (e.g., `"based on 2 months"`) whenever trailing averages have fewer than 3 complete months; hide metrics with no supporting data.
 
@@ -78,3 +79,4 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
 - `[-] DEFERRED` Investment tracking tables (`instruments`, `investment_txns`) with owner-only RLS
 - `[-] DEFERRED` Investigate earlier unexplained Reports total (Sep–Dec categories 33, 34, 46)
 - `[-] DEFERRED` Upcoming credit-card due date, recurring bills, and budgets
+- `[-] PARKED` Owner phone lite view (later — do not touch Dad's `/lite` or `/dad` during desktop work)
