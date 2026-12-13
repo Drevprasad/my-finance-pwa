@@ -1,12 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import CashflowCharts from '@/components/CashflowCharts';
 import CategoryTrend from '@/components/CategoryTrend';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
 import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
+import PeriodKpiRow from '@/components/reports/PeriodKpiRow';
 import SnapshotStrip from '@/components/reports/SnapshotStrip';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
@@ -111,6 +112,7 @@ export default function Reports() {
   const [mode, setMode] = useState<Mode>('months');
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [prevSummary, setPrevSummary] = useState<DashboardSummary | null>(null);
+  const [firstTxnDate, setFirstTxnDate] = useState<string | null>(null);
   const [trend, setTrend] = useState<TrendData | null>(null);
   const [invTrend, setInvTrend] = useState<InvestmentTrend | null>(null);
   const [txns, setTxns] = useState<TxnRow[]>([]);
@@ -297,6 +299,7 @@ export default function Reports() {
     setIsLoading(true);
     setErr(null);
     setPrevSummary(null); // never show a stale comparison while loading
+    setFirstTxnDate(null); // never show a stale Avg spend/day basis while loading
 
     const db = supabase();
     const accIds = filters.accountIds;
@@ -318,16 +321,32 @@ export default function Reports() {
       .order('txn_date', { ascending: false })
       .order('id', { ascending: false })
       .limit(LIST_LIMIT);
-    if (payload.length) {
-      const or = payload
-        .map(r => `and(txn_date.gte.${r.from},txn_date.lte.${r.to})`)
-        .join(',');
-      q = q.or(or);
-    }
+    const or = payload
+      .map(r => `and(txn_date.gte.${r.from},txn_date.lte.${r.to})`)
+      .join(',');
+    if (payload.length) q = q.or(or);
     if (accIds.length) q = q.in('fa.account_id', accIds);
     if (catIds.length) q = q.in('fc.category_id', catIds);
 
-    const [sumRes, prevRes, txnRes] = await Promise.all([
+    // Earliest matching transaction date (same filters as the list query) — the basis
+    // for Avg spend/day. The 500-row `txns` slice is desc-ordered and can truncate,
+    // so this is a separate ascending limit-1 read.
+    let fq = db
+      .from('transactions')
+      .select([
+        'txn_date',
+        accIds.length ? 'fa:postings!inner(account_id)' : '',
+        catIds.length ? 'fc:postings!inner(category_id)' : '',
+      ].filter(Boolean).join(','))
+      .is('voided_at', null)
+      .neq('kind', 'opening')
+      .order('txn_date', { ascending: true })
+      .limit(1);
+    if (payload.length) fq = fq.or(or);
+    if (accIds.length) fq = fq.in('fa.account_id', accIds);
+    if (catIds.length) fq = fq.in('fc.category_id', catIds);
+
+    const [sumRes, prevRes, txnRes, firstTxnRes] = await Promise.all([
       db.rpc('dashboard_summary', {
         p_ranges: payload,
         p_account_ids: idsOrNull(accIds),
@@ -342,6 +361,7 @@ export default function Reports() {
           })
         : Promise.resolve({ data: null, error: null }),
       q,
+      fq,
     ]);
     if (my !== mainReq.current) return;
 
@@ -350,6 +370,8 @@ export default function Reports() {
     }
     setSummary((sumRes.data as DashboardSummary) ?? null);
     setTxns(((txnRes.data ?? []) as unknown) as TxnRow[]);
+    // First-txn errors are ignored too: only the Avg spend/day basis depends on it.
+    setFirstTxnDate(((firstTxnRes.data as { txn_date: string }[] | null)?.[0]?.txn_date) ?? null);
     // Previous-period errors are ignored on purpose: main figures stand alone.
     setPrevSummary(prevRes && !prevRes.error ? ((prevRes.data as DashboardSummary | null) ?? null) : null);
     setIsLoading(false);
@@ -498,39 +520,10 @@ export default function Reports() {
     else if (mode === 'days') setDays([]);
   };
 
-  // KPI comparison lines vs the previous period (from the second dashboard_summary call).
-  const incomeNow = summary?.income_minor ?? 0;
-  const expenseNow = summary?.expense_minor ?? 0;
-  const netNow = incomeNow - expenseNow;
+  // Label for the KPI comparison lines (computed in PeriodKpiRow).
   const prevLabel = mode === 'months' && months.length === 1 && prevInfo
     ? monthChipLabel(prevInfo[0].from)
     : 'previous period';
-  const pctCmp = (cur: number, prev: number | null, upGood: boolean): ReactNode => {
-    if (prev === null || (cur === 0 && prev === 0)) return null;
-    const diff = cur - prev;
-    const body = prev === 0
-      ? 'new'
-      : `${diff >= 0 ? '▲' : '▼'} ${Math.round((Math.abs(diff) / prev) * 100)}% vs ${prevLabel}`;
-    const good = upGood ? diff >= 0 : diff <= 0;
-    return (
-      <div title={formatINRSigned(diff)}
-           className={`mt-0.5 break-words text-xs ${good ? 'text-emerald-400' : 'text-red-400'}`}>
-        {body}
-      </div>
-    );
-  };
-  const prevNet = prevSummary ? prevSummary.income_minor - prevSummary.expense_minor : null;
-  const netDiff = prevNet === null ? null : netNow - prevNet;
-  const netCmp = netDiff === null || (netNow === 0 && prevNet === 0) ? null : (
-    <div title={formatINRSigned(netDiff)}
-         className={`mt-0.5 break-words text-xs ${netDiff >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-      {netDiff >= 0 ? '▲' : '▼'} {formatINRSigned(netDiff)} vs {prevLabel}
-    </div>
-  );
-  // Average spend per day: elapsed days up to today when the period includes today.
-  const spendDays = span
-    ? isoDayNum(span.to < (today ?? span.to) ? span.to : (today ?? span.to)) - isoDayNum(span.from) + 1
-    : 0;
 
   return (
     <AppShell title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
@@ -566,34 +559,14 @@ export default function Reports() {
           ) : null}
         </div>
 
-        <div>
-          <div className="mb-1 text-[11px] font-semibold tracking-wide text-gray-500 uppercase">
-            Selected period
-          </div>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-6">
-          <Kpi label="Income" value={formatINR(incomeNow)} tone="text-emerald-400"
-               sub={pctCmp(incomeNow, prevSummary?.income_minor ?? null, true)} />
-          <Kpi label="Expenses" value={formatINR(expenseNow)} tone="text-red-400"
-               sub={pctCmp(expenseNow, prevSummary?.expense_minor ?? null, false)} />
-          <Kpi
-            label="Net"
-            className="col-span-2 sm:col-span-1"
-            value={formatINRSigned(netNow)}
-            tone={netNow >= 0 ? 'text-blue-400' : 'text-amber-400'}
-            sub={netCmp}
-          />
-          {incomeNow > 0 ? (
-            <Kpi label="Savings rate"
-                 value={`${Math.round((netNow / incomeNow) * 100)}%`}
-                 tone={netNow < 0 ? 'text-red-400' : 'text-gray-200'} />
-          ) : null}
-          {spendDays > 0 ? (
-            <Kpi label="Avg spend/day"
-                 value={formatINR(Math.round(expenseNow / spendDays))}
-                 tone="text-gray-200" />
-          ) : null}
-          </div>
-        </div>
+        <PeriodKpiRow
+          summary={summary}
+          prevSummary={prevSummary}
+          prevLabel={prevLabel}
+          span={span}
+          today={today}
+          firstTxnDate={firstTxnDate}
+        />
 
         {panelOpen ? (
         <div className="flex flex-col gap-4 sm:gap-6">
@@ -888,18 +861,6 @@ export default function Reports() {
         onSaved={async () => { await Promise.all([load(), loadSide()]); }}
       />
     </AppShell>
-  );
-}
-
-function Kpi({ label, value, tone, sub, className }: {
-  label: string; value: string; tone: string; sub?: ReactNode; className?: string;
-}) {
-  return (
-    <div className={`min-w-0 rounded-xl border border-gray-800 bg-gray-800/60 p-4 ${className ?? ''}`}>
-      <div className="text-xs text-gray-400">{label}</div>
-      <div className={`tabular mt-1 text-lg sm:text-xl font-bold ${tone}`}>{value}</div>
-      {sub}
-    </div>
   );
 }
 

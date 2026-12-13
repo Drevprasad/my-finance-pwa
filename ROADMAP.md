@@ -15,7 +15,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
 ## Active Track: Reports Redesign
 
 ### Phase 1a — "As of today" Snapshot Strip
-- **Status:** `[ ] TODO` (active in `task_plan.md`)
+- **Status:** `[x] DONE (2b7b7fc)`
 - **Files:** `components/reports/SnapshotStrip.tsx` (<150 lines), `app/reports/page.tsx`
 - **SQL:** None
 - **Scope:**
@@ -28,7 +28,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
   - Uses `formatINR`, `tabular-nums`, `useToday()`.
 
 ### Phase 1b — "Selected period" KPI Row
-- **Status:** `[ ] TODO`
+- **Status:** `[x] DONE` (browser-verified by user; see `progress.md`)
 - **Files:** `components/reports/PeriodKpiRow.tsx`, `app/reports/page.tsx`
 - **SQL:** None
 - **Scope:**
