@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { getSupabase } from '@/lib/supabase';
 import { formatINR } from '@/lib/money';
 import { addDaysISO, startOfMonthISO } from '@/lib/dates';
@@ -19,7 +19,12 @@ function runwayRange(today: string): { from: string; to: string } | null {
   return { from, to };
 }
 
-export default function SnapshotStrip() {
+/**
+ * As-of-today snapshot tiles. `compact` renders only the Net worth figure inline
+ * (the Reports page passes the period KPIs as `children` for its compact band);
+ * all balance/runway calculations stay here — never duplicated by the caller.
+ */
+export default function SnapshotStrip({ compact = false, children }: { compact?: boolean; children?: ReactNode }) {
   const today = useToday();
   const [balances, setBalances] = useState<BalanceRow[] | null>(null);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -58,6 +63,19 @@ export default function SnapshotStrip() {
     b => b.is_active && b.subtype !== 'system' && (b.type === 'asset' || b.type === 'liability'),
   );
   const netWorth = active.reduce((s, b) => s + b.balance_minor, 0);
+
+  if (compact) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs tabular-nums" aria-label="Compact snapshot">
+        <span className="whitespace-nowrap">
+          <span className="text-gray-400">Net worth</span>{' '}
+          <span className="font-semibold text-gray-100">{formatINR(netWorth)}</span>
+        </span>
+        {children}
+      </div>
+    );
+  }
+
   const liquid = active
     .filter(b => b.type === 'asset' && LIQUID_SUBTYPES.has(b.subtype))
     .reduce((s, b) => s + b.balance_minor, 0);
@@ -86,7 +104,7 @@ export default function SnapshotStrip() {
 
   return (
     <section aria-label="As of today snapshot">
-      <div className="mb-1 text-[11px] font-semibold tracking-wide text-gray-500 uppercase">
+      <div className="mb-1 surface-label">
         As of today
       </div>
       <div className={`grid grid-cols-2 gap-3 ${showRunway ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
@@ -105,7 +123,7 @@ export default function SnapshotStrip() {
 
 function Card({ label, value, sub }: { label: string; value: string; sub?: string | null }) {
   return (
-    <div className="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
+    <div className="surface-kpi px-3 py-2.5">
       <div className="truncate text-xs text-gray-400" title={label}>{label}</div>
       <div className="mt-0.5 truncate text-base font-semibold text-gray-100 tabular-nums" title={value}>
         {value}

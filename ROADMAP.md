@@ -93,12 +93,21 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
   - **Settings (`/settings`):** `Accounts` | `Categories` pill sub-tabs; each tab a 2-column split with the create form capped at `max-w-md` (~448px) and a dense list beside it.
 
 ### UI-3 — Reports Desktop Polish
-- **Status:** `[ ] TODO`
+- **Status:** `[x] DONE` (browser-verified by user 2026-07-16; compact single-row toolbar + 7/5 bento + `.surface-panel` parity + `maxBarSize={44}` + fixed compact header overlay past scrollY>220; commit `UI: Phase UI-3 (Reports desktop polish & smooth compact header)`; see `progress.md`)
 - **Files:** `app/reports/page.tsx`, `components/reports/*`
 - **Scope:**
   - Compact **single-row filter toolbar** (period, filters, Change) instead of the stacked summary bar + panel.
   - **`maxBarSize={44}`** on Cash Flow bars.
   - Tighter KPI rhythm (consistent card padding/gaps) and a balanced **7/5 bento grid** for the Act-2 rows (e.g., breakdown 7 / cash flow 5).
+
+### UI-4 — Investments Page & Wide Split Reports
+- **Status:** `[ ] TODO`
+- **Files:** `components/AppShell.tsx` (sidebar nav only), `app/reports/page.tsx`, `components/InvestmentsPanel.tsx`, new `app/investments/page.tsx`
+- **Scope:**
+  - **Dedicated `/investments` route:** move `InvestmentsPanel` off `/reports` onto its own owner page; add an **Investments** item to the desktop sidebar in `components/AppShell.tsx` (`/dad` and `/lite` untouched — no nav entries there).
+  - **Wide split Reports (`2xl`):** on `2xl` screens split `/reports` into a workspace — Charts & KPIs left (~60%) and a **live, independently scrollable Matching Transactions pane** right (~40%); narrower screens keep the current stacked layout.
+  - **`/settings` stays bounded** (no full-width unbounded stretch) — verify after the split work.
+  - Owner pages only; `/lite`, `/dad`, `components/ui.tsx`, RLS/schema untouched.
 
 ---
 

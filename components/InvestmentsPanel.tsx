@@ -31,7 +31,7 @@ export default function InvestmentsPanel({
   ];
 
   return (
-    <Card>
+    <Card className="surface-panel">
       <CardTitle right={<span className="tabular text-sm font-bold text-blue-300">{formatINR(total)}</span>}>
         Investments
       </CardTitle>
@@ -58,7 +58,7 @@ export default function InvestmentsPanel({
                          tickFormatter={v => formatINRCompact(Number(v))} />
                   <Tooltip cursor={{ fill: '#374151' }} contentStyle={tooltipStyle}
                            formatter={(v) => formatINR(Number(v ?? 0))} />
-                  <Bar dataKey="total" name="Total" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="total" name="Total" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={44} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

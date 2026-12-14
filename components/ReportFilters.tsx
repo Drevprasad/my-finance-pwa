@@ -264,12 +264,13 @@ function Option({
  * Rendered inside the filters panel and also in the reports summary bar, so it is shared.
  */
 export function FilterChips({
-  accounts, categories, value, onChange,
+  accounts, categories, value, onChange, showClear = true,
 }: {
   accounts: AccountRow[];
   categories: CategoryRow[];
   value: ReportFilterState;
   onChange: (next: ReportFilterState) => void;
+  showClear?: boolean;
 }) {
   const name = (list: { id: number; name: string }[], id: number) =>
     list.find(x => x.id === id)?.name ?? `#${id}`;
@@ -284,10 +285,12 @@ export function FilterChips({
         <Chip key={`c${id}`} text={name(categories, id)}
               onRemove={() => onChange({ ...value, categoryIds: value.categoryIds.filter(x => x !== id) })} />
       ))}
-      <button type="button" className={btn('neutral', 'text-xs')}
-              onClick={() => onChange({ accountIds: [], categoryIds: [] })}>
-        Clear filters
-      </button>
+      {showClear ? (
+        <button type="button" className={btn('neutral', 'text-xs')}
+                onClick={() => onChange({ accountIds: [], categoryIds: [] })}>
+          Clear filters
+        </button>
+      ) : null}
     </div>
   );
 }

@@ -147,7 +147,7 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
   const netNegative = periods.some(p => p.Net < 0);
 
   return (
-    <Card>
+    <Card className="surface-panel h-full flex flex-col">
       <CardTitle>Cash flow</CardTitle>
       {raw.length === 0 ? (
         <div className="flex h-40 items-center justify-center px-2 text-center text-sm text-gray-500">
@@ -184,7 +184,7 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
               </span>
             </div>
           </div>
-          <div className="h-56 min-w-0">
+          <div className="min-h-[260px] min-w-0 flex-1">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={periods} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
                 <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} interval="preserveStartEnd" />
@@ -193,8 +193,8 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
                 <Tooltip content={<ComboTooltip />} cursor={{ fill: '#374151' }} />
                 <ReferenceLine y={avgExpense} stroke="#4b5563" strokeDasharray="4 4" />
                 {netNegative && <ReferenceLine y={0} stroke="#374151" />}
-                <Bar dataKey="Income"  fill="#10b981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Income"  fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={44} />
+                <Bar dataKey="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} maxBarSize={44} />
                 <Line type="monotone" dataKey="Net" stroke={NET_COLOR} strokeWidth={2} dot={{ r: 2 }} />
               </ComposedChart>
             </ResponsiveContainer>

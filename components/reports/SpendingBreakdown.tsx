@@ -24,9 +24,12 @@ interface Slice extends AnalyticsCategory {
 }
 
 export default function SpendingBreakdown({
-  analytics, filtered = false, categoryFilterIds, onCategoryClick,
+  analytics, breakdown = null, filtered = false, categoryFilterIds, onCategoryClick,
 }: {
   analytics: ReportsAnalytics | null;
+  /** Unfiltered-by-category copy (donut + category rows) used while categories are
+   *  selected, so the panel stays stable; Top payees always come from `analytics`. */
+  breakdown?: ReportsAnalytics | null;
   filtered?: boolean;
   categoryFilterIds: number[];
   onCategoryClick: (id: number) => void;
@@ -34,13 +37,17 @@ export default function SpendingBreakdown({
   const [mode, setMode] = useState<Mode>('expense');
   const [hover, setHover] = useState<number | null>(null);
 
+  // While a category filter is active, keep every category visible (from `breakdown`)
+  // and highlight the selected ones instead of collapsing to a single row.
+  const source = categoryFilterIds.length > 0 && breakdown ? breakdown : analytics;
+
   // The RPC filters `having sum <> 0`; sort defensively amount-desc like by_category.
   const catsAll = useMemo<AnalyticsCategory[]>(() => {
     const rows = mode === 'expense'
-      ? analytics?.expenses_by_category ?? []
-      : analytics?.income_by_category ?? [];
+      ? source?.expenses_by_category ?? []
+      : source?.income_by_category ?? [];
     return [...rows].sort((a, b) => b.amount_minor - a.amount_minor);
-  }, [analytics, mode]);
+  }, [source, mode]);
 
   // Top 6 + a non-clickable "Other" slice; only real categories (id > 0) are clickable.
   const slices = useMemo<Slice[]>(() => {
@@ -63,7 +70,7 @@ export default function SpendingBreakdown({
     ];
   }, [catsAll]);
 
-  const total = mode === 'expense' ? analytics?.expense_minor ?? 0 : analytics?.income_minor ?? 0;
+  const total = mode === 'expense' ? source?.expense_minor ?? 0 : source?.income_minor ?? 0;
   const center = hover !== null && slices[hover] ? slices[hover] : null;
   const uncategorised = mode === 'expense'
     ? catsAll.find(c => c.category_id === UNCAT_CATEGORY_ID && c.amount_minor > 0)
@@ -73,9 +80,12 @@ export default function SpendingBreakdown({
 
   const pct = (amount: number) => (total ? (amount / total) * 100 : 0);
   const pctText = (amount: number) => `${pct(amount).toFixed(1)}%`;
+  // Payee shares stay relative to the filtered expense total (they come from `analytics`).
+  const payeeTotal = analytics?.expense_minor ?? 0;
+  const pctPayee = (amount: number) => (payeeTotal ? (amount / payeeTotal) * 100 : 0);
 
   return (
-    <Card>
+    <Card className="surface-panel">
       <CardTitle right={
         <div className="flex items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 p-1">
           {(['expense', 'income'] as const).map(m => (
@@ -105,7 +115,11 @@ export default function SpendingBreakdown({
                 <Pie data={slices} dataKey="amount_minor" nameKey="name"
                      cx="50%" cy="50%" innerRadius="58%" outerRadius="85%" paddingAngle={3}
                      onMouseEnter={(_d, i) => setHover(i)} onMouseLeave={() => setHover(null)}>
-                  {slices.map((s, i) => <Cell key={i} fill={s.color} />)}
+                  {slices.map((s, i) => (
+                    <Cell key={i} fill={s.color}
+                          fillOpacity={categoryFilterIds.length > 0 && !categoryFilterIds.includes(s.category_id)
+                            ? 0.55 : 1} />
+                  ))}
                 </Pie>
                 <Tooltip contentStyle={tooltipStyle}
                          formatter={(v) => formatINR(Number(v ?? 0))} />
@@ -134,6 +148,7 @@ export default function SpendingBreakdown({
             <ul className="min-w-0 space-y-1.5">
               {slices.map(s => {
                 const active = s.clickable && categoryFilterIds.includes(s.category_id);
+                const dimmed = categoryFilterIds.length > 0 && !active;
                 return (
                   <li key={s.key}>
                     <button type="button" disabled={!s.clickable}
@@ -143,7 +158,9 @@ export default function SpendingBreakdown({
                               active
                                 ? 'border-blue-500 bg-blue-950/30'
                                 : 'border-gray-800 bg-gray-900'
-                            } ${s.clickable ? 'cursor-pointer hover:border-gray-600' : 'cursor-default'}`}>
+                            } ${s.clickable ? 'cursor-pointer hover:border-gray-600' : 'cursor-default'} ${
+                              dimmed ? 'opacity-55 hover:opacity-100' : ''
+                            }`}>
                       <span className="flex items-center justify-between gap-2">
                         <span className="flex min-w-0 items-center gap-2">
                           <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -195,11 +212,11 @@ export default function SpendingBreakdown({
                 </div>
                 <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-gray-500">
                   <span>{p.txn_count} {p.txn_count === 1 ? 'txn' : 'txns'}</span>
-                  <span>{pctText(p.amount_minor)}</span>
+                  <span>{pctPayee(p.amount_minor).toFixed(1)}%</span>
                 </div>
                 <span aria-hidden className="mt-1.5 block h-1.5 w-full overflow-hidden rounded bg-gray-800">
                   <span className="block h-full rounded bg-blue-500"
-                        style={{ width: `${Math.min(100, pct(p.amount_minor))}%` }} />
+                        style={{ width: `${Math.min(100, pctPayee(p.amount_minor))}%` }} />
                 </span>
               </div>
             ))}

@@ -115,6 +115,9 @@ export default function Reports() {
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [prevSummary, setPrevSummary] = useState<DashboardSummary | null>(null);
   const [analytics, setAnalytics] = useState<ReportsAnalytics | null>(null);
+  // Unfiltered-by-category copy of reports_analytics (donut + category rows only);
+  // Top payees keep the filtered call. Null when no category filter is active.
+  const [analyticsAll, setAnalyticsAll] = useState<ReportsAnalytics | null>(null);
   const [firstTxnDate, setFirstTxnDate] = useState<string | null>(null);
   const [trend, setTrend] = useState<TrendData | null>(null);
   const [invTrend, setInvTrend] = useState<InvestmentTrend | null>(null);
@@ -259,6 +262,32 @@ export default function Reports() {
   // Period + Filters live in one panel that is collapsed until "Change" is tapped.
   const [panelOpen, setPanelOpen] = useState(false);
 
+  // Auto-compact overlay past scrollY > 220, hide below 180 (hysteresis, desktop
+  // only). Setters live strictly inside the listeners — nothing synchronous in
+  // the effect body.
+  const [compactHeader, setCompactHeader] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onScroll = () => {
+      if (!mq.matches) return;
+      const y = window.scrollY;
+      if (y > 220) setCompactHeader(true);
+      else if (y < 180) setCompactHeader(false);
+    };
+    const onMqChange = (e: MediaQueryListEvent) => { if (!e.matches) setCompactHeader(false); };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    mq.addEventListener('change', onMqChange);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      mq.removeEventListener('change', onMqChange);
+    };
+  }, []);
+
+  // Compact band KPI values — same derivations/cues as PeriodKpiRow (props-driven).
+  const compactIncome = summary?.income_minor ?? 0;
+  const compactExpense = summary?.expense_minor ?? 0;
+  const compactNet = compactIncome - compactExpense;
+
   /** Presets only ever write the state the month buttons write, so loading is untouched. */
   const applyPreset = useCallback((p: Preset) => {
     if (!today) return;
@@ -303,6 +332,7 @@ export default function Reports() {
     setErr(null);
     setPrevSummary(null); // never show a stale comparison while loading
     setAnalytics(null);   // never show a stale spending breakdown while loading
+    setAnalyticsAll(null);
     setFirstTxnDate(null); // never show a stale Avg spend/day basis while loading
 
     const db = supabase();
@@ -350,7 +380,7 @@ export default function Reports() {
     if (accIds.length) fq = fq.in('fa.account_id', accIds);
     if (catIds.length) fq = fq.in('fc.category_id', catIds);
 
-    const [sumRes, prevRes, txnRes, firstTxnRes, analyticsRes] = await Promise.all([
+    const [sumRes, prevRes, txnRes, firstTxnRes, analyticsRes, analyticsAllRes] = await Promise.all([
       db.rpc('dashboard_summary', {
         p_ranges: payload,
         p_account_ids: idsOrNull(accIds),
@@ -374,6 +404,18 @@ export default function Reports() {
         p_granularity: 'auto',
         p_top_n: 6,
       }),
+      // Category-highlight copy: unfiltered-by-category breakdown for the donut +
+      // category rows; Top payees stay on the filtered call. Skipped when unfiltered
+      // (no extra RPC), so the panel never collapses to a single row on selection.
+      catIds.length
+        ? db.rpc('reports_analytics', {
+            p_ranges: payload,
+            p_account_ids: idsOrNull(accIds),
+            p_category_ids: null,
+            p_granularity: 'auto',
+            p_top_n: 6,
+          })
+        : Promise.resolve({ data: null, error: null }),
     ]);
     if (my !== mainReq.current) return;
 
@@ -387,6 +429,8 @@ export default function Reports() {
     // Previous-period errors are ignored on purpose: main figures stand alone.
     setPrevSummary(prevRes && !prevRes.error ? ((prevRes.data as DashboardSummary | null) ?? null) : null);
     setAnalytics(analyticsRes && !analyticsRes.error ? ((analyticsRes.data as ReportsAnalytics | null) ?? null) : null);
+    // Highlight-copy errors are ignored on purpose: fall back to the filtered breakdown.
+    setAnalyticsAll(analyticsAllRes && !analyticsAllRes.error ? ((analyticsAllRes.data as ReportsAnalytics | null) ?? null) : null);
     setIsLoading(false);
   }, [today, payload, filters, prevInfo]);
   useEffect(() => { void load(); }, [load]);
@@ -547,28 +591,31 @@ export default function Reports() {
         <SnapshotStrip />
 
         {/* Compact summary bar: the current selection + the Change button that opens the panel. */}
-        <div className="rounded-lg border border-gray-800 bg-gray-900/60 px-3 py-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-xs text-gray-300" title={summaryText}>
-              {summaryText}
-            </span>
-            <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
-                    className={`ml-auto min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
-                      panelOpen ? 'border-blue-400 bg-blue-600 text-white'
-                                : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
-                    }`}>
-              {panelOpen ? 'Done' : 'Change'}
-            </button>
-          </div>
+        <div className="surface-panel flex flex-wrap items-center gap-2.5 px-3.5 py-2">
+          <span className="min-w-0 truncate text-xs text-gray-300" title={summaryText}>
+            {summaryText}
+          </span>
+          <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
+                  className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
+                    panelOpen ? 'border-blue-400 bg-blue-600 text-white'
+                              : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
+                  }`}>
+            {panelOpen ? 'Done' : 'Change'}
+          </button>
 
           {periodChips.length || isFiltered ? (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
+            <>
               {mode === 'range' ? null : (
-                <Chips items={periodChips} onRemove={removePeriodChip} onClear={clearPeriod} />
+                <Chips items={periodChips} onRemove={removePeriodChip} onClear={clearPeriod} showClear={false} />
               )}
               <FilterChips accounts={accounts} categories={categories}
-                           value={filters} onChange={setFilters} />
-            </div>
+                           value={filters} onChange={setFilters} showClear={false} />
+              <button type="button"
+                      onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
+                      className="text-xs text-gray-500 underline hover:text-red-400">
+                Clear all
+              </button>
+            </>
           ) : null}
         </div>
 
@@ -580,6 +627,68 @@ export default function Reports() {
           today={today}
           firstTxnDate={firstTxnDate}
         />
+
+        {/* Compact bar overlay: fixed flush under the AppShell wide header (77px),
+            slides in past scrollY > 220 and out below 180. The in-flow 3-row block
+            above never changes height, so the page cannot shift/flicker. */}
+        <div aria-hidden={!compactHeader} inert={!compactHeader}
+             className={`hidden md:block fixed left-56 right-0 top-[77px] z-20 border-b border-slate-800/80 bg-gray-950/95 backdrop-blur transition-all duration-150 ${
+               compactHeader ? 'opacity-100 translate-y-0 pointer-events-auto'
+                             : 'opacity-0 -translate-y-2 pointer-events-none'
+             }`}>
+          <div className="mx-auto w-full max-w-[1440px] px-6 py-2">
+            <div className="space-y-1.5">
+              <div className="surface-panel flex flex-wrap items-center gap-2 px-3 py-1.5">
+                <span className="min-w-0 truncate text-xs text-gray-300" title={summaryText}>
+                  {summaryText}
+                </span>
+                <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
+                        className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                          panelOpen ? 'border-blue-400 bg-blue-600 text-white'
+                                    : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
+                        }`}>
+                  {panelOpen ? 'Done' : 'Change'}
+                </button>
+                {periodChips.length || isFiltered ? (
+                  <>
+                    {mode === 'range' ? null : (
+                      <Chips items={periodChips} onRemove={removePeriodChip} onClear={clearPeriod} showClear={false} />
+                    )}
+                    <FilterChips accounts={accounts} categories={categories}
+                                 value={filters} onChange={setFilters} showClear={false} />
+                    <button type="button"
+                            onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
+                            className="text-xs text-gray-500 underline hover:text-red-400">
+                      Clear all
+                    </button>
+                  </>
+                ) : null}
+              </div>
+              <SnapshotStrip compact>
+                <span className="whitespace-nowrap border-l border-slate-700 pl-4">
+                  <span className="text-gray-400">Income</span>{' '}
+                  <span className="font-semibold text-emerald-400">{formatINR(compactIncome)}</span>
+                </span>
+                <span className="whitespace-nowrap">
+                  <span className="text-gray-400">Expenses</span>{' '}
+                  <span className="font-semibold text-red-400">{formatINR(compactExpense)}</span>
+                </span>
+                <span className="whitespace-nowrap">
+                  <span className="text-gray-400">Net</span>{' '}
+                  <span className={`font-semibold ${compactNet >= 0 ? 'text-blue-400' : 'text-amber-400'}`}>
+                    {formatINRSigned(compactNet)}
+                  </span>
+                </span>
+                <span className="whitespace-nowrap">
+                  <span className="text-gray-400">Savings rate</span>{' '}
+                  <span className={`font-semibold ${compactNet < 0 ? 'text-red-400' : 'text-gray-200'}`}>
+                    {compactIncome > 0 ? `${Math.round((compactNet / compactIncome) * 100)}%` : '—'}
+                  </span>
+                </span>
+              </SnapshotStrip>
+            </div>
+          </div>
+        </div>
 
         {panelOpen ? (
         <div className="flex flex-col gap-4 sm:gap-6">
@@ -716,22 +825,27 @@ export default function Reports() {
         </div>
         ) : null}
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
-          <SpendingBreakdown
-            analytics={analytics}
-            filtered={isFiltered}
-            categoryFilterIds={filters.categoryIds}
-            onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
-          />
-          <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
+        <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12 lg:gap-6">
+          <div className="min-w-0 lg:col-span-7">
+            <SpendingBreakdown
+              analytics={analytics}
+              breakdown={analyticsAll}
+              filtered={isFiltered}
+              categoryFilterIds={filters.categoryIds}
+              onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
+            />
+          </div>
+          <div className="min-w-0 lg:col-span-5">
+            <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:gap-6">
+        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 lg:gap-6">
           <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />
           <InvestmentsPanel trend={invTrend} categoryFilterActive={filters.categoryIds.length > 0} />
         </div>
 
-        <Card className="p-0 sm:p-0">
+        <Card className="surface-panel p-0 sm:p-0">
           <div className="flex flex-col gap-3 border-b border-gray-800 p-4">
             <h2 className="text-base font-semibold text-gray-100 sm:text-lg">
               Matching transactions ({visibleTxns.length}{txns.length === LIST_LIMIT ? '+' : ''})
@@ -886,8 +1000,8 @@ export default function Reports() {
 }
 
 function Chips({
-  items, onRemove, onClear,
-}: { items: { key: string; text: string }[]; onRemove: (key: string) => void; onClear: () => void }) {
+  items, onRemove, onClear, showClear = true,
+}: { items: { key: string; text: string }[]; onRemove: (key: string) => void; onClear: () => void; showClear?: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       {items.length === 0 ? <span className="text-xs text-gray-500">All time</span> : null}
@@ -898,7 +1012,7 @@ function Chips({
                   className="font-bold hover:text-red-400">×</button>
         </span>
       ))}
-      {items.length > 0 ? (
+      {items.length > 0 && showClear ? (
         <button type="button" onClick={onClear} className="ml-1 text-xs text-gray-500 underline hover:text-red-400">
           Clear all
         </button>

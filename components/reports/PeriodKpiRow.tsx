@@ -70,7 +70,7 @@ export default function PeriodKpiRow({
 
   return (
     <div>
-      <div className="mb-1 text-[11px] font-semibold tracking-wide text-gray-500 uppercase">
+      <div className="mb-1 surface-label">
         Selected period
       </div>
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:gap-6">
@@ -93,7 +93,7 @@ export default function PeriodKpiRow({
 
 function Kpi({ label, value, tone, sub }: { label: string; value: string; tone: string; sub?: ReactNode }) {
   return (
-    <div className="min-w-0 rounded-xl border border-gray-800 bg-gray-800/60 p-4">
+    <div className="min-w-0 surface-kpi px-3 py-2.5">
       <div className="text-xs text-gray-400">{label}</div>
       <div className={`tabular mt-1 text-lg sm:text-xl font-bold ${tone}`}>{value}</div>
       {sub}

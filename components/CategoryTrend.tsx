@@ -65,7 +65,7 @@ export default function CategoryTrend({
     : '';
 
   return (
-    <Card>
+    <Card className="surface-panel">
       <CardTitle right={flaggedCount ? (
         <span className="rounded-full bg-red-900/60 px-2 py-0.5 text-[11px] font-semibold text-red-200">
           {flaggedCount} above avg
