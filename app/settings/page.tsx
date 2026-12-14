@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import { dueDayFromGrace, fmtDate, previewCard } from '@/lib/creditCard';
-import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
+import { Banner, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import { formatINR, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type { AccountRow, BalanceRow, CategoryRow, AccountSubtype } from '@/lib/types';
@@ -43,6 +43,9 @@ export default function Settings() {
   const [balances, setBalances] = useState<Record<number, number>>({});
   const [openingMap, setOpeningMap] = useState<Record<number, { amount_minor: number; date: string }>>({});
   const [deleteTarget, setDeleteTarget] = useState<AccountRow | null>(null);
+
+  // Desktop sub-tab for the two settings sections (visual only — nothing is unloaded or refetched)
+  const [tab, setTab] = useState<'accounts' | 'categories'>('accounts');
 
   const [catName, setCatName] = useState('');
   const [catKind, setCatKind] = useState<'expense' | 'income'>('expense');
@@ -320,6 +323,8 @@ export default function Settings() {
     router.replace('/login');
   };
 
+  const accountsCount = accounts.filter(a => a.type !== 'expense' && a.type !== 'income' && a.type !== 'equity').length;
+
   return (
     <AppShell wide
       title="Settings"
@@ -328,10 +333,21 @@ export default function Settings() {
     >
       {status ? <div className="mb-4"><Banner kind={status.kind}>{status.msg}</Banner></div> : null}
 
-      <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-2">
-        {/* CATEGORIES */}
-        <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
-          <Card>
+      <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="Settings sections">
+        {(['accounts', 'categories'] as const).map(t => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
+                  className={`min-h-10 rounded-lg border px-4 text-sm font-semibold capitalize transition-colors ${
+                    tab === t
+                      ? 'border-blue-700 bg-blue-900/40 text-blue-200'
+                      : 'border-gray-700 bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>
+            {t} ({t === 'accounts' ? accountsCount : categories.length})
+          </button>
+        ))}
+      </div>
+
+      {tab === 'categories' ? (
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,448px)_minmax(0,1fr)]">
+          <section className="surface-panel min-w-0 max-w-md p-4 sm:p-6">
             <CardTitle>New category</CardTitle>
             <form onSubmit={addCategory} className="space-y-3">
               <Field label="Name" htmlFor="cat-name">
@@ -347,9 +363,9 @@ export default function Settings() {
               </Field>
               <button type="submit" className={btn('primary', 'w-full')}>Save category</button>
             </form>
-          </Card>
+          </section>
 
-          <Card>
+          <section className="surface-panel min-w-0 p-4 sm:p-6">
             <CardTitle>Categories ({categories.length})</CardTitle>
 
             <div className="mb-3 flex flex-wrap gap-1.5">
@@ -425,12 +441,11 @@ export default function Settings() {
                 );
               })}
             </ul>
-          </Card>
+          </section>
         </div>
-
-        {/* ACCOUNTS */}
-        <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
-          <Card>
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,448px)_minmax(0,1fr)]">
+          <section className="surface-panel min-w-0 max-w-md p-4 sm:p-6">
             <CardTitle>New account</CardTitle>
             <form onSubmit={addAccount} className="space-y-3">
               <Field label="Name" htmlFor="acc-name">
@@ -486,10 +501,10 @@ export default function Settings() {
 
               <button type="submit" className={btn('primary', 'w-full')}>Save account</button>
             </form>
-          </Card>
+          </section>
 
-          <Card>
-            <CardTitle>Accounts ({accounts.filter(a => a.type !== 'expense' && a.type !== 'income' && a.type !== 'equity').length})</CardTitle>
+          <section className="surface-panel min-w-0 p-4 sm:p-6">
+            <CardTitle>Accounts ({accountsCount})</CardTitle>
             <ul className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
               {accounts
                 .filter(a => a.type !== 'expense' && a.type !== 'income' && a.type !== 'equity')
@@ -669,9 +684,9 @@ export default function Settings() {
                   );
                 })}
             </ul>
-          </Card>
+          </section>
         </div>
-      </div>
+      )}
 
       <DeleteAccountDialog
         account={deleteTarget}

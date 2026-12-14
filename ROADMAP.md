@@ -85,11 +85,12 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
   - `/dad` must render exactly as today (compact top bar, `max-w-6xl`) — verify byte-identical layout.
 
 ### UI-2 — Home & Settings Desktop Layouts
-- **Status:** `[ ] TODO`
-- **Files:** `app/page.tsx`, `app/settings/page.tsx` (extract widgets under `components/` as needed)
+- **Status:** `[x] DONE` (browser-verified by user 2026-07-16; shared desktop surface classes added in `app/globals.css`; commit `UI: Phase UI-2 (Home & Settings desktop layouts)`; see `progress.md`)
+- **Files:** `app/page.tsx`, `app/settings/page.tsx`, `components/AccountCards.tsx`, `app/globals.css`
 - **Scope:**
-  - **Home (`/`):** true desktop layout — side-by-side accounts row + a 2-column workspace (Transactions list left / Quick Entry right).
-  - **Settings (`/settings`):** sub-tabs (e.g., Accounts · Categories · Import · Session), capped form widths (`max-w-2xl`-ish for forms), dense tables.
+  - **Shared surface polish:** `.surface-panel` / `.surface-panel-interactive` / `.surface-label` classes in `app/globals.css` (owner pages only; `components/ui.tsx` and `.lite-light` untouched).
+  - **Home (`/`):** single-row Net Worth hero strip; accounts regrouped into a balanced 3-column row (Cash & bank + FD/RD | Investments | Credit cards + Loans); 2-column workspace — Transactions left, sticky Quick Entry + collapsed CSV import right (360–400px rail).
+  - **Settings (`/settings`):** `Accounts` | `Categories` pill sub-tabs; each tab a 2-column split with the create form capped at `max-w-md` (~448px) and a dense list beside it.
 
 ### UI-3 — Reports Desktop Polish
 - **Status:** `[ ] TODO`

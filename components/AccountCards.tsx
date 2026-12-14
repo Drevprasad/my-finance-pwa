@@ -15,7 +15,14 @@ const META: Record<Group, { title: string; label: string; border: string; chip: 
   fd:     { title: 'FD / RD',        label: 'FD / RD',     border: 'border-l-teal-500',    chip: 'bg-teal-500/15 text-teal-300',       tile: 'bg-gradient-to-br from-teal-950/60 to-gray-800/60' },
   loan:   { title: 'Loans',          label: 'Loan',        border: 'border-l-rose-500',    chip: 'bg-rose-500/15 text-rose-300',       tile: 'bg-gradient-to-br from-rose-950/60 to-gray-800/60' },
 };
-const ORDER: Group[] = ['bank', 'fd', 'invest', 'card', 'loan'];
+/* Desktop columns: the 5 groups sit side by side in one balanced 3-col row
+   (FD / RD joins Cash and bank, Loans joins Credit cards). Same totals, same
+   handlers — only the visual grouping changed. */
+const COLUMNS: { title: string; groups: Group[]; note?: string }[] = [
+  { title: 'Cash and bank', groups: ['bank', 'fd'] },
+  { title: 'Investments',   groups: ['invest'], note: 'cost basis, not market value' },
+  { title: 'Credit cards',  groups: ['card', 'loan'] },
+];
 
 const ICON_PATHS: Record<Group, ReactNode> = {
   bank: <path d="M3 10l9-6 9 6M5 10v8M9 10v8M15 10v8M19 10v8M3 20h18" />,
@@ -62,8 +69,8 @@ function groupOf(b: BalanceRow): Group {
 
 function Stat({ label, minor, strong = false }: { label: string; minor: number; strong?: boolean }) {
   return (
-    <div className="min-w-0">
-      <div className="truncate text-xs text-gray-400">{label}</div>
+    <div className={`min-w-0 ${strong ? 'rounded-lg border border-blue-700/60 bg-blue-500/10 px-3 py-1.5' : ''}`}>
+      <div className="surface-label truncate">{label}</div>
       <div className={`tabular truncate font-bold text-white ${strong ? 'text-xl sm:text-2xl' : 'text-base sm:text-lg'}`}>
         {formatINR(minor)}
       </div>
@@ -153,7 +160,7 @@ export default function AccountCards({
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="grid grid-cols-3 gap-3 rounded-xl border border-gray-800 bg-gray-800/60 p-4">
+      <div className="surface-panel grid grid-cols-2 gap-3 p-4 md:grid-cols-3 xl:grid-cols-6">
         <Stat label="Net worth" minor={assets - owed} strong />
         <Stat label="Assets" minor={assets} />
         <Stat label="Owed (cards and loans)" minor={owed} />
@@ -162,60 +169,64 @@ export default function AccountCards({
         <Stat label="Cash & Bank" minor={cashBankTotal} />
       </div>
 
-      {ORDER.filter(g => groups[g].length > 0).map(g => {
-        const m = META[g];
-        return (
-          <section key={g} aria-label={m.title}>
-            <h2 className="mb-2 text-sm font-semibold text-gray-300">
-              {m.title}
-              {g === 'invest' ? <span className="ml-2 text-xs font-normal text-gray-500">cost basis, not market value</span> : null}
-            </h2>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {groups[g].map(b => {
-                const shown = b.type === 'liability' ? -b.balance_minor : b.balance_minor;
-                const isSelected = selectedAccountId === b.id;
-                const clickable = !!onSelectAccountId;
-                return (
-                  <div
-                    key={b.id}
-                    role={clickable ? 'button' : undefined}
-                    tabIndex={clickable ? 0 : undefined}
-                    aria-pressed={clickable ? isSelected : undefined}
-                    aria-label={clickable ? `Filter transactions by ${b.name}` : undefined}
-                    onClick={clickable ? () => onSelectAccountId!(b.id) : undefined}
-                    onKeyDown={clickable ? (e => {
-                      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAccountId!(b.id); }
-                    }) : undefined}
-                    className={`min-w-0 rounded-xl border border-l-4 border-gray-800 text-left ${m.border} ${m.tile} ${
-                      clickable
-                        ? 'cursor-pointer transition hover:border-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500'
-                        : ''
-                    } ${isSelected ? 'border-blue-600 ring-2 ring-blue-500/60' : ''} p-4`}
-                  >
-                    <div className="flex items-center gap-3">
-                      <GroupIcon g={g} subtype={b.subtype} />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-gray-100">{b.name}</div>
-                        <div className="text-[11px] text-gray-400">
-                          {subtypeLabel(b, g)}
-                          {isSelected ? <span className="ml-2 font-semibold text-blue-300">· filtering</span> : null}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        {COLUMNS.map(col => {
+          const rows = col.groups.flatMap(g => groups[g].map(b => ({ b, g })));
+          if (rows.length === 0) return null;
+          return (
+            <section key={col.title} aria-label={col.title} className="min-w-0">
+              <h2 className="mb-2 text-sm font-semibold text-gray-300">
+                {col.title}
+                {col.note ? <span className="ml-2 text-xs font-normal text-gray-500">{col.note}</span> : null}
+              </h2>
+              <div className="flex flex-col gap-3">
+                {rows.map(({ b, g }) => {
+                  const m = META[g];
+                  const shown = b.type === 'liability' ? -b.balance_minor : b.balance_minor;
+                  const isSelected = selectedAccountId === b.id;
+                  const clickable = !!onSelectAccountId;
+                  return (
+                    <div
+                      key={b.id}
+                      role={clickable ? 'button' : undefined}
+                      tabIndex={clickable ? 0 : undefined}
+                      aria-pressed={clickable ? isSelected : undefined}
+                      aria-label={clickable ? `Filter transactions by ${b.name}` : undefined}
+                      onClick={clickable ? () => onSelectAccountId!(b.id) : undefined}
+                      onKeyDown={clickable ? (e => {
+                        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAccountId!(b.id); }
+                      }) : undefined}
+                      className={`min-w-0 rounded-xl border border-l-4 border-gray-800 text-left ${m.border} ${m.tile} ${
+                        clickable
+                          ? 'cursor-pointer transition hover:border-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500'
+                          : ''
+                      } ${isSelected ? 'border-blue-600 ring-2 ring-blue-500/60' : ''} p-4`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <GroupIcon g={g} subtype={b.subtype} />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium text-gray-100">{b.name}</div>
+                          <div className="text-[11px] text-gray-400">
+                            {subtypeLabel(b, g)}
+                            {isSelected ? <span className="ml-2 font-semibold text-blue-300">· filtering</span> : null}
+                          </div>
                         </div>
                       </div>
+                      <div className="tabular mt-3 truncate text-xl font-bold text-white">
+                        {formatINR(shown)}
+                        {g === 'card' ? <span className="ml-2 text-xs font-normal text-gray-400">owed</span> : null}
+                      </div>
+                      {g === 'card' ? (
+                        <CardInfo owed={shown} acc={accById.get(b.id)} card={cardById.get(b.id)} today={today} />
+                      ) : null}
                     </div>
-                    <div className="tabular mt-3 truncate text-xl font-bold text-white">
-                      {formatINR(shown)}
-                      {g === 'card' ? <span className="ml-2 text-xs font-normal text-gray-400">owed</span> : null}
-                    </div>
-                    {g === 'card' ? (
-                      <CardInfo owed={shown} acc={accById.get(b.id)} card={cardById.get(b.id)} today={today} />
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        );
-      })}
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 }

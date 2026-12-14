@@ -6,7 +6,7 @@ import CsvImport from '@/components/CsvImport';
 import EditTxnModal from '@/components/EditTxnModal';
 import AccountCards from '@/components/AccountCards';
 import type { CardSummary } from '@/lib/creditCard';
-import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
+import { Banner, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
   addDaysISO, endOfMonthISO, longDateLabel, monthYearLabel, shortMonthLabel,
   startOfMonthISO, startOfYearISO, type DateRange, type RangeKey,
@@ -491,9 +491,9 @@ export default function Home() {
           onSelectAccountId={id => setSelectedAccountId(prev => (prev === id ? null : id))}
         />
 
-        <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
-          <div className="flex min-w-0 flex-col gap-4 sm:gap-6">
-            <Card>
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+          <div className="flex min-w-0 flex-col gap-4 sm:gap-6 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-20">
+            <section className="surface-panel min-w-0 p-4 sm:p-6">
               <CardTitle>Quick entry</CardTitle>
               <div className="mb-4 flex rounded-lg border border-gray-700 bg-gray-900 p-1">
                 {(['income', 'expense', 'transfer'] as TxnType[]).map(t => {
@@ -592,13 +592,18 @@ export default function Home() {
                   {isSubmitting ? 'Saving…' : txnType === 'income' ? 'Add income' : txnType === 'expense' ? 'Add expense' : 'Record transfer'}
                 </button>
               </form>
-            </Card>
+            </section>
 
-            <CsvImport onImported={refreshAll} />
+            <details className="surface-panel min-w-0 px-4 py-3">
+              <summary className="cursor-pointer select-none text-sm font-semibold text-gray-200">Import bank CSV</summary>
+              <div className="mt-3">
+                <CsvImport onImported={refreshAll} />
+              </div>
+            </details>
           </div>
 
-          <div className="min-w-0 lg:col-span-2">
-            <Card className="p-0 sm:p-0">
+          <div className="min-w-0 lg:col-start-1 lg:row-start-1">
+            <section className="surface-panel min-w-0 overflow-hidden">
               {/* Header + Filter & Sort Controls */}
               <div className="flex flex-col gap-3 border-b border-gray-800 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -841,7 +846,7 @@ export default function Home() {
                   ) : null}
                 </>
               )}
-            </Card>
+            </section>
           </div>
         </div>
       </div>
