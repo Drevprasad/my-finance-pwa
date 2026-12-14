@@ -77,7 +77,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
 Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/lite` or `/dad`** — `/dad` stays on the existing compact top-bar AppShell layout (`wide` defaults to `false`). One commit per phase.
 
 ### UI-1 — Sidebar Navigation Shell
-- **Status:** `[ ] TODO`
+- **Status:** `[x] DONE` (browser-verified by user 2026-12-19; commit `UI: Phase UI-1 (desktop sidebar shell)`; see `progress.md`)
 - **Files:** `components/AppShell.tsx`
 - **Scope:**
   - Left sidebar navigation shell on owner pages: fixed rail **`220px–240px`** wide (nav items, active state, branding), replacing the top-bar nav for `wide` shells.
