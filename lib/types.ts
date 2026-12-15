@@ -59,8 +59,6 @@ export interface CanonicalRow {
   payee: string | null; ref: string | null;
   notes?: string | null;
 }
-export interface CategoryTrendRow { category_id: number | null; name: string; by_month: number[] }
-export interface CategoryTrend { months: string[]; categories: CategoryTrendRow[] }
 
 /** Month-end cost-basis balance per investment / FD account (minor units). */
 export interface InvestmentTrendAccount {
