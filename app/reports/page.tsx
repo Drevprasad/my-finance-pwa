@@ -9,7 +9,7 @@ import PeriodKpiRow from '@/components/reports/PeriodKpiRow';
 import SnapshotStrip from '@/components/reports/SnapshotStrip';
 import SpendingBreakdown from '@/components/reports/SpendingBreakdown';
 import SpendingPace from '@/components/reports/SpendingPace';
-import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
+import { Banner, Card, Field, btn, inputCls } from '@/components/ui';
 import {
   addDaysISO, dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
 } from '@/lib/dates';
@@ -74,12 +74,12 @@ interface Preset { key: string; label: string; ranges: (todayISO: string) => Dat
 const PRESETS: Preset[] = [
   { key: 'thisMonth', label: 'This month', ranges: t => [monthFromFirst(startOfMonthISO(t))] },
   { key: 'lastMonth', label: 'Last month', ranges: t => lastNMonths(t, 2).slice(1) },
-  { key: 'last3', label: 'Last 3 months', ranges: t => lastNMonths(t, 3) },
+  { key: 'last3', label: '3M', ranges: t => lastNMonths(t, 3) },
   { key: 'thisFY', label: 'This FY', ranges: t => fyMonths(fyStartYear(t)) },
   { key: 'lastFY', label: 'Last FY', ranges: t => fyMonths(fyStartYear(t) - 1) },
-  { key: 'last12', label: 'Last 12 months', ranges: t => lastNMonths(t, 12) },
+  { key: 'last12', label: '12M', ranges: t => lastNMonths(t, 12) },
   // No ranges = the RPC's all-time branch, which is also what an empty selection means.
-  { key: 'all', label: 'All time', ranges: () => [] },
+  { key: 'all', label: 'All', ranges: () => [] },
 ];
 
 /** Day number of a fixed ISO date (deterministic UTC arithmetic, not "now"). */
@@ -232,6 +232,14 @@ export default function Reports() {
 
   // Period + Filters live in one panel that is collapsed until "Change" is tapped.
   const [panelOpen, setPanelOpen] = useState(false);
+
+  // Esc closes the panel while it is open.
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPanelOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [panelOpen]);
 
   // Auto-compact overlay past scrollY > 220, hide below 180 (hysteresis, desktop
   // only). Setters live strictly inside the listeners — nothing synchronous in
@@ -530,34 +538,172 @@ export default function Reports() {
         {/* As-of-today snapshot: balances + runway, independent of period/filters. */}
         <SnapshotStrip />
 
-        {/* Compact summary bar: the current selection + the Change button that opens the panel. */}
-        <div className="surface-panel flex flex-wrap items-center gap-2.5 px-3.5 py-2">
+        {/* Compact summary bar: selection + removable chips on the left, actions on the right. */}
+        <div className="surface-panel flex flex-wrap items-center gap-2.5 py-2 px-3.5">
           <span className="min-w-0 truncate text-xs text-gray-300" title={summaryText}>
             {summaryText}
           </span>
-          <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
-                  className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
-                    panelOpen ? 'border-blue-400 bg-blue-600 text-white'
-                              : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
-                  }`}>
-            {panelOpen ? 'Done' : 'Change'}
-          </button>
-
-          {periodChips.length || isFiltered ? (
-            <>
-              {mode === 'range' ? null : (
-                <Chips items={periodChips} onRemove={removePeriodChip} onClear={clearPeriod} showClear={false} />
-              )}
-              <FilterChips accounts={accounts} categories={categories}
-                           value={filters} onChange={setFilters} showClear={false} />
+          {mode !== 'range' && periodChips.length ? (
+            <Chips items={periodChips} onRemove={removePeriodChip} onClear={clearPeriod} showClear={false} />
+          ) : null}
+          {isFiltered ? (
+            <FilterChips accounts={accounts} categories={categories}
+                         value={filters} onChange={setFilters} showClear={false} />
+          ) : null}
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            {periodChips.length || isFiltered ? (
               <button type="button"
                       onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
                       className="text-xs text-gray-500 underline hover:text-red-400">
                 Clear all
               </button>
-            </>
-          ) : null}
+            ) : null}
+            <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
+                    className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
+                      panelOpen ? 'border-blue-400 bg-blue-600 text-white'
+                                : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
+                    }`}>
+              {panelOpen ? 'Done' : 'Change'}
+            </button>
+          </div>
         </div>
+
+        {/* Expanded filter panel, directly under the summary bar: Period left, Accounts & Categories right. */}
+        {panelOpen ? (
+          <div className="surface-panel grid grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(280px,1fr)] lg:gap-5">
+            <div className="min-w-0">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                <div className="flex w-fit items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 p-1">
+                  {([
+                    ['months', 'Months'],
+                    ['range', 'Date range'],
+                    ['years', 'Years'],
+                    ['days', 'Days'],
+                  ] as [Mode, string][]).map(([id, text]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setMode(id)}
+                      aria-pressed={mode === id}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+                        mode === id ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+                {mode === 'months' ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-gray-400">Year</span>
+                    {[nowYear - 2, nowYear - 1, nowYear, nowYear + 1].map(y => (
+                      <button key={y} type="button" onClick={() => setPickerYear(y)}
+                              aria-pressed={pickerYear === y}
+                              className={`rounded-md border px-2 py-1 text-xs font-bold ${
+                                pickerYear === y
+                                  ? 'border-blue-400 bg-blue-600 text-white'
+                                  : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
+                              }`}>
+                        {y}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                {PRESETS.map(p => (
+                  <button key={p.key} type="button" onClick={() => applyPreset(p)}
+                          aria-pressed={activePreset === p.key}
+                          className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                            activePreset === p.key
+                              ? 'border-blue-400 bg-blue-600 text-white'
+                              : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
+                          }`}>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              {mode === 'months' ? (
+                <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
+                  {MONTHS.map((m, i) => {
+                    const r = monthRange(pickerYear, i + 1);
+                    const on = months.some(x => x.from === r.from);
+                    // Months after the current one are not selectable (today comes from useToday).
+                    const future = pickerYear > nowYear
+                      || (pickerYear === nowYear && i + 1 > Number(today.slice(5, 7)));
+                    return (
+                      <button key={m} type="button" onClick={() => toggleMonthRange(r)}
+                              aria-pressed={on} disabled={future}
+                              className={`rounded-lg border py-1.5 text-xs font-semibold ${
+                                future ? 'cursor-not-allowed border-gray-800 bg-gray-900 text-gray-600 opacity-40'
+                                       : on ? 'border-blue-400 bg-blue-600 text-white'
+                                            : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
+                              }`}>
+                        {m}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              {mode === 'range' ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field label="From" htmlFor="rg-from">
+                    <input id="rg-from" type="date" value={rangeFrom}
+                           onChange={e => setRangeFrom(e.target.value)} className={inputCls} />
+                  </Field>
+                  <Field label="To" htmlFor="rg-to">
+                    <input id="rg-to" type="date" value={rangeTo}
+                           onChange={e => setRangeTo(e.target.value)} className={inputCls} />
+                  </Field>
+                </div>
+              ) : null}
+
+              {mode === 'years' ? (
+                <div className="flex flex-wrap gap-2">
+                  {[nowYear - 4, nowYear - 3, nowYear - 2, nowYear - 1, nowYear, nowYear + 1].map(y => (
+                    <button key={y} type="button" onClick={() => toggleYear(y)} aria-pressed={years.includes(y)}
+                            className={`rounded-lg border px-3 py-1.5 text-sm font-bold ${
+                              years.includes(y) ? 'border-blue-400 bg-blue-600 text-white'
+                                                : 'border-gray-700 bg-gray-900 text-gray-400'
+                            }`}>
+                      {y}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {mode === 'days' ? (
+                <div className="flex flex-wrap items-end gap-2">
+                  <Field label="Add a day" htmlFor="day-input">
+                    <input id="day-input" type="date" value={dayInput}
+                           onChange={e => setDayInput(e.target.value)} className={inputCls} />
+                  </Field>
+                  <button type="button" className={btn('primary')}
+                          onClick={() => {
+                            if (!dayInput) return;
+                            const r = dayRange(dayInput);
+                            setDays(prev => (prev.some(x => x.from === r.from) ? prev : [...prev, r].sort((a, b) => (a.from! < b.from! ? -1 : 1))));
+                            setDayInput('');
+                          }}>
+                    Add
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="min-w-0 lg:border-l lg:border-slate-800/80 lg:pl-5">
+              <ReportFilters
+                accounts={accounts}
+                categories={categories}
+                value={filters}
+                onChange={setFilters}
+              />
+            </div>
+          </div>
+        ) : null}
 
         <PeriodKpiRow
           summary={summary}
@@ -631,141 +777,6 @@ export default function Reports() {
             </div>
           </div>
         </div>
-
-        {panelOpen ? (
-        <div className="flex flex-col gap-4 sm:gap-6">
-        <Card>
-          <CardTitle>Period</CardTitle>
-
-          <div className="hide-scrollbar mb-3 flex items-center gap-2 overflow-x-auto pb-1">
-            {PRESETS.map(p => (
-              <button key={p.key} type="button" onClick={() => applyPreset(p)}
-                      aria-pressed={activePreset === p.key}
-                      className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
-                        activePreset === p.key
-                          ? 'border-blue-400 bg-blue-600 text-white'
-                          : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
-                      }`}>
-                {p.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="mb-4 flex flex-wrap gap-1 rounded-lg border border-gray-700 bg-gray-900 p-1">
-            {([
-              ['months', 'Months'],
-              ['range', 'Date range'],
-              ['years', 'Years'],
-              ['days', 'Days'],
-            ] as [Mode, string][]).map(([id, text]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setMode(id)}
-                aria-pressed={mode === id}
-                className={`min-h-9 flex-1 rounded-md px-3 text-xs font-semibold sm:flex-none ${
-                  mode === id ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
-                }`}
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-
-          {mode === 'months' ? (
-            <div className="space-y-3">
-              <div className="hide-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-                <span className="shrink-0 text-xs text-gray-400">Year</span>
-                {[nowYear - 2, nowYear - 1, nowYear, nowYear + 1].map(y => (
-                  <button key={y} type="button" onClick={() => setPickerYear(y)}
-                          className={`min-h-9 shrink-0 rounded-md border px-3 text-xs font-bold ${
-                            pickerYear === y
-                              ? 'border-purple-500 bg-purple-600 text-white'
-                              : 'border-gray-700 bg-gray-900 text-gray-400'
-                          }`}>
-                    {y}
-                  </button>
-                ))}
-              </div>
-              <div className="grid grid-cols-4 gap-2 sm:grid-cols-6 lg:grid-cols-12">
-                {MONTHS.map((m, i) => {
-                  const r = monthRange(pickerYear, i + 1);
-                  const on = months.some(x => x.from === r.from);
-                  // Months after the current one are not selectable (today comes from useToday).
-                  const future = pickerYear > nowYear
-                    || (pickerYear === nowYear && i + 1 > Number(today.slice(5, 7)));
-                  return (
-                    <button key={m} type="button" onClick={() => toggleMonthRange(r)}
-                            aria-pressed={on} disabled={future}
-                            className={`min-h-11 rounded-lg border text-xs font-semibold ${
-                              future ? 'cursor-not-allowed border-gray-800 bg-gray-900 text-gray-600 opacity-40'
-                                     : on ? 'border-blue-400 bg-blue-600 text-white'
-                                          : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
-                            }`}>
-                      {m}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
-          {mode === 'range' ? (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label="From" htmlFor="rg-from">
-                <input id="rg-from" type="date" value={rangeFrom}
-                       onChange={e => setRangeFrom(e.target.value)} className={inputCls} />
-              </Field>
-              <Field label="To" htmlFor="rg-to">
-                <input id="rg-to" type="date" value={rangeTo}
-                       onChange={e => setRangeTo(e.target.value)} className={inputCls} />
-              </Field>
-            </div>
-          ) : null}
-
-          {mode === 'years' ? (
-            <div className="flex flex-wrap gap-2">
-              {[nowYear - 4, nowYear - 3, nowYear - 2, nowYear - 1, nowYear, nowYear + 1].map(y => (
-                <button key={y} type="button" onClick={() => toggleYear(y)} aria-pressed={years.includes(y)}
-                        className={`min-h-11 rounded-lg border px-4 text-sm font-bold ${
-                          years.includes(y) ? 'border-blue-400 bg-blue-600 text-white'
-                                            : 'border-gray-700 bg-gray-900 text-gray-400'
-                        }`}>
-                  {y}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {mode === 'days' ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-end gap-2">
-                <Field label="Add a day" htmlFor="day-input">
-                  <input id="day-input" type="date" value={dayInput}
-                         onChange={e => setDayInput(e.target.value)} className={inputCls} />
-                </Field>
-                <button type="button" className={btn('primary')}
-                        onClick={() => {
-                          if (!dayInput) return;
-                          const r = dayRange(dayInput);
-                          setDays(prev => (prev.some(x => x.from === r.from) ? prev : [...prev, r].sort((a, b) => (a.from! < b.from! ? -1 : 1))));
-                          setDayInput('');
-                        }}>
-                  Add
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </Card>
-
-        <ReportFilters
-          accounts={accounts}
-          categories={categories}
-          value={filters}
-          onChange={setFilters}
-        />
-        </div>
-        ) : null}
 
         {/* 2xl split workspace: charts/trends left (~60%), sticky transactions right (~40%).
             Below 2xl the wrapper collapses to the current single-column stack. */}

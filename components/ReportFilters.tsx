@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Card, CardTitle, btn } from '@/components/ui';
+import { btn } from '@/components/ui';
 import { activeFilterCount, toggleId, type ReportFilterState } from '@/lib/reportFilters';
 import type { AccountRow, CategoryRow } from '@/lib/types';
 
@@ -34,7 +34,6 @@ export default function ReportFilters({
   onChange: (next: ReportFilterState) => void;
 }) {
   const [open, setOpen] = useState<Panel>(null);
-  const active = activeFilterCount(value);
 
   const toggle = useCallback(
     (p: Exclude<Panel, null>) => setOpen(prev => (prev === p ? null : p)),
@@ -60,52 +59,33 @@ export default function ReportFilters({
   })).filter(g => g.items.length > 0);
 
   return (
-    <Card>
-      <CardTitle
-        right={active ? (
-          <span className="rounded-full bg-blue-900/60 px-2 py-0.5 text-[11px] font-semibold text-blue-200">
-            {active} active
-          </span>
-        ) : undefined}
-      >
-        Filters
-      </CardTitle>
+    <div className="flex flex-col gap-2.5">
+      <MultiSelect
+        id="flt-acc" label="Accounts" allText="All accounts" unit="accounts"
+        count={value.accountIds.length} selected={value.accountIds}
+        groups={accGroups} open={open === 'accounts'} emptyText="No accounts yet."
+        onToggle={() => toggle('accounts')}
+        onClear={() => onChange({ ...value, accountIds: [] })}
+        onSelectIds={ids => onChange({ ...value, accountIds: mergeIds(value.accountIds, ids) })}
+        onUnselectIds={ids => onChange({ ...value, accountIds: value.accountIds.filter(x => !ids.includes(x)) })}
+        onToggleId={id => onChange({ ...value, accountIds: toggleId(value.accountIds, id) })}
+      />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <MultiSelect
-          id="flt-acc" label="Accounts" allText="All accounts" unit="accounts"
-          count={value.accountIds.length} selected={value.accountIds}
-          groups={accGroups} open={open === 'accounts'} emptyText="No accounts yet."
-          onToggle={() => toggle('accounts')}
-          onClear={() => onChange({ ...value, accountIds: [] })}
-          onSelectIds={ids => onChange({ ...value, accountIds: mergeIds(value.accountIds, ids) })}
-          onUnselectIds={ids => onChange({ ...value, accountIds: value.accountIds.filter(x => !ids.includes(x)) })}
-          onToggleId={id => onChange({ ...value, accountIds: toggleId(value.accountIds, id) })}
-        />
+      <MultiSelect
+        id="flt-cat" label="Categories" allText="All categories" unit="categories"
+        count={value.categoryIds.length} selected={value.categoryIds}
+        groups={catGroups} open={open === 'categories'} emptyText="No categories yet."
+        onToggle={() => toggle('categories')}
+        onClear={() => onChange({ ...value, categoryIds: [] })}
+        onSelectIds={ids => onChange({ ...value, categoryIds: mergeIds(value.categoryIds, ids) })}
+        onUnselectIds={ids => onChange({ ...value, categoryIds: value.categoryIds.filter(x => !ids.includes(x)) })}
+        onToggleId={id => onChange({ ...value, categoryIds: toggleId(value.categoryIds, id) })}
+      />
 
-        <MultiSelect
-          id="flt-cat" label="Categories" allText="All categories" unit="categories"
-          count={value.categoryIds.length} selected={value.categoryIds}
-          groups={catGroups} open={open === 'categories'} emptyText="No categories yet."
-          onToggle={() => toggle('categories')}
-          onClear={() => onChange({ ...value, categoryIds: [] })}
-          onSelectIds={ids => onChange({ ...value, categoryIds: mergeIds(value.categoryIds, ids) })}
-          onUnselectIds={ids => onChange({ ...value, categoryIds: value.categoryIds.filter(x => !ids.includes(x)) })}
-          onToggleId={id => onChange({ ...value, categoryIds: toggleId(value.categoryIds, id) })}
-        />
-      </div>
-
-      {active > 0 ? (
-        <div className="mt-4">
-          <FilterChips accounts={accounts} categories={categories} value={value} onChange={onChange} />
-        </div>
-      ) : null}
-
-      <p className="mt-3 text-[11px] leading-relaxed text-gray-500">
-        Nothing ticked = no filter. Account: a transaction shows if any of its legs touches a selected account
-        (a transfer shows once). Category: transfers have no category, so they are hidden.
+      <p className="text-[11px] text-gray-500">
+        Unchecked = all. Category filter hides transfers.
       </p>
-    </Card>
+    </div>
   );
 }
 
@@ -147,7 +127,7 @@ function MultiSelect({
         ref={triggerRef}
         type="button" onClick={onToggle}
         aria-expanded={open} aria-controls={`${id}-panel`}
-        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-gray-700 bg-gray-900 px-3 text-sm text-white hover:border-gray-500"
+        className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-sm text-white hover:border-blue-500 focus:border-blue-500 focus:outline-none"
       >
         <span className="min-w-0 truncate">
           {count === 0 ? allText : `${count} ${count === 1 ? unit.replace(/s$/, '') : unit}`}
@@ -156,7 +136,7 @@ function MultiSelect({
       </button>
 
       {open ? (
-        <div id={`${id}-panel`} className="mt-2 rounded-lg border border-gray-700 bg-gray-900">
+        <div id={`${id}-panel`} className="mt-1.5 rounded-lg border border-slate-700/80 bg-slate-950/75">
           {/* Mounted only while open, so the search text resets on close. */}
           <PanelBody
             lowerLabel={lowerLabel} groups={groups} selected={selected}
