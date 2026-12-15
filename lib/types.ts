@@ -69,3 +69,17 @@ export interface InvestmentTrend {
   as_of: string[];    // 'YYYY-MM-DD', parallel to months (last one can be today / range end)
   accounts: InvestmentTrendAccount[];
 }
+
+/** One month-end net-worth split (minor units) from net_worth_trajectory. */
+export interface NetWorthPoint {
+  period: string;            // 'YYYY-MM'
+  as_of: string;             // 'YYYY-MM-DD' (latest month can be today)
+  liquid_minor: number;      // bank + cash + wallet assets
+  fd_minor: number;          // fixed-deposit assets
+  investments_minor: number; // investment assets, cost basis (can be negative)
+  liabilities_minor: number; // positive owed on liability accounts (>= 0)
+  net_worth_minor: number;   // liquid + fd + investments - liabilities
+}
+export interface NetWorthTrajectory {
+  months: NetWorthPoint[];   // chronological; leading all-zero months already trimmed
+}

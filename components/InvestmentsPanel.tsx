@@ -1,12 +1,9 @@
 'use client';
 
-import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Card, CardTitle } from '@/components/ui';
-import { formatINR, formatINRCompact, formatINRSigned } from '@/lib/money';
+import { formatINR, formatINRSigned } from '@/lib/money';
 import { longDateLabel, periodLabel } from '@/lib/dates';
 import type { InvestmentTrend, InvestmentTrendAccount } from '@/lib/types';
-
-const tooltipStyle = { backgroundColor: '#1f2937', borderColor: '#374151', color: '#fff' };
 
 const lastOf = (a: InvestmentTrendAccount) => a.by_month[a.by_month.length - 1] ?? 0;
 const firstOf = (a: InvestmentTrendAccount) => a.by_month[0] ?? 0;
@@ -19,11 +16,6 @@ export default function InvestmentsPanel({
   const total = list.reduce((s, a) => s + lastOf(a), 0);
   const asOf = trend && trend.as_of.length ? trend.as_of[trend.as_of.length - 1] : null;
   const canCompare = months.length >= 2;
-
-  const series = months.map((m, i) => ({
-    label: periodLabel(m),
-    total: list.reduce((s, a) => s + (a.by_month[i] ?? 0), 0),
-  }));
 
   const groups: { title: string; items: InvestmentTrendAccount[] }[] = [
     { title: 'Investments', items: list.filter(a => a.subtype === 'investment') },
@@ -49,21 +41,6 @@ export default function InvestmentsPanel({
         </div>
       ) : (
         <div className="space-y-4">
-          {canCompare ? (
-            <div className="h-40 min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={series} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-                  <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} interval="preserveStartEnd" />
-                  <YAxis width={56} stroke="#9ca3af" fontSize={11}
-                         tickFormatter={v => formatINRCompact(Number(v))} />
-                  <Tooltip cursor={{ fill: '#374151' }} contentStyle={tooltipStyle}
-                           formatter={(v) => formatINR(Number(v ?? 0))} />
-                  <Bar dataKey="total" name="Total" fill="#3b82f6" radius={[4, 4, 0, 0]} maxBarSize={44} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          ) : null}
-
           {groups.filter(g => g.items.length).map(g => (
             <div key={g.title}>
               <div className="mb-1.5 flex items-center justify-between text-xs text-gray-400">
