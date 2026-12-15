@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
+import FutureSimulator from '@/components/reports/FutureSimulator';
 import WealthTrajectory from '@/components/reports/WealthTrajectory';
 import { Banner } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
@@ -28,8 +29,11 @@ export default function Investments() {
   return (
     <AppShell wide title="Investments" subtitle="Cost-basis balance history & accounts">
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
-      <div className="mb-6"><WealthTrajectory /></div>
-      <InvestmentsPanel trend={trend} />
+      <div className="space-y-6">
+        <WealthTrajectory />
+        <InvestmentsPanel trend={trend} />
+        <FutureSimulator />
+      </div>
     </AppShell>
   );
 }

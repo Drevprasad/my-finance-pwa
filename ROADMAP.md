@@ -63,7 +63,7 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
   - **Top Category Movers:** Like-for-like comparison only (e.g., MTD Days 1–13 vs prior month Days 1–13, or last complete month vs prior average) — eliminates partial-month `▼ 100%` noise. Option to exclude one-off spikes.
 
 ### Phase 4 — Path to Future (Wealth Trajectory & Projection Simulator)
-- **Status:** `[ ] TODO`
+- **Status:** `[x] DONE` — user browser-verified (4a/4b committed in f3bbbb9; 4c committed as `Reports: Phase 4c (FutureSimulator)`)
 - **Files:** `components/reports/WealthTrajectory.tsx`, `components/reports/FutureSimulator.tsx`
 - **SQL:** Read-only net-worth-over-time function (draft for review first).
 - **Scope:**
