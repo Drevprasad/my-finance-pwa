@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import CategoryTrend from '@/components/CategoryTrend';
 import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
 import CashflowCombo from '@/components/reports/CashflowCombo';
 import PeriodKpiRow from '@/components/reports/PeriodKpiRow';
 import SnapshotStrip from '@/components/reports/SnapshotStrip';
 import SpendingBreakdown from '@/components/reports/SpendingBreakdown';
+import SpendingPace from '@/components/reports/SpendingPace';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import {
   addDaysISO, dayRange, endOfMonthISO, monthRange, shortMonthLabel, startOfMonthISO, yearRange, type DateRange,
@@ -20,7 +20,7 @@ import {
 } from '@/lib/reportFilters';
 import { supabase } from '@/lib/supabase';
 import type {
-  AccountRow, CategoryRow, CategoryTrend as TrendData, DashboardSummary,
+  AccountRow, CategoryRow, DashboardSummary,
   ReportsAnalytics, TxnRow,
 } from '@/lib/types';
 import { useToday } from '@/lib/use-today';
@@ -30,8 +30,6 @@ type KindFilter = 'all' | 'expense' | 'income' | 'transfer';
 type SortField = 'date' | 'amount' | 'payee' | 'category';
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const LIST_LIMIT = 500;
-/** Category trend needs the latest month + 3 earlier months to compare against. */
-const TREND_LOOKBACK = 4;
 
 /** Shift a 'YYYY-MM-01' string by whole months (calendar-safe, no Date math). */
 function shiftMonth(firstISO: string, delta: number): string {
@@ -118,7 +116,6 @@ export default function Reports() {
   // Top payees keep the filtered call. Null when no category filter is active.
   const [analyticsAll, setAnalyticsAll] = useState<ReportsAnalytics | null>(null);
   const [firstTxnDate, setFirstTxnDate] = useState<string | null>(null);
-  const [trend, setTrend] = useState<TrendData | null>(null);
   const [txns, setTxns] = useState<TxnRow[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
@@ -147,7 +144,6 @@ export default function Reports() {
 
   // Newest request wins; older responses are ignored.
   const mainReq = useRef(0);
-  const sideReq = useRef(0);
 
   useEffect(() => {
     if (!today) return;
@@ -218,29 +214,6 @@ export default function Reports() {
     if (prev[0].from > today) return null; // previous window not reached yet
     return prev;
   }, [mode, payload, span, today, months, years, rangeFrom, rangeTo]);
-
-  // Category trend window: the user's selection PLUS the 3 months before its last month,
-  // so bars/comparisons have real history even when a single month is picked.
-  // Widening only ever extends the window (a longer selection is never shrunk), and
-  // account/category filters stay applied in SQL. p_ranges must cover the lookback
-  // months, otherwise the RPC's range `exists` filter drops them.
-  const trendRanges = useMemo(() => {
-    const endISO = span?.to ?? today;
-    if (!endISO) return { payload: [] as RangePayload[], span: null as RangePayload | null };
-    const endFirst = startOfMonthISO(endISO);
-    const wide: DateRange[] = [];
-    for (let i = TREND_LOOKBACK - 1; i >= 0; i--) {
-      const first = shiftMonth(endFirst, -i);
-      wide.push({ from: first, to: endOfMonthISO(first), label: shortMonthLabel(first) });
-    }
-    const seen = new Set(wide.map(r => `${r.from}..${r.to}`));
-    for (const r of ranges) {
-      const key = `${r.from}..${r.to}`;
-      if (!seen.has(key)) { seen.add(key); wide.push(r); }
-    }
-    const payloadT = rangesToPayload(wide);
-    return { payload: payloadT, span: spanOf(payloadT) };
-  }, [ranges, span, today]);
 
   const catNameById = useMemo(() => {
     const m: Record<number, string> = {};
@@ -433,27 +406,6 @@ export default function Reports() {
   }, [today, payload, filters, prevInfo]);
   useEffect(() => { void load(); }, [load]);
 
-  // Category trend: same period and filters.
-  const loadSide = useCallback(async () => {
-    if (!today) return;
-    const my = ++sideReq.current;
-    const db = supabase();
-    const accParam = idsOrNull(filters.accountIds);
-
-    const trRes = await db.rpc('category_trend', {
-      p_from: trendRanges.span?.from ?? null,
-      p_to: trendRanges.span?.to ?? null,
-      p_account_ids: accParam,
-      p_category_ids: idsOrNull(filters.categoryIds),
-      p_ranges: trendRanges.payload,
-    });
-    if (my !== sideReq.current) return;
-
-    if (trRes.error) setErr(trRes.error.message ?? 'Unknown error');
-    setTrend((trRes.data as TrendData) ?? null);
-  }, [today, trendRanges, filters]);
-  useEffect(() => { void loadSide(); }, [loadSide]);
-
   const visibleTxns = useMemo(() => {
     const getTxnAmount = (t: TxnRow) => {
       const nonSys = t.postings.find(p => p.accounts?.type !== 'expense' && p.accounts?.type !== 'income');
@@ -517,7 +469,7 @@ export default function Reports() {
       p_reason: 'voided from reports',
     });
     if (error) { setErr(error.message); return; }
-    await Promise.all([load(), loadSide()]);
+    await load();
   };
 
   if (!today || nowYear === null || pickerYear === null) {
@@ -834,7 +786,13 @@ export default function Reports() {
               </div>
             </div>
 
-            <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />
+            <SpendingPace
+              today={today}
+              accountIds={filters.accountIds}
+              categoryIds={filters.categoryIds}
+              selectedCategoryIds={filters.categoryIds}
+              onSelectCategory={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
+            />
           </div>
 
           {/* Right: sticky, independently scrollable matching transactions */}
@@ -993,7 +951,7 @@ export default function Reports() {
         sysExpenseAcc={sysExpenseAcc}
         sysIncomeAcc={sysIncomeAcc}
         onClose={() => setEditingTxn(null)}
-        onSaved={async () => { await Promise.all([load(), loadSide()]); }}
+        onSaved={async () => { await load(); }}
       />
     </AppShell>
   );

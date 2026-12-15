@@ -56,8 +56,8 @@ Status legend: `[ ] TODO` | `[~] BUILT` (unverified) | `[x] DONE (hash)` | `[-] 
   - Optional compact **Top Payees** panel fed by the same RPC.
 
 ### Phase 3 — Spending Pace & Like-for-Like Category Movers
-- **Status:** `[ ] TODO`
-- **Files:** `components/reports/SpendingPace.tsx` (replaces `CategoryTrend`), new read-only SQL helper (draft for review first)
+- **Status:** `[x] DONE` — user browser-verified (composed `dashboard_summary` + `reports_analytics`; no new SQL)
+- **Files:** `components/reports/SpendingPace.tsx` (replaces `CategoryTrend`)
 - **Scope:**
   - **Monthly Spending Pace:** Cumulative Day 1–31 current-month spend vs trailing complete-month average (with basis count and projected end-of-month marker).
   - **Top Category Movers:** Like-for-like comparison only (e.g., MTD Days 1–13 vs prior month Days 1–13, or last complete month vs prior average) — eliminates partial-month `▼ 100%` noise. Option to exclude one-off spikes.
