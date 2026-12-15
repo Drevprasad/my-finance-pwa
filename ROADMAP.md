@@ -101,7 +101,7 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
   - Tighter KPI rhythm (consistent card padding/gaps) and a balanced **7/5 bento grid** for the Act-2 rows (e.g., breakdown 7 / cash flow 5).
 
 ### UI-4 — Investments Page & Wide Split Reports
-- **Status:** `[ ] TODO`
+- **Status:** `[x] DONE` (browser-verified by user; dedicated `/investments` route + wide-sidebar nav, 2xl 3fr/2fr split Reports with sticky scrollable txns pane at `max-w-[1920px]`; commit `UI: Phase UI-4 (Investments page & 2xl split Reports workspace)`; see `progress.md`)
 - **Files:** `components/AppShell.tsx` (sidebar nav only), `app/reports/page.tsx`, `components/InvestmentsPanel.tsx`, new `app/investments/page.tsx`
 - **Scope:**
   - **Dedicated `/investments` route:** move `InvestmentsPanel` off `/reports` onto its own owner page; add an **Investments** item to the desktop sidebar in `components/AppShell.tsx` (`/dad` and `/lite` untouched — no nav entries there).

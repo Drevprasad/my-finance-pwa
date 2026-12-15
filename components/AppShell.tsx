@@ -12,10 +12,11 @@ const BASE_TABS = [
 ];
 
 const DAD_TAB = { href: '/dad', label: 'Dad', icon: '👨' };
+const INVESTMENTS_TAB = { href: '/investments', label: 'Investments', icon: '📈' };
 
 export default function AppShell({
-  title, subtitle, actions, children, wide = false,
-}: { title: string; subtitle?: string; actions?: ReactNode; children: ReactNode; wide?: boolean }) {
+  title, subtitle, actions, children, wide = false, contentWidth = 'max-w-[1440px]',
+}: { title: string; subtitle?: string; actions?: ReactNode; children: ReactNode; wide?: boolean; contentWidth?: string }) {
   const pathname = usePathname();
   const [showDad, setShowDad] = useState(false);
   const [email, setEmail] = useState<string | null>(null);
@@ -41,6 +42,9 @@ export default function AppShell({
   }, []);
 
   const TABS = showDad ? [...BASE_TABS, DAD_TAB] : BASE_TABS;
+  // Owner wide-shell nav only: adds Investments; the compact shell (/dad, /, /lite)
+  // keeps BASE_TABS unchanged.
+  const WIDE_TABS = [...BASE_TABS, INVESTMENTS_TAB, ...(showDad ? [DAD_TAB] : [])];
 
   useEffect(() => {
     if (process.env.NODE_ENV !== 'production') return;
@@ -58,7 +62,7 @@ export default function AppShell({
           </div>
           <nav aria-label="Primary" className="flex-1 px-3">
             <ul className="flex flex-col gap-1">
-              {TABS.map(t => {
+              {WIDE_TABS.map(t => {
                 const active = pathname === t.href;
                 return (
                   <li key={t.href}>
@@ -86,7 +90,7 @@ export default function AppShell({
 
         <div className="flex min-h-screen flex-col md:pl-56">
           <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-gray-900/95 backdrop-blur">
-            <div className="mx-auto flex w-full max-w-[1440px] items-center justify-between gap-4 px-6 py-3.5">
+            <div className={`mx-auto flex w-full ${contentWidth} items-center justify-between gap-4 px-6 py-3.5`}>
               <div className="min-w-0">
                 <h1 className="truncate text-lg font-bold text-white sm:text-xl">{title}</h1>
                 {subtitle ? <p className="truncate text-xs text-gray-400 sm:text-sm">{subtitle}</p> : null}
@@ -95,7 +99,7 @@ export default function AppShell({
             </div>
           </header>
 
-          <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6 pb-20 md:pb-6">
+          <main className={`mx-auto w-full ${contentWidth} flex-1 px-6 py-6 pb-20 md:pb-6`}>
             {children}
           </main>
         </div>
@@ -106,7 +110,7 @@ export default function AppShell({
           className="fixed inset-x-0 bottom-0 z-40 border-t border-gray-800 bg-gray-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
         >
           <ul className="mx-auto flex w-full max-w-md">
-            {TABS.map(t => {
+            {WIDE_TABS.map(t => {
               const active = pathname === t.href;
               return (
                 <li key={t.href} className="flex-1">

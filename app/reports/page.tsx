@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import CategoryTrend from '@/components/CategoryTrend';
-import InvestmentsPanel from '@/components/InvestmentsPanel';
 import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
 import CashflowCombo from '@/components/reports/CashflowCombo';
@@ -21,7 +20,7 @@ import {
 } from '@/lib/reportFilters';
 import { supabase } from '@/lib/supabase';
 import type {
-  AccountRow, CategoryRow, CategoryTrend as TrendData, DashboardSummary, InvestmentTrend,
+  AccountRow, CategoryRow, CategoryTrend as TrendData, DashboardSummary,
   ReportsAnalytics, TxnRow,
 } from '@/lib/types';
 import { useToday } from '@/lib/use-today';
@@ -120,7 +119,6 @@ export default function Reports() {
   const [analyticsAll, setAnalyticsAll] = useState<ReportsAnalytics | null>(null);
   const [firstTxnDate, setFirstTxnDate] = useState<string | null>(null);
   const [trend, setTrend] = useState<TrendData | null>(null);
-  const [invTrend, setInvTrend] = useState<InvestmentTrend | null>(null);
   const [txns, setTxns] = useState<TxnRow[]>([]);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
@@ -435,35 +433,25 @@ export default function Reports() {
   }, [today, payload, filters, prevInfo]);
   useEffect(() => { void load(); }, [load]);
 
-  // Category trend + investment balances: same period and filters.
+  // Category trend: same period and filters.
   const loadSide = useCallback(async () => {
     if (!today) return;
     const my = ++sideReq.current;
     const db = supabase();
     const accParam = idsOrNull(filters.accountIds);
 
-    const [trRes, invRes] = await Promise.all([
-      db.rpc('category_trend', {
-        p_from: trendRanges.span?.from ?? null,
-        p_to: trendRanges.span?.to ?? null,
-        p_account_ids: accParam,
-        p_category_ids: idsOrNull(filters.categoryIds),
-        p_ranges: trendRanges.payload,
-      }),
-      db.rpc('investment_trend', {
-        p_from: span?.from ?? null,
-        p_to: span?.to ?? null,
-        p_account_ids: accParam,
-      }),
-    ]);
+    const trRes = await db.rpc('category_trend', {
+      p_from: trendRanges.span?.from ?? null,
+      p_to: trendRanges.span?.to ?? null,
+      p_account_ids: accParam,
+      p_category_ids: idsOrNull(filters.categoryIds),
+      p_ranges: trendRanges.payload,
+    });
     if (my !== sideReq.current) return;
 
-    if (trRes.error || invRes.error) {
-      setErr(trRes.error?.message ?? invRes.error?.message ?? 'Unknown error');
-    }
+    if (trRes.error) setErr(trRes.error.message ?? 'Unknown error');
     setTrend((trRes.data as TrendData) ?? null);
-    setInvTrend((invRes.data as InvestmentTrend) ?? null);
-  }, [today, span, trendRanges, filters]);
+  }, [today, trendRanges, filters]);
   useEffect(() => { void loadSide(); }, [loadSide]);
 
   const visibleTxns = useMemo(() => {
@@ -534,7 +522,7 @@ export default function Reports() {
 
   if (!today || nowYear === null || pickerYear === null) {
     return (
-      <AppShell wide title="Reports & Trends" subtitle="Loading…">
+      <AppShell wide contentWidth="max-w-[1440px] 2xl:max-w-[1920px]" title="Reports & Trends" subtitle="Loading…">
         <Card>
           <div className="p-6 text-center text-sm text-gray-400">Loading reports…</div>
         </Card>
@@ -583,7 +571,7 @@ export default function Reports() {
     : 'previous period';
 
   return (
-    <AppShell wide title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
+    <AppShell wide contentWidth="max-w-[1440px] 2xl:max-w-[1920px]" title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
@@ -636,7 +624,7 @@ export default function Reports() {
                compactHeader ? 'opacity-100 translate-y-0 pointer-events-auto'
                              : 'opacity-0 -translate-y-2 pointer-events-none'
              }`}>
-          <div className="mx-auto w-full max-w-[1440px] px-6 py-2">
+          <div className="mx-auto w-full max-w-[1440px] 2xl:max-w-[1920px] px-6 py-2">
             <div className="space-y-1.5">
               <div className="surface-panel flex flex-wrap items-center gap-2 px-3 py-1.5">
                 <span className="min-w-0 truncate text-xs text-gray-300" title={summaryText}>
@@ -825,28 +813,35 @@ export default function Reports() {
         </div>
         ) : null}
 
-        <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-12 lg:gap-6">
-          <div className="min-w-0 lg:col-span-7">
-            <SpendingBreakdown
-              analytics={analytics}
-              breakdown={analyticsAll}
-              filtered={isFiltered}
-              categoryFilterIds={filters.categoryIds}
-              onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
-            />
-          </div>
-          <div className="min-w-0 lg:col-span-5">
-            <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
-          </div>
-        </div>
+        {/* 2xl split workspace: charts/trends left (~60%), sticky transactions right (~40%).
+            Below 2xl the wrapper collapses to the current single-column stack. */}
+        <div className="grid grid-cols-1 gap-6 2xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] 2xl:items-start">
+          <div className="min-w-0 flex flex-col gap-6">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch 2xl:grid-cols-1">
+              <div className="min-w-0 lg:col-span-7 2xl:col-span-1">
+                <SpendingBreakdown
+                  analytics={analytics}
+                  breakdown={analyticsAll}
+                  filtered={isFiltered}
+                  categoryFilterIds={filters.categoryIds}
+                  onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
+                />
+              </div>
+              <div className="min-w-0 lg:col-span-5 2xl:col-span-1">
+                <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
+              </div>
+            </div>
 
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 lg:gap-6">
-          <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />
-          <InvestmentsPanel trend={invTrend} categoryFilterActive={filters.categoryIds.length > 0} />
-        </div>
+            <CategoryTrend trend={trend} filtered={isFiltered} categories={categories} />
+          </div>
 
-        <Card className="surface-panel p-0 sm:p-0">
-          <div className="flex flex-col gap-3 border-b border-gray-800 p-4">
+          {/* Right: sticky, independently scrollable matching transactions */}
+          <Card className={`surface-panel p-0 sm:p-0 transition-[top,max-height] duration-150 2xl:sticky 2xl:flex 2xl:flex-col 2xl:overflow-hidden ${
+            compactHeader
+              ? '2xl:top-[170px] 2xl:max-h-[calc(100vh-186px)]'
+              : '2xl:top-[93px] 2xl:max-h-[calc(100vh-110px)]'
+          }`}>
+          <div className="flex shrink-0 flex-col gap-3 border-b border-gray-800 p-4">
             <h2 className="text-base font-semibold text-gray-100 sm:text-lg">
               Matching transactions ({visibleTxns.length}{txns.length === LIST_LIMIT ? '+' : ''})
             </h2>
@@ -909,19 +904,20 @@ export default function Reports() {
             </div>
           </div>
 
+          <div className="flex-1 overflow-y-auto">
           {isLoading ? (
             <div className="p-8 text-center text-sm text-gray-500">Loading ledger…</div>
           ) : visibleTxns.length === 0 ? (
             <div className="p-8 text-center text-sm text-gray-500">Nothing matches this selection.</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] border-collapse text-left">
+              <table className="w-full min-w-[640px] 2xl:min-w-0 border-collapse text-left">
                 <thead>
                   <tr className="border-b border-gray-800 bg-gray-900/50 text-xs text-gray-400">
-                    <th className="p-3">Date</th>
-                    <th className="p-3">Payee / Category</th>
-                    <th className="p-3">Postings</th>
-                    <th className="w-24 p-3 text-right">Actions</th>
+                    <th className="p-3 2xl:p-2">Date</th>
+                    <th className="p-3 2xl:p-2">Payee / Category</th>
+                    <th className="p-3 2xl:p-2">Postings</th>
+                    <th className="w-24 2xl:w-16 p-3 2xl:p-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -930,19 +926,19 @@ export default function Reports() {
                     const catLabel = catLeg?.category_id ? catNameById[catLeg.category_id] : (t.kind === 'transfer' ? 'Transfer' : null);
                     return (
                       <tr key={t.id} className="border-b border-gray-800/60 hover:bg-gray-700/20">
-                        <td className="tabular whitespace-nowrap p-3 text-sm text-gray-300">{t.txn_date}</td>
-                        <td className="p-3">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium text-gray-100">{t.payee || '—'}</span>
+                        <td className="tabular whitespace-nowrap p-3 2xl:p-2 text-sm text-gray-300">{t.txn_date}</td>
+                        <td className="p-3 2xl:p-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="truncate text-sm font-medium text-gray-100">{t.payee || '—'}</span>
                             {catLabel ? (
                               <span className="rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-medium text-blue-300">
                                 {catLabel}
                               </span>
                             ) : null}
                           </div>
-                          <div className="max-w-xs truncate font-mono text-[11px] text-gray-500">{t.notes || t.narration}</div>
+                          <div className="max-w-xs truncate 2xl:max-w-[180px] font-mono text-[11px] text-gray-500">{t.notes || t.narration}</div>
                         </td>
-                        <td className="p-3">
+                        <td className="p-3 2xl:p-2">
                           {t.postings.map(p => (
                             <div key={p.id} className="flex items-baseline justify-between gap-3">
                               <span className="min-w-0 truncate text-xs text-gray-400">{p.accounts?.name ?? '—'}</span>
@@ -956,7 +952,7 @@ export default function Reports() {
                             </div>
                           ))}
                         </td>
-                        <td className="p-3 text-right">
+                        <td className="p-3 2xl:p-2 text-right">
                           <div className="inline-flex items-center justify-end gap-1">
                             <button
                               type="button"
@@ -983,7 +979,9 @@ export default function Reports() {
               </table>
             </div>
           )}
-        </Card>
+          </div>
+          </Card>
+        </div>
       </div>
 
       <EditTxnModal
