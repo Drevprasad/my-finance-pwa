@@ -69,7 +69,11 @@ function groupOf(b: BalanceRow): Group {
 
 function Stat({ label, minor, strong = false }: { label: string; minor: number; strong?: boolean }) {
   return (
-    <div className={`min-w-0 ${strong ? 'rounded-lg border border-blue-700/60 bg-blue-500/10 px-3 py-1.5' : ''}`}>
+    <div className={`min-w-0 ${
+      strong
+        ? 'rounded-xl border border-blue-700/60 bg-blue-500/10 px-3 py-1.5'
+        : 'rounded-xl border border-slate-800/90 bg-slate-900/60 px-3.5 py-2.5'
+    }`}>
       <div className="surface-label truncate">{label}</div>
       <div className={`tabular truncate font-bold text-white ${strong ? 'text-xl sm:text-2xl' : 'text-base sm:text-lg'}`}>
         {formatINR(minor)}

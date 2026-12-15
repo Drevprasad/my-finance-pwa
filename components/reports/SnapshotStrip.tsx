@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { getSupabase } from '@/lib/supabase';
 import { formatINR } from '@/lib/money';
 import { addDaysISO, startOfMonthISO } from '@/lib/dates';
@@ -108,12 +109,13 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
         As of today
       </div>
       <div className={`grid grid-cols-2 gap-3 ${showRunway ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
-        <Card label="Net worth" value={formatINR(netWorth)}
+        <Card label="Net worth" value={formatINR(netWorth)} accent="border-l-blue-400"
               sub={cardOwed > 0 ? `Card owed ${formatINR(cardOwed)}` : null} />
-        <Card label="Liquid cash" value={formatINR(liquid)} />
-        <Card label="Investments (cost)" value={formatINR(invested)} />
+        <Card label="Liquid cash" value={formatINR(liquid)} accent="border-l-cyan-400" />
+        <Card label="Investments (cost)" value={formatINR(invested)} accent="border-l-emerald-400"
+              href="/investments" />
         {showRunway ? (
-          <Card label="Runway" value={`${runwayMonths.toFixed(1)} months`}
+          <Card label="Runway" value={`${runwayMonths.toFixed(1)} months`} accent="border-l-amber-400"
                 sub={`based on ${nMonths} month${nMonths === 1 ? '' : 's'}`} />
         ) : null}
       </div>
@@ -121,14 +123,31 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
   );
 }
 
-function Card({ label, value, sub }: { label: string; value: string; sub?: string | null }) {
-  return (
-    <div className="surface-kpi px-3 py-2.5">
-      <div className="truncate text-xs text-gray-400" title={label}>{label}</div>
+function Card({ label, value, sub, accent, href }: {
+  label: string; value: string; sub?: string | null; accent: string; href?: string;
+}) {
+  const inner = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <div className="truncate text-xs text-gray-400" title={label}>{label}</div>
+        {href ? (
+          <span aria-hidden className="text-sm text-gray-500 transition-colors group-hover:text-white">→</span>
+        ) : null}
+      </div>
       <div className="mt-0.5 truncate text-base font-semibold text-gray-100 tabular-nums" title={value}>
         {value}
       </div>
       {sub ? <div className="truncate text-[11px] text-gray-500 tabular-nums" title={sub}>{sub}</div> : null}
-    </div>
+    </>
   );
+  const cardCls = `rounded-xl border border-slate-700/80 border-l-2 ${accent} bg-slate-900/80 px-4 py-3`;
+  if (href) {
+    return (
+      <Link href={href}
+            className={`${cardCls} group block transition-colors hover:border-slate-500 hover:bg-slate-900`}>
+        {inner}
+      </Link>
+    );
+  }
+  return <div className={cardCls}>{inner}</div>;
 }

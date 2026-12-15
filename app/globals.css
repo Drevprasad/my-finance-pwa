@@ -48,13 +48,13 @@ textarea {
 /* Desktop owner surface utilities — owner pages only. Never applied inside
    .lite-light (/lite, /dad), whose palette remap inverts gray/slate tokens. */
 .surface-panel {
-  border: 1px solid rgba(55, 65, 81, 0.8); /* crisp 1px edge (gray-700 @ 80%) */
-  border-radius: 0.75rem;
-  background-color: rgba(31, 41, 55, 0.55); /* layered dark surface over #111827 body */
+  border: 1px solid rgba(148, 163, 184, 0.22); /* crisp slate-400 @ 22% */
+  border-radius: 1rem; /* M3 large rounding — cards read as raised surfaces */
+  background-color: rgba(21, 29, 46, 0.96); /* #151d2e — clearly above the #111827 canvas */
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.05), /* top-edge highlight */
-    0 1px 2px rgba(0, 0, 0, 0.35),
-    0 10px 28px -14px rgba(0, 0, 0, 0.55); /* soft elevation */
+    0 12px 28px -8px rgba(0, 0, 0, 0.55), /* main M3 dark drop */
+    0 4px 10px -4px rgba(0, 0, 0, 0.35),  /* tight ambient layer */
+    inset 0 1px 0 rgba(255, 255, 255, 0.06); /* top-lit highlight */
 }
 
 /* Hover elevation — transition duration is neutralised globally by the

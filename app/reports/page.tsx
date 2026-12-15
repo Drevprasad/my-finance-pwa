@@ -614,6 +614,8 @@ export default function Reports() {
           span={span}
           today={today}
           firstTxnDate={firstTxnDate}
+          kindFilter={kindFilter === 'transfer' ? 'all' : kindFilter}
+          onToggleKind={k => setKindFilter(prev => (prev === k ? 'all' : k))}
         />
 
         {/* Compact bar overlay: fixed flush under the AppShell wide header (77px),
@@ -911,13 +913,13 @@ export default function Reports() {
             <div className="p-8 text-center text-sm text-gray-500">Nothing matches this selection.</div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] 2xl:min-w-0 border-collapse text-left">
+              <table className="w-full min-w-[640px] 2xl:min-w-0 2xl:table-fixed border-collapse text-left">
                 <thead>
                   <tr className="border-b border-gray-800 bg-gray-900/50 text-xs text-gray-400">
-                    <th className="p-3 2xl:p-2">Date</th>
+                    <th className="p-3 2xl:w-[92px] 2xl:p-2">Date</th>
                     <th className="p-3 2xl:p-2">Payee / Category</th>
                     <th className="p-3 2xl:p-2">Postings</th>
-                    <th className="w-24 2xl:w-16 p-3 2xl:p-2 text-right">Actions</th>
+                    <th className="w-24 p-3 2xl:p-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -931,7 +933,7 @@ export default function Reports() {
                           <div className="flex min-w-0 items-center gap-2">
                             <span className="truncate text-sm font-medium text-gray-100">{t.payee || '—'}</span>
                             {catLabel ? (
-                              <span className="rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-medium text-blue-300">
+                              <span className="shrink-0 rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-medium text-blue-300">
                                 {catLabel}
                               </span>
                             ) : null}

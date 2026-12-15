@@ -6,7 +6,7 @@ import CsvImport from '@/components/CsvImport';
 import EditTxnModal from '@/components/EditTxnModal';
 import AccountCards from '@/components/AccountCards';
 import type { CardSummary } from '@/lib/creditCard';
-import { Banner, CardTitle, Field, btn, inputCls } from '@/components/ui';
+import { Banner, CardTitle, Field, btn } from '@/components/ui';
 import {
   addDaysISO, endOfMonthISO, longDateLabel, monthYearLabel, shortMonthLabel,
   startOfMonthISO, startOfYearISO, type DateRange, type RangeKey,
@@ -26,6 +26,12 @@ type TxnType = 'income' | 'expense' | 'transfer';
 type KindFilter = 'all' | 'expense' | 'income' | 'transfer';
 type SortField = 'date' | 'amount' | 'payee' | 'category';
 type Status = { kind: 'info' | 'error' | 'success'; msg: string } | null;
+
+/** Recessed field fill for the raised Quick entry card (dashboard only — the
+    shared inputCls stays untouched: it is also used inside /lite, whose palette
+    is remapped, and on Settings/Reports/Login). */
+const qaFieldCls =
+  'w-full rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-white placeholder:text-gray-500 focus:border-blue-500 focus:outline-none';
 
 export default function Home() {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
@@ -478,6 +484,7 @@ export default function Home() {
   return (
     <AppShell
       wide
+      contentWidth="max-w-[1440px] 2xl:max-w-[1680px]"
       title="Dashboard"
       subtitle={range?.label ?? 'Loading…'}
       actions={<>{rangePills}{stepperControl}</>}
@@ -491,9 +498,9 @@ export default function Home() {
           onSelectAccountId={id => setSelectedAccountId(prev => (prev === id ? null : id))}
         />
 
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_380px]">
           <div className="flex min-w-0 flex-col gap-4 sm:gap-6 lg:col-start-2 lg:row-start-1 lg:sticky lg:top-20">
-            <section className="surface-panel min-w-0 p-4 sm:p-6">
+            <section className="surface-panel min-w-0 p-5">
               <CardTitle>Quick entry</CardTitle>
               <div className="mb-4 flex rounded-lg border border-gray-700 bg-gray-900 p-1">
                 {(['income', 'expense', 'transfer'] as TxnType[]).map(t => {
@@ -519,28 +526,28 @@ export default function Home() {
               <form onSubmit={handleQuickAdd} className="space-y-3">
                 <Field label="Date" htmlFor="qa-date">
                   <input id="qa-date" type="date" required value={txnDate}
-                         onChange={e => setTxnDate(e.target.value)} className={inputCls} />
+                         onChange={e => setTxnDate(e.target.value)} className={qaFieldCls} />
                 </Field>
                 <Field label="Amount (₹)" htmlFor="qa-amount">
                   <input id="qa-amount" type="text" inputMode="decimal" required value={amount}
-                         onChange={e => setAmount(e.target.value)} placeholder="0.00" className={inputCls} />
+                         onChange={e => setAmount(e.target.value)} placeholder="0.00" className={qaFieldCls} />
                 </Field>
 
                 {txnType !== 'transfer' ? (
                   <>
                     <Field label="Payee" htmlFor="qa-payee">
                       <input id="qa-payee" type="text" required value={payee}
-                             onChange={e => setPayee(e.target.value)} placeholder="Merchant or person" className={inputCls} />
+                             onChange={e => setPayee(e.target.value)} placeholder="Merchant or person" className={qaFieldCls} />
                     </Field>
                     <Field label="Account" htmlFor="qa-account">
                       <select id="qa-account" value={accountId}
-                              onChange={e => setAccountId(e.target.value)} className={inputCls}>
+                              onChange={e => setAccountId(e.target.value)} className={qaFieldCls}>
                         {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                       </select>
                     </Field>
                     <Field label="Category" htmlFor="qa-category">
                       <select id="qa-category" value={categoryId}
-                              onChange={e => setCategoryId(e.target.value)} className={inputCls}>
+                              onChange={e => setCategoryId(e.target.value)} className={qaFieldCls}>
                         {categories.filter(c => c.is_active && c.kind === txnType).map(c => (
                           <option key={c.id} value={c.id}>{c.name}</option>
                         ))}
@@ -551,13 +558,13 @@ export default function Home() {
                   <>
                     <Field label="From account" htmlFor="qa-from">
                       <select id="qa-from" value={fromId}
-                              onChange={e => setFromId(e.target.value)} className={inputCls}>
+                              onChange={e => setFromId(e.target.value)} className={qaFieldCls}>
                         {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                       </select>
                     </Field>
                     <Field label="To account" htmlFor="qa-to">
                       <select id="qa-to" value={toId}
-                              onChange={e => setToId(e.target.value)} className={inputCls}>
+                              onChange={e => setToId(e.target.value)} className={qaFieldCls}>
                         {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                       </select>
                     </Field>
@@ -584,22 +591,23 @@ export default function Home() {
                     onChange={e => setNote(e.target.value)}
                     placeholder="Optional note / memo"
                     maxLength={200}
-                    className={inputCls}
+                    className={qaFieldCls}
                   />
                 ) : null}
 
-                <button type="submit" disabled={isSubmitting} className={btn('primary', 'w-full')}>
+                <button type="submit" disabled={isSubmitting} className={btn('primary', 'w-full shadow-md shadow-blue-600/25')}>
                   {isSubmitting ? 'Saving…' : txnType === 'income' ? 'Add income' : txnType === 'expense' ? 'Add expense' : 'Record transfer'}
                 </button>
               </form>
-            </section>
 
-            <details className="surface-panel min-w-0 px-4 py-3">
-              <summary className="cursor-pointer select-none text-sm font-semibold text-gray-200">Import bank CSV</summary>
-              <div className="mt-3">
-                <CsvImport onImported={refreshAll} />
-              </div>
-            </details>
+              {/* CSV import lives in the card footer, behind a subtle top divider. */}
+              <details className="mt-4 border-t border-slate-800/80 pt-3">
+                <summary className="cursor-pointer select-none text-sm font-semibold text-gray-200">Import bank CSV</summary>
+                <div className="mt-3">
+                  <CsvImport onImported={refreshAll} />
+                </div>
+              </details>
+            </section>
           </div>
 
           <div className="min-w-0 lg:col-start-1 lg:row-start-1">
@@ -640,7 +648,7 @@ export default function Home() {
                   ) : null}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {/* Type toggle: All / Expense / Income / Transfer */}
                   <div className="flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
                     {(['all', 'expense', 'income', 'transfer'] as KindFilter[]).map(k => (
@@ -658,13 +666,12 @@ export default function Home() {
                   </div>
 
                   <input
-                      type="search"
-                      placeholder="Search transactions..."
-                      value={searchQuery}
-                      onChange={e => setSearchQuery(e.target.value)}
-                      className="min-h-8 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 sm:w-48"
-                    />
-                  </div>
+                    type="search"
+                    placeholder="Search transactions..."
+                    value={searchQuery}
+                    onChange={e => setSearchQuery(e.target.value)}
+                    className="min-h-8 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 sm:w-48"
+                  />
 
                   {/* Sort controls */}
                   <div className="flex items-center gap-1.5">
@@ -689,6 +696,7 @@ export default function Home() {
                       {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                     </button>
                   </div>
+                </div>
               </div>
 
               {isLoading ? (
@@ -759,7 +767,7 @@ export default function Home() {
                   <div className="hidden overflow-x-auto sm:block">
                     <table className="w-full min-w-[640px] border-collapse text-left">
                       <thead>
-                        <tr className="border-b border-gray-800 bg-gray-900/50 text-xs text-gray-400">
+                        <tr className="border-b border-gray-800 bg-slate-950/60 text-xs text-gray-400">
                           <th className="w-10 p-3">
                             <input
                               type="checkbox"
@@ -780,7 +788,7 @@ export default function Home() {
                           const catLeg = t.postings.find(p => p.category_id != null);
                           const catLabel = catLeg?.category_id ? catNameById[catLeg.category_id] : (t.kind === 'transfer' ? 'Transfer' : null);
                           return (
-                            <tr key={t.id} className="group border-b border-gray-800/60 hover:bg-gray-700/20">
+                            <tr key={t.id} className="group border-b border-gray-800/60 transition-colors hover:bg-slate-800/45">
                               <td className="p-3">
                                 <input
                                   type="checkbox"
