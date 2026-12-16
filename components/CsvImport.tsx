@@ -1,7 +1,8 @@
 // components/CsvImport.tsx
 'use client';
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Banner, btn, inputCls } from '@/components/ui';
 import {
   buildCleanedTemplateCsv,
@@ -189,6 +190,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [syncOpeningBalance, setSyncOpeningBalance] = useState(true);
   const [viewMode, setViewMode] = useState<'all' | 'grouped'>('grouped');
   const [searchFilter, setSearchFilter] = useState('');
+  const [onlyUnresolvedTransfers, setOnlyUnresolvedTransfers] = useState(false);
+  const tableWrapRef = useRef<HTMLDivElement>(null);
+  /** Per-row Category / Transfer To select refs, for auto-focus after switching to Transfer. */
+  const transferSelRefs = useRef(new Map<string, HTMLSelectElement>());
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   /** Merchant group panels, keyed by groupKeyOf() so a skipped first row cannot
    *  change the panel's identity (the representative may change). */
@@ -542,6 +547,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     }).length;
   }, [activeRows]);
 
+  // Auto-clear the unresolved-transfers filter once no unresolved rows remain
+  // (setState-during-render pattern; React re-renders immediately).
+  if (onlyUnresolvedTransfers && unconfirmedTransferCount === 0) {
+    setOnlyUnresolvedTransfers(false);
+  }
+
   const visibleRows = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
     const base =
@@ -577,15 +588,18 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupLast: r.txn_date,
           }));
 
-    if (!q) return base;
-    return base.filter(
+    const filtered = onlyUnresolvedTransfers
+      ? base.filter(r => r._transferFlagged)
+      : base;
+    if (!q) return filtered;
+    return filtered.filter(
       r =>
         (r.payee ?? '').toLowerCase().includes(q) ||
         r.narration.toLowerCase().includes(q) ||
         (r.notes ?? '').toLowerCase().includes(q) ||
         r.txn_date.includes(q),
     );
-  }, [viewMode, groupedMerchants, activeRows, searchFilter, openGroups]);
+  }, [viewMode, groupedMerchants, activeRows, searchFilter, openGroups, onlyUnresolvedTransfers]);
 
   const onFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -613,7 +627,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         );
 
         if (!parsed.rows.length) {
-          setError('No importable rows found in CSV. Check the parse errors below.');
+          setError('No importable rows found in the statement file. Check the parse errors below.');
           return;
         }
 
@@ -744,6 +758,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               transfer_account_id: updated.transfer_account_id,
             },
           });
+          if (newKind === 'transfer') {
+            // The counterpart stays unconfirmed on this flip; focus that row's
+            // picker on the next tick so the account can be chosen immediately.
+            setTimeout(() => transferSelRefs.current.get(uid)?.focus(), 0);
+          }
           return updated;
         });
 
@@ -1021,10 +1040,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       </div>
 
       <label className={btn('primary', 'w-full cursor-pointer')}>
-        {busy ? 'Importing…' : 'Choose Raw or Template CSV'}
+        {busy ? 'Importing…' : 'Choose Bank or Card Statement (.csv, .xls, .xlsx)'}
         <input
           type="file"
-          accept=".csv,text/csv"
+          accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           className="sr-only"
           onChange={onFile}
           disabled={busy}
@@ -1074,14 +1093,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       ) : null}
 
       {/* Interactive Staging & Bulk Merchant Editor Modal */}
-      {showStaging ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="staging-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-3 backdrop-blur-xs sm:p-6"
-        >
-          <div className="flex max-h-[92dvh] w-full max-w-7xl flex-col rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
+      {showStaging && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="staging-modal-title"
+              className="fixed inset-0 z-[60] flex justify-center overflow-auto bg-black/80 p-4 backdrop-blur-xs"
+            >
+          <div className="my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-7xl flex-col rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
             {/* Modal Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 p-4">
               <div>
@@ -1128,9 +1148,25 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   {busy ? 'Importing…' : `Commit ${activeRows.length} Row(s)`}
                 </button>
                 {unconfirmedTransferCount > 0 ? (
-                  <p className="text-xs text-amber-400">
+                  <button
+                    type="button"
+                    title={
+                      onlyUnresolvedTransfers
+                        ? 'Click to show all rows'
+                        : 'Click to show only unresolved transfers'
+                    }
+                    onClick={() => {
+                      const next = !onlyUnresolvedTransfers;
+                      setOnlyUnresolvedTransfers(next);
+                      if (next) {
+                        setSearchFilter('');
+                        tableWrapRef.current?.scrollTo({ top: 0 });
+                      }
+                    }}
+                    className="cursor-pointer rounded px-1 text-xs text-amber-400 underline-offset-2 transition hover:bg-amber-950/40 hover:underline"
+                  >
                     {unconfirmedTransferCount} transfer row(s) need a counterpart account
-                  </p>
+                  </button>
                 ) : null}
               </div>
             </div>
@@ -1182,6 +1218,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   placeholder="Filter payee, remarks, or notes…"
                   className="w-48 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 focus:border-blue-500 focus:outline-none"
                 />
+                {onlyUnresolvedTransfers ? (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyUnresolvedTransfers(false)}
+                    title="Show all rows again"
+                    className="cursor-pointer rounded-full border border-amber-600/60 bg-amber-950/40 px-2.5 py-1 text-xs text-amber-300 transition hover:bg-amber-950/60"
+                  >
+                    Showing unresolved transfers · Show all
+                  </button>
+                ) : null}
               </div>
 
               {/* Compact Statement Balance Bar */}
@@ -1336,7 +1382,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
                     return (
                       <Fragment key={row._uid}>
-                        <tr key={row._uid} className="hover:bg-gray-800/40">
+                        <tr
+                          key={row._uid}
+                          className={`hover:bg-gray-800/40 ${
+                            needTransferAcc ? 'bg-amber-500/[0.06]' : ''
+                          }`}
+                        >
                         <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
                           {viewMode === 'grouped' ? (
                             row._groupCount > 1 ? (
@@ -1403,7 +1454,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                                 e.target.value as 'expense' | 'income' | 'transfer',
                               )
                             }
-                            className="w-full rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-white"
+                            className="w-full min-w-[104px] rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-white"
                           >
                             <option value="expense">Expense</option>
                             <option value="income">Income</option>
@@ -1412,7 +1463,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         </td>
                         <td className="p-2">
                           {rowKind === 'transfer' ? (
+                            <>
                             <select
+                              ref={el => {
+                                if (el) transferSelRefs.current.set(row._uid, el);
+                                else transferSelRefs.current.delete(row._uid);
+                              }}
                               value={row._transferMixed ? '' : row.transfer_account_id ?? ''}
                               onChange={e =>
                                 updateRowTransferAcc(
@@ -1422,7 +1478,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                               }
                               className={`w-full rounded border bg-gray-950 px-2 py-1.5 text-xs ${
                                 needTransferAcc
-                                  ? 'border-amber-500 text-amber-200'
+                                  ? 'border-amber-500/70 text-amber-200'
                                   : 'border-purple-700/70 text-purple-200'
                               }`}
                             >
@@ -1446,6 +1502,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                                   </option>
                                 ))}
                             </select>
+                            {needTransferAcc ? (
+                              <p className="mt-1 text-[10px] font-medium text-amber-300">
+                                ⚠ Needs counterpart account
+                              </p>
+                            ) : null}
+                            </>
                           ) : (
                             <select
                               value={row.category_id ?? ''}
@@ -1652,8 +1714,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               </table>
             </div>
           </div>
-        </div>
-      ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

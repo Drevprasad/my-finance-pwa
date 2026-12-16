@@ -510,6 +510,18 @@ function normalizeDate(raw: string): string | null {
     return `${year}-${month}-${day}`;
   }
 
+  // Excel serial-date safety net: a bare 5-digit number in a realistic serial range
+  // (≈ 1982–2091) is treated as an Excel serial and converted via the 1899-12-30 epoch.
+  if (/^\d{5}$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 30000 && serial <= 70000) {
+      const d = new Date((serial - 25569) * 86400000);
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+        d.getUTCDate(),
+      ).padStart(2, '0')}`;
+    }
+  }
+
   const parsed = new Date(s);
   if (!isNaN(parsed.getTime())) {
     const yyyy = parsed.getFullYear();
@@ -579,9 +591,53 @@ function extractCardMeta(preambleRows: string[][]): CardMeta | null {
   };
 }
 
+/** Reads a `.xls`/`.xlsx` workbook into trimmed string rows. SheetJS formats every
+ * cell as a string (`raw: false` + `dateNF: 'yyyy-mm-dd'`); HTML-disguised `.xls`
+ * files are handled because SheetJS sniffs the buffer. The first worksheet with any
+ * non-empty row wins. */
+async function readExcelRows(file: File): Promise<string[][]> {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  for (const sheetName of wb.SheetNames) {
+    const sheet = wb.Sheets[sheetName];
+    if (!sheet) continue;
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: false,
+      defval: '',
+      dateNF: 'yyyy-mm-dd',
+    });
+    const rows = grid
+      .map(r => (Array.isArray(r) ? r : []).map(c => String(c ?? '').trim()))
+      .filter(r => r.some(c => c.length > 0));
+    if (rows.length > 0) return rows;
+  }
+  return [];
+}
+
+/** Route a statement file to CSV text or SheetJS decoding by extension, with a
+ * magic-byte safety net for misnamed files (PK zip = xlsx, D0 CF 11 E0 = OLE2 xls). */
+async function readStatementRows(file: File): Promise<string[][]> {
+  if (/\.xlsx?$/i.test(file.name)) return readExcelRows(file);
+  const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const isZip = head.length >= 2 && head[0] === 0x50 && head[1] === 0x4b;
+  const isOle =
+    head.length >= 4 &&
+    head[0] === 0xd0 &&
+    head[1] === 0xcf &&
+    head[2] === 0x11 &&
+    head[3] === 0xe0;
+  if (isZip || isOle) return readExcelRows(file);
+  return tokenizeCsv(await file.text());
+}
+
 export async function parseBankCsv(file: File): Promise<ParseReport> {
-  const text = await file.text();
-  const allRows = tokenizeCsv(text);
+  const allRows = await readStatementRows(file);
+  return parseStatementRows(allRows, file.name);
+}
+
+/** Format-agnostic statement parsing: identical for CSV text and decoded Excel rows. */
+export function parseStatementRows(allRows: string[][], fileName: string): ParseReport {
   const failed: ParseFailure[] = [];
   const parsedRows: (CanonicalRow & { _rawIndex: number })[] = [];
 
@@ -634,7 +690,9 @@ export async function parseBankCsv(file: File): Promise<ParseReport> {
   }
 
   if (headerRowIdx === -1) {
-    throw new Error('Could not find valid transaction headers (Date & Narration/Remarks) in CSV.');
+    throw new Error(
+      `Could not find valid transaction headers (Date & Narration/Remarks) in "${fileName}".`,
+    );
   }
 
   // ICICI Credit Card statement: `Transaction Date` + `Details` + `Amount (INR)` +
