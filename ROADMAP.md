@@ -111,6 +111,12 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 
 ---
 
+## Import: Excel Statements & Transfer Validation UX
+- **Status:** `[x] DONE (a36b195)` — browser-verified by user; commit `Import: Add .xls/.xlsx statement support and transfer validation UX` (see `progress.md`)
+- **Scope:** SheetJS `xlsx@0.20.3` (tarball-pinned) for `.xls`/`.xlsx`; `lib/csv.ts` refactored into format-agnostic `parseStatementRows` with extension + magic-byte routing and an Excel serial-date fallback; `CsvImport` review modal portaled to `document.body` at `z-[60]` with clipped-header fix; clickable unresolved-transfer warning + filter, row amber tint, inline ⚠ callout, and auto-focus on Type→Transfer. Frontend-only; no SQL; `/dad` and `/lite` untouched.
+
+---
+
 ## Backlog / Deferred (Outside Reports Redesign)
 - `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`
