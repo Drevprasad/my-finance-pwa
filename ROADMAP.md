@@ -117,6 +117,12 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 
 ---
 
+## Import: GPay PDF Payee Enrichment + Transfer Select Fix
+- **Status:** `[x] DONE` — browser-verified by user; commit `Import: Add client-side GPay PDF payee enrichment and transfer select fix` (see `progress.md`)
+- **Scope:** Optional client-side overlay in the statement-import review modal: `pdfjs-dist` loaded dynamically at PDF selection (worker bundled by Turbopack); `lib/gpayPdf.ts` parses Google Pay Transaction Statement PDFs (anchor-based two-pass on "UPI Transaction ID:", payee strictly above / account strictly below the anchor, 3-column same-Y-line layouts); rrn-primary + date/amount/direction-fallback matching; payee-only mutation with uncategorised payee-rule re-match; status pill. Transfer counterpart `<select>` placeholder always rendered when no account is chosen. Frontend-only; no SQL; `/dad` and `/lite` untouched.
+
+---
+
 ## Backlog / Deferred (Outside Reports Redesign)
 - `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`

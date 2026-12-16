@@ -14,6 +14,7 @@ import { fmtDate } from '@/lib/creditCard';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type { CategoryRow, ImportResult, RuleRow } from '@/lib/types';
+import type { GpayEntry } from '@/lib/gpayPdf';
 
 interface Acc {
   id: number;
@@ -202,6 +203,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [skippedUids, setSkippedUids] = useState<Record<string, boolean>>({});
   /** Checkbox selection inside an open group panel (keyed by row _uid). */
   const [skippedSel, setSkippedSel] = useState<Record<string, boolean>>({});
+  /** Status pill text after a GPay PDF enrichment run (per import, not persisted). */
+  const [gpayStatus, setGpayStatus] = useState<string | null>(null);
+  const [gpayBusy, setGpayBusy] = useState(false);
 
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -610,6 +614,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       setResult(null);
       setReport(null);
       setError(null);
+      setGpayStatus(null);
       setFileName(file.name);
 
       try {
@@ -929,6 +934,90 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     [persistOverrides, viewMode],
   );
 
+  /** Enrich staged payees from a Google Pay Transaction Statement PDF.
+   *  Matching: 12-digit UPI ID from ref/narration first; fallback (only when the
+   *  bank remark has no 12-digit ID) by unique date + exact abs amount + direction.
+   *  Only `payee` / `category_id` change — narration and ref stay untouched, so
+   *  import_statement deduplication is unaffected. */
+  const enrichWithGPayPdf = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || stagedRows.length === 0) return;
+      setGpayBusy(true);
+      setError(null);
+      try {
+        const { parseGpayPdf } = await import('@/lib/gpayPdf');
+        const gpay = await parseGpayPdf(file);
+
+        // Unique fallback index: "date|abs amount|direction" → occurrence count.
+        const fallbackCounts = new Map<string, number>();
+        for (const entry of gpay.entries) {
+          const key = `${entry.date}|${Math.abs(entry.amountMinor)}|${entry.direction}`;
+          fallbackCounts.set(key, (fallbackCounts.get(key) ?? 0) + 1);
+        }
+
+        const isUncategorisedName = /uncategori[sz]ed/i;
+        const changes: { idx: number; override: RowOverride }[] = [];
+        let matched = 0;
+        let upiRows = 0;
+
+        const next = stagedRows.map((row, idx) => {
+          const remark = `${row.ref ?? ''} ${row.narration}`;
+          const isUpiLike =
+            /\b\d{12}\b/.test(remark) ||
+            /\bUPI\b/i.test(remark) ||
+            /\bUPI\b/i.test(row.rule_key ?? '');
+          if (isUpiLike) upiRows += 1;
+
+          const idMatch = remark.match(/\b(\d{12})\b/);
+          let entry: GpayEntry | null = null;
+          if (idMatch && gpay.byRrn[idMatch[1]]) {
+            entry = gpay.byRrn[idMatch[1]];
+          } else {
+            const dir =
+              row.kind === 'transfer' ? 'self' : row.amount_minor < 0 ? 'out' : 'in';
+            const key = `${row.txn_date}|${Math.abs(row.amount_minor)}|${dir}`;
+            // Fallback applies only when exactly one GPay entry matches.
+            if (fallbackCounts.get(key) === 1) {
+              entry =
+                gpay.entries.find(
+                  en => `${en.date}|${Math.abs(en.amountMinor)}|${en.direction}` === key,
+                ) ?? null;
+            }
+          }
+          if (!entry || !entry.payee) return row;
+          matched += 1;
+          if (entry.payee === row.payee) return row;
+
+          const override: RowOverride = { payee: entry.payee };
+          const cat = categories.find(c => c.id === row.category_id);
+          if (cat && isUncategorisedName.test(cat.name)) {
+            // Re-run payee-rule matching against GPay's clean name.
+            const rule = rules.find(r => {
+              const term = r.search_term.trim().toUpperCase();
+              return Boolean(term) && entry!.payee.toUpperCase().includes(term);
+            });
+            if (rule) override.category_id = rule.category_id;
+          }
+          changes.push({ idx, override });
+          return { ...row, ...override };
+        });
+
+        persistOverrides(stagedRows, changes);
+        setStagedRows(next);
+        setGpayStatus(`GPay enriched: ${matched} / ${upiRows} UPI rows`);
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : `Could not read ${file.name} as a PDF.`,
+        );
+      } finally {
+        setGpayBusy(false);
+      }
+    },
+    [stagedRows, categories, rules, persistOverrides],
+  );
+
   const downloadCleanedCsv = useCallback(() => {
     if (!activeRows.length) return;
     const csvText = buildCleanedTemplateCsv(activeRows, catNameById);
@@ -1125,6 +1214,26 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 >
                   Download Cleaned CSV
                 </button>
+                <label
+                  className={`${btn('neutral', 'text-xs cursor-pointer')} ${
+                    gpayBusy || stagedRows.length === 0 ? 'opacity-60' : ''
+                  }`}
+                  title="Enrich staged payees from a Google Pay Transaction Statement PDF"
+                >
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    className="sr-only"
+                    disabled={gpayBusy || stagedRows.length === 0}
+                    onChange={e => void enrichWithGPayPdf(e)}
+                  />
+                  {gpayBusy ? 'Reading GPay PDF…' : 'Enrich with GPay PDF'}
+                </label>
+                {gpayStatus ? (
+                  <span className="rounded-full border border-emerald-700 bg-emerald-950/50 px-2 py-0.5 text-xs text-emerald-300">
+                    {gpayStatus}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   disabled={busy}
@@ -1482,11 +1591,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                                   : 'border-purple-700/70 text-purple-200'
                               }`}
                             >
-                              {needTransferAcc ? (
+                              {row._transferMixed || row.transfer_account_id == null ? (
                                 <option value="">
                                   {row._transferMixed
                                     ? 'Mixed — choose account…'
-                                    : 'Choose account…'}
+                                    : needTransferAcc
+                                      ? 'Choose account…'
+                                      : 'Select account…'}
                                 </option>
                               ) : null}
                               {accounts
