@@ -52,6 +52,127 @@ const groupTransferMixed = (rows: StagedRow[]): boolean => {
   );
 };
 
+/** Opening/closing cross-check tolerance: ₹0.01 = 1 paise. */
+const BALANCE_TOLERANCE_MINOR = 1;
+
+/** Read-only ledger facts for the target account, fetched when a file is loaded. */
+interface LedgerCtx {
+  /** Existing non-opening transactions on this account. */
+  txCount: number;
+  earliestDate: string | null;
+  latestDate: string | null;
+  /** Existing opening-balance posting amount (signed) + its date, when present. */
+  openingMinor: number | null;
+  openingDate: string | null;
+  /** Every non-opening posting on this account (its own leg only). */
+  txns: { date: string; minor: number }[];
+}
+
+/** Classification of the uploaded statement against the ledger context.
+ *  A = fresh account · B = newer/overlapping · C = older backfill · D = unverifiable. */
+interface CrossCheck {
+  case: 'A' | 'B' | 'C' | 'D';
+  stmtStart: string;
+  stmtEnd: string;
+  overlapCount: number;
+  /** true = opening/closing verified within ₹0.01, false = mismatch/gap, null = cannot verify. */
+  verified: boolean | null;
+  /** compareLedger − compareStmt, when a comparison was possible. */
+  diffMinor: number | null;
+  /** The two values compared, for the amber messages. */
+  compareLedgerMinor: number | null;
+  compareStmtMinor: number | null;
+  ledgerOpeningMinor: number;
+  ledgerStart: string | null;
+}
+
+/** Classify the upload and run the opening/closing cross-check (pure). */
+function classifyCrossCheck(
+  ledger: LedgerCtx,
+  stmtStart: string,
+  stmtEnd: string,
+  stmtOpeningMinor: number | null,
+  stmtClosingMinor: number | null,
+  hasBalCol: boolean,
+): CrossCheck {
+  const ledgerOpeningMinor = ledger.openingMinor ?? 0;
+  const overlapCount = ledger.txns.filter(
+    t => t.date >= stmtStart && t.date <= stmtEnd,
+  ).length;
+  const base = {
+    stmtStart,
+    stmtEnd,
+    overlapCount,
+    verified: null as boolean | null,
+    diffMinor: null as number | null,
+    compareLedgerMinor: null as number | null,
+    compareStmtMinor: null as number | null,
+    ledgerOpeningMinor,
+    ledgerStart: ledger.earliestDate,
+  };
+
+  // Case A — fresh account: nothing in the ledger yet.
+  if (ledger.txCount === 0 && ledgerOpeningMinor === 0) {
+    return { ...base, case: 'A', verified: hasBalCol };
+  }
+
+  // Case D — non-empty account but no running-balance column: cannot verify.
+  if (!hasBalCol || stmtOpeningMinor == null) {
+    return { ...base, case: 'D' };
+  }
+
+  // Case B — statement starts on/after the earliest ledger transaction.
+  if (stmtStart >= (ledger.earliestDate ?? '')) {
+    const ledgerBeforeStart =
+      ledgerOpeningMinor +
+      ledger.txns.filter(t => t.date < stmtStart).reduce((a, t) => a + t.minor, 0);
+    const diffMinor = ledgerBeforeStart - stmtOpeningMinor;
+    return {
+      ...base,
+      case: 'B',
+      diffMinor,
+      compareLedgerMinor: ledgerBeforeStart,
+      compareStmtMinor: stmtOpeningMinor,
+      verified: Math.abs(diffMinor) <= BALANCE_TOLERANCE_MINOR,
+    };
+  }
+
+  // Case C — older backfill: statement starts before the earliest ledger txn.
+  let expectedClosing: number;
+  if (stmtEnd < ledger.earliestDate!) {
+    // Statement ends before the ledger starts → the ledger opening balance
+    // should already equal the statement's closing balance.
+    expectedClosing = ledgerOpeningMinor;
+  } else {
+    // Overlapping backfill → ledger opening + postings through stmtEnd
+    // should equal the statement's closing balance.
+    expectedClosing =
+      ledgerOpeningMinor +
+      ledger.txns
+        .filter(t => t.date <= stmtEnd)
+        .reduce((a, t) => a + t.minor, 0);
+  }
+  const diffMinor =
+    expectedClosing - (stmtClosingMinor ?? expectedClosing);
+  return {
+    ...base,
+    case: 'C',
+    diffMinor,
+    compareLedgerMinor: expectedClosing,
+    compareStmtMinor: stmtClosingMinor,
+    verified: Math.abs(diffMinor) <= BALANCE_TOLERANCE_MINOR,
+  };
+}
+
+/** Default state of the Calibrate Opening Bal checkbox per case. */
+function defaultCalibrateFor(c: CrossCheck): boolean {
+  if (c.case === 'A' || c.case === 'C') return c.verified === true;
+  return false; // B (always) and D
+}
+
+/** Deterministic date label with year (client-only modal text). */
+const fmtDateY = (iso: string): string => `${fmtDate(iso)} ${iso.slice(0, 4)}`;
+
 interface CardSetting {
   id: number;
   statement_day: number | null;
@@ -189,7 +310,20 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [stagedRows, setStagedRows] = useState<StagedRow[]>([]);
   const [showStaging, setShowStaging] = useState(false);
   const [syncOpeningBalance, setSyncOpeningBalance] = useState(true);
+  /** Ledger facts for the target account, fetched when a file is loaded.
+   *  null = no file yet, or the read failed (cross-check UI stays hidden). */
+  const [ledgerCtx, setLedgerCtx] = useState<LedgerCtx | null>(null);
+  /** Pre-commit confirmation gate is showing (case C, mismatch, or case D). */
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [viewMode, setViewMode] = useState<'all' | 'grouped'>('grouped');
+  /** Floating hover tooltip for the Payee input (viewport-fixed coords; `below`
+   *  flips the anchor when the first row is too close to the top edge). */
+  const [payeeTooltip, setPayeeTooltip] = useState<{
+    text: string;
+    left: number;
+    top: number;
+    below: boolean;
+  } | null>(null);
   const [searchFilter, setSearchFilter] = useState('');
   const [onlyUnresolvedTransfers, setOnlyUnresolvedTransfers] = useState(false);
   const tableWrapRef = useRef<HTMLDivElement>(null);
@@ -277,6 +411,51 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     () => accounts.find(a => String(a.id) === accountId) ?? null,
     [accounts, accountId],
   );
+
+  /** Read-only ledger context for the target account: existing transaction
+   *  dates/amounts plus its opening-balance entry. Read failure yields null
+   *  and the cross-check UI simply stays hidden. */
+  const loadLedgerCtx = useCallback(async (accId: string): Promise<LedgerCtx | null> => {
+    const { data, error } = await supabase()
+      .from('transactions')
+      .select('id,txn_date,kind,ledger_postings:postings!inner(account_id,amount_minor)')
+      .eq('ledger_postings.account_id', Number(accId))
+      .is('voided_at', null);
+    if (error) return null;
+
+    interface TxRow {
+      id: number;
+      txn_date: string;
+      kind: string;
+      ledger_postings: { amount_minor: number }[];
+    }
+    let openingMinor: number | null = null;
+    let openingDate: string | null = null;
+    let openingId = -1;
+    const txns: { date: string; minor: number }[] = [];
+    for (const t of (data ?? []) as unknown as TxRow[]) {
+      const amount = t.ledger_postings?.[0]?.amount_minor ?? 0;
+      if (t.kind === 'opening') {
+        // Mirrors set_account_opening_balance: the newest opening entry wins.
+        if (t.id > openingId) {
+          openingId = t.id;
+          openingMinor = amount;
+          openingDate = t.txn_date;
+        }
+      } else {
+        txns.push({ date: t.txn_date, minor: amount });
+      }
+    }
+    txns.sort((a, b) => a.date.localeCompare(b.date));
+    return {
+      txCount: txns.length,
+      earliestDate: txns[0]?.date ?? null,
+      latestDate: txns[txns.length - 1]?.date ?? null,
+      openingMinor,
+      openingDate,
+      txns,
+    };
+  }, []);
 
   const catNameById = useMemo(() => {
     const map: Record<number, string> = {};
@@ -484,6 +663,48 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       ? stagingMetrics.csvOpeningMinor + stagingMetrics.netChangeMinor
       : null;
 
+  // Opening/Closing Balance Cross-Check against the fetched ledger context.
+  const crossCheck = useMemo(() => {
+    if (!ledgerCtx || !activeRows.length) return null;
+    const stmtStart = activeRows.reduce(
+      (min, r) => (r.txn_date < min ? r.txn_date : min),
+      activeRows[0].txn_date,
+    );
+    const stmtEnd = activeRows.reduce(
+      (max, r) => (r.txn_date > max ? r.txn_date : max),
+      activeRows[0].txn_date,
+    );
+    const hasBalCol = stagedRows.some(r => r.balance_minor != null);
+    return classifyCrossCheck(
+      ledgerCtx,
+      stmtStart,
+      stmtEnd,
+      stagingMetrics.csvOpeningMinor,
+      stagingMetrics.csvClosingMinor,
+      hasBalCol,
+    );
+  }, [ledgerCtx, activeRows, stagedRows, stagingMetrics]);
+
+  // Explicit confirmation is required only for a verified mismatch (case B/C)
+  // or an unverifiable upload (case D). Case A and verified B stay one-click.
+  const needsConfirm = crossCheck != null && crossCheck.verified === false;
+
+  // Confirmation-prompt wording for the gate.
+  const confirmMessage = useMemo(() => {
+    if (!crossCheck || crossCheck.verified !== false) return null;
+    const range = `${fmtDateY(crossCheck.stmtStart)} – ${fmtDateY(crossCheck.stmtEnd)}`;
+    if (crossCheck.case === 'C') {
+      const shift = stagingMetrics.csvOpeningMinor != null
+        ? ` and shifting Opening Balance to ${formatINR(stagingMetrics.csvOpeningMinor)}`
+        : '';
+      return `You are importing older records (${range})${shift}. The backfill could not be stitched to the ledger automatically — please check the uploaded file or import the missing months first.`;
+    }
+    if (crossCheck.case === 'D') {
+      return `Balance could not be verified automatically — have you checked the uploaded file (account & dates) before committing?`;
+    }
+    return `Opening balance differs by ${formatINR(Math.abs(crossCheck.diffMinor ?? 0))} from the ledger — have you checked the uploaded file?`;
+  }, [crossCheck, stagingMetrics.csvOpeningMinor]);
+
   // Unique merchant groups for fast bulk editing
   const groupedMerchants = useMemo(() => {
     const map = new Map<
@@ -616,6 +837,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       setError(null);
       setGpayStatus(null);
       setFileName(file.name);
+      setLedgerCtx(null);
+      setConfirmOpen(false);
 
       try {
         if (!accountId) throw new Error('Choose the target account first.');
@@ -640,11 +863,41 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         const enriched = applyRulesToRows(parsed.rows, rules, categories, overrides);
         setStagedRows(enriched);
 
-        const currentBal = selectedAccount?.balance_minor ?? 0;
-        const alreadyAtClosing =
-          parsed.closing_balance_minor != null &&
-          Math.abs(currentBal - parsed.closing_balance_minor) < 5;
-        setSyncOpeningBalance(parsed.opening_balance_minor != null && !alreadyAtClosing);
+        // Cross-check defaults: read the ledger context, then classify the upload.
+        // If the ledger read fails, keep the old heuristic (calibrate when the
+        // statement has an opening balance and the account is not already at closing).
+        const ledger = await loadLedgerCtx(accountId);
+        setLedgerCtx(ledger);
+        const hasBalCol = enriched.some(r => r.balance_minor != null);
+        const stmtStart = enriched.reduce(
+          (min, r) => (r.txn_date < min ? r.txn_date : min),
+          enriched[0].txn_date,
+        );
+        const stmtEnd = enriched.reduce(
+          (max, r) => (r.txn_date > max ? r.txn_date : max),
+          enriched[0].txn_date,
+        );
+        const c = ledger
+          ? classifyCrossCheck(
+              ledger,
+              stmtStart,
+              stmtEnd,
+              parsed.opening_balance_minor,
+              parsed.closing_balance_minor,
+              hasBalCol,
+            )
+          : null;
+        if (c) {
+          setSyncOpeningBalance(defaultCalibrateFor(c));
+        } else {
+          const currentBal = selectedAccount?.balance_minor ?? 0;
+          const alreadyAtClosing =
+            parsed.closing_balance_minor != null &&
+            Math.abs(currentBal - parsed.closing_balance_minor) < 5;
+          setSyncOpeningBalance(
+            parsed.opening_balance_minor != null && !alreadyAtClosing,
+          );
+        }
 
         setViewMode(enriched.length > 25 ? 'grouped' : 'all');
         setSearchFilter('');
@@ -656,7 +909,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [accountId, applyRulesToRows, rules, categories, selectedAccount, cardSettings],
+    [accountId, applyRulesToRows, rules, categories, selectedAccount, cardSettings, loadLedgerCtx],
   );
 
   const updateRowPayee = useCallback(
@@ -1042,10 +1295,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       // 1. Calibrate account opening balance from CSV's implied opening balance.
       //    Skipped rows disable this: calibrating would silently absorb the gap.
       if (syncOpeningBalance && skippedRows.length === 0 && stagingMetrics.csvOpeningMinor != null) {
-        const earliestDate = activeRows.reduce(
-          (min, r) => (r.txn_date < min ? r.txn_date : min),
-          activeRows[0].txn_date,
-        );
+        // Prefer the classified statement start (Case C backfills shift the
+        // opening back to stmtStart - 1) over the active-row minimum.
+        const earliestDate =
+          crossCheck?.stmtStart ??
+          activeRows.reduce(
+            (min, r) => (r.txn_date < min ? r.txn_date : min),
+            activeRows[0].txn_date,
+          );
         const openingDateObj = new Date(`${earliestDate}T00:00:00Z`);
         openingDateObj.setUTCDate(openingDateObj.getUTCDate() - 1);
         const openingDateStr = openingDateObj.toISOString().slice(0, 10);
@@ -1251,7 +1508,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   disabled={
                     busy || activeRows.length === 0 || unconfirmedTransferCount > 0
                   }
-                  onClick={() => void commitImport()}
+                  onClick={() => {
+                    // Explicit confirmation gate: verified mismatch or
+                    // unverifiable upload must be confirmed before committing.
+                    if (needsConfirm && !confirmOpen) {
+                      setConfirmOpen(true);
+                      return;
+                    }
+                    setConfirmOpen(false);
+                    void commitImport();
+                  }}
                   className={btn('primary', 'text-xs')}
                 >
                   {busy ? 'Importing…' : `Commit ${activeRows.length} Row(s)`}
@@ -1283,6 +1549,84 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             {error ? (
               <div className="px-4 pt-3">
                 <Banner kind="error">{error}</Banner>
+              </div>
+            ) : null}
+
+            {/* Opening/Closing Balance Cross-Check (ledger context vs statement) */}
+            {crossCheck && crossCheck.case !== 'A' ? (
+              <div className="border-b border-gray-800 px-4 py-2 text-[11px]">
+                {crossCheck.case === 'C' ? (
+                  <div className="mb-1 text-sky-300">
+                    Older data: the uploaded file covers{' '}
+                    <span className="font-mono">
+                      {fmtDateY(crossCheck.stmtStart)} – {fmtDateY(crossCheck.stmtEnd)}
+                    </span>
+                    , but this account&apos;s current ledger starts{' '}
+                    <span className="font-mono">
+                      {crossCheck.ledgerStart ? fmtDateY(crossCheck.ledgerStart) : '—'}
+                    </span>
+                    .
+                  </div>
+                ) : null}
+                {crossCheck.case === 'B' && crossCheck.verified === true ? (
+                  <span className="text-emerald-400">✓ Opening matches ledger</span>
+                ) : null}
+                {crossCheck.case === 'B' && crossCheck.verified === false ? (
+                  <span className="text-amber-300">
+                    ⚠ Opening diff: ±{formatINR(Math.abs(crossCheck.diffMinor ?? 0))} (Ledger{' '}
+                    <span className="font-mono">
+                      {formatINR(crossCheck.compareLedgerMinor ?? 0)}
+                    </span>{' '}
+                    vs Statement{' '}
+                    <span className="font-mono">
+                      {formatINR(crossCheck.compareStmtMinor ?? 0)}
+                    </span>
+                    ) — please check the uploaded file
+                  </span>
+                ) : null}
+                {crossCheck.case === 'C' && crossCheck.verified === true ? (
+                  <span className="text-emerald-400">✓ Backfill stitches cleanly</span>
+                ) : null}
+                {crossCheck.case === 'C' && crossCheck.verified === false ? (
+                  <span className="text-amber-300">
+                    ⚠ Backfill gap/mismatch (±
+                    {formatINR(Math.abs(crossCheck.diffMinor ?? 0))}) — please check the
+                    uploaded file or import missing months first
+                  </span>
+                ) : null}
+                {crossCheck.case === 'D' ? (
+                  <span className="text-amber-300">
+                    ⚠ No running balance column — please check the uploaded file (account
+                    & dates) before committing
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* Pre-commit confirmation gate (case C mismatch, verified mismatch, or case D) */}
+            {confirmOpen && crossCheck && confirmMessage ? (
+              <div className="border-b border-amber-800/50 bg-amber-950/30 px-4 py-2.5 text-[11px] text-amber-200">
+                <div className="font-semibold">Confirm before committing</div>
+                <p className="mt-1">{confirmMessage}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmOpen(false)}
+                    className={btn('neutral', 'text-xs')}
+                  >
+                    Cancel / Review File
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmOpen(false);
+                      void commitImport();
+                    }}
+                    className={btn('primary', 'text-xs')}
+                  >
+                    Yes, Commit Rows
+                  </button>
+                </div>
               </div>
             ) : null}
 
@@ -1327,6 +1671,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   placeholder="Filter payee, remarks, or notes…"
                   className="w-48 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 focus:border-blue-500 focus:outline-none"
                 />
+                {crossCheck && crossCheck.overlapCount > 0 ? (
+                  <span
+                    title="Existing ledger transactions inside the uploaded file's date range — import_statement skips duplicates on commit"
+                    className="rounded-full border border-sky-700/60 bg-sky-950/40 px-2.5 py-1 text-[11px] text-sky-300"
+                  >
+                    Overlaps {crossCheck.overlapCount} existing txn(s) — duplicates skipped on
+                    commit
+                  </span>
+                ) : null}
                 {onlyUnresolvedTransfers ? (
                   <button
                     type="button"
@@ -1375,7 +1728,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                     title={
                       skippedRows.length > 0
                         ? 'Disabled while rows are skipped — calibrating would hide the balance difference the skipped rows create'
-                        : undefined
+                        : crossCheck
+                          ? crossCheck.verified === true
+                            ? 'Auto-checked against the ledger — the opening balance matches'
+                            : 'Could not be verified against the ledger automatically — review before committing'
+                          : undefined
                     }
                   >
                     <input
@@ -1456,7 +1813,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             ) : null}
 
             {/* Staging Table */}
-            <div className="flex-1 overflow-auto p-3 sm:p-4">
+            <div
+              className="flex-1 overflow-auto p-3 sm:p-4"
+              onScroll={() => setPayeeTooltip(null)}
+            >
               <table className="w-full min-w-[1020px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-gray-800 bg-gray-950/70 text-gray-400">
@@ -1538,6 +1898,20 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                             value={row.payee ?? ''}
                             onChange={e => updateRowPayee(row._uid, e.target.value)}
                             placeholder="Enter Payee"
+                            title={row.payee ?? ''}
+                            onMouseEnter={e => {
+                              const text = row.payee ?? '';
+                              if (!text) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setPayeeTooltip({
+                                text,
+                                left: rect.left,
+                                top: rect.top < 56 ? rect.bottom + 4 : rect.top - 6,
+                                below: rect.top < 56,
+                              });
+                            }}
+                            onMouseLeave={() => setPayeeTooltip(null)}
+                            onFocus={() => setPayeeTooltip(null)}
                             className="w-full rounded border border-gray-700 bg-gray-950 px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none"
                           />
                         </td>
@@ -1825,6 +2199,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               </table>
             </div>
           </div>
+            {payeeTooltip ? (
+              <div
+                role="tooltip"
+                className={`fixed z-[80] pointer-events-none max-w-sm break-words rounded-md border border-slate-600/80 bg-slate-900/95 px-2.5 py-1.5 text-xs text-slate-100 shadow-xl ${
+                  payeeTooltip.below ? '' : '-translate-y-full'
+                }`}
+                style={{ left: payeeTooltip.left, top: payeeTooltip.top }}
+              >
+                {payeeTooltip.text}
+              </div>
+            ) : null}
             </div>,
             document.body,
           )

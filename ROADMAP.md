@@ -123,6 +123,12 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 
 ---
 
+## Import: Bidirectional Balance Cross-Check + Backfill Confirmation Guard
+- **Status:** `[x] DONE` — browser-verified by user (caught the missing ₹93,602.00 row, opening balance protected, clean commit); commit `Import: Add bidirectional balance cross-check and backfill confirmation guard` (see `progress.md`)
+- **Scope:** Frontend-only in `components/CsvImport.tsx`: on file load, fetch the target account's ledger context (opening balance from the newest non-voided `kind='opening'` entry, earliest/latest txn dates, overlap count) and classify the upload as A fresh / B newer-overlapping / C older backfill / D no-running-balance-column with a ₹0.01 tolerance; Calibrate Opening Bal default per case; green `✓ Opening matches ledger` / `✓ Backfill stitches cleanly`, amber diff/gap/no-column messages, Older Data Notice banner, overlap pill; explicit pre-commit confirmation gate (Cancel / Review File vs Yes, Commit Rows) for unverified cases; Case C calibration shifts the opening to `stmtStart − 1`. No SQL/RPC/schema changes; `/dad` and `/lite` untouched.
+
+---
+
 ## Backlog / Deferred (Outside Reports Redesign)
 - `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`
