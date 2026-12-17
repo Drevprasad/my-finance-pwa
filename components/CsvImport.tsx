@@ -66,6 +66,14 @@ interface LedgerCtx {
   openingDate: string | null;
   /** Every non-opening posting on this account (its own leg only). */
   txns: { date: string; minor: number }[];
+  /** Fingerprints of active non-opening postings (1 entry per posting). */
+  activeFps: string[];
+  /** Fingerprints of soft-deleted (voided_at IS NOT NULL) postings. */
+  deletedFps: string[];
+  /** Deleted postings' own-leg dates/amounts/fingerprints, for the balance
+   *  cross-check note. The same record can be voided more than once, so callers
+   *  must dedupe by fingerprint before summing the net. */
+  deletedTxns: { date: string; minor: number; fp: string }[];
 }
 
 /** Classification of the uploaded statement against the ledger context.
@@ -231,6 +239,84 @@ const matchBrokerAccount = (
   return bestId;
 };
 
+/** One staged row's relationship to the target account's ledger. */
+type RowStatus = 'new' | 'overlap' | 'deleted';
+
+/** Same shape as import_statement's v_seq_key: txn_date | amount_minor | ref,
+ *  falling back to the first 48 characters of the narration (upper-cased).
+ *  Frontend-only mirror — the SQL hash itself is never recomputed. */
+const fingerprintTail = (ref: string | null | undefined, narration: string): string => {
+  const trimmedRef = (ref ?? '').trim();
+  const narr = (narration ?? '').trim().replace(/\s+/g, ' ');
+  return trimmedRef || narr.toUpperCase().slice(0, 48);
+};
+
+const stagedFingerprint = (r: Pick<CanonicalRow, 'txn_date' | 'amount_minor' | 'ref' | 'narration'>): string =>
+  `${r.txn_date}|${r.amount_minor}|${fingerprintTail(r.ref, r.narration ?? '')}`;
+
+const bumpCount = (map: Map<string, number>, key: string): void => {
+  map.set(key, (map.get(key) ?? 0) + 1);
+};
+
+/** Classify every staged row against the ledger (1-to-1 on fingerprints).
+ *  overlap = matches an active row · deleted = matches a voided row or a
+ *  previously ×-dismissed fingerprint · new = neither. */
+function classifyRowStatuses(
+  rows: StagedRow[],
+  activeFps: string[],
+  deletedFps: string[],
+  memoryFps: Set<string>,
+): Record<string, RowStatus> {
+  const active = new Map<string, number>();
+  const deleted = new Map<string, number>();
+  for (const k of activeFps) bumpCount(active, k);
+  for (const k of deletedFps) bumpCount(deleted, k);
+
+  const out: Record<string, RowStatus> = {};
+  for (const r of rows) {
+    const fp = stagedFingerprint(r);
+    const activeHits = active.get(fp) ?? 0;
+    if (activeHits > 0) {
+      active.set(fp, activeHits - 1);
+      out[r._uid] = 'overlap';
+      continue;
+    }
+    const deletedHits = deleted.get(fp) ?? 0;
+    if (deletedHits > 0) {
+      deleted.set(fp, deletedHits - 1);
+      out[r._uid] = 'deleted';
+      continue;
+    }
+    out[r._uid] = memoryFps.has(fp) ? 'deleted' : 'new';
+  }
+  return out;
+}
+
+/** localStorage memory of rows the user deliberately dismissed with ×. */
+const deletedMemoryKey = (accId: string): string => `csv_deleted:${accId}`;
+
+function loadDeletedMemory(accId: string): Set<string> {
+  if (typeof window === 'undefined' || !accId) return new Set<string>();
+  try {
+    const raw = window.localStorage.getItem(deletedMemoryKey(accId));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
+    return Array.isArray(parsed) ? new Set(parsed as string[]) : new Set<string>();
+  } catch {
+    return new Set<string>();
+  }
+}
+
+function saveDeletedMemory(accId: string, fingerprints: string[]): void {
+  if (typeof window === 'undefined' || !accId || !fingerprints.length) return;
+  try {
+    const known = loadDeletedMemory(accId);
+    for (const fp of fingerprints) known.add(fp);
+    window.localStorage.setItem(deletedMemoryKey(accId), JSON.stringify([...known]));
+  } catch {
+    // Ignore quota / private-mode errors — memory stays empty for this session.
+  }
+}
+
 const getRowKey = (r: CanonicalRow, idx: number): string =>
   r.row_no != null
     ? `r:${r.row_no}|${r.txn_date}|${r.amount_minor}`
@@ -335,6 +421,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   /** Rows the user chose not to import. Never persisted — reset per import. */
   const [skippedUids, setSkippedUids] = useState<Record<string, boolean>>({});
+  /** Per-row ledger classification, computed once when a file is loaded. */
+  const [rowStatuses, setRowStatuses] = useState<Record<string, RowStatus>>({});
+  /** Overlapping rows are hidden by default so the review stays readable. */
+  const [hideOverlaps, setHideOverlaps] = useState(false);
+  /** Previously-deleted rows are visible by default (they carry Restore). */
+  const [hideDeleted, setHideDeleted] = useState(false);
+  /** Rows the user explicitly clicked Restore on (previously deleted → committed). */
+  const [restoredDeleted, setRestoredDeleted] = useState<Record<string, boolean>>({});
   /** Checkbox selection inside an open group panel (keyed by row _uid). */
   const [skippedSel, setSkippedSel] = useState<Record<string, boolean>>({});
   /** Status pill text after a GPay PDF enrichment run (per import, not persisted). */
@@ -416,25 +510,45 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
    *  dates/amounts plus its opening-balance entry. Read failure yields null
    *  and the cross-check UI simply stays hidden. */
   const loadLedgerCtx = useCallback(async (accId: string): Promise<LedgerCtx | null> => {
+    // Reads voided rows too (read-only): they drive the deleted-row detection.
     const { data, error } = await supabase()
       .from('transactions')
-      .select('id,txn_date,kind,ledger_postings:postings!inner(account_id,amount_minor)')
-      .eq('ledger_postings.account_id', Number(accId))
-      .is('voided_at', null);
+      .select(
+        'id,txn_date,kind,voided_at,external_ref,narration,ledger_postings:postings!inner(account_id,amount_minor)',
+      )
+      .eq('ledger_postings.account_id', Number(accId));
     if (error) return null;
 
     interface TxRow {
       id: number;
       txn_date: string;
       kind: string;
+      voided_at: string | null;
+      external_ref: string | null;
+      narration: string | null;
       ledger_postings: { amount_minor: number }[];
     }
     let openingMinor: number | null = null;
     let openingDate: string | null = null;
     let openingId = -1;
     const txns: { date: string; minor: number }[] = [];
+    const activeFps: string[] = [];
+    const deletedFps: string[] = [];
+    const deletedTxns: { date: string; minor: number; fp: string }[] = [];
     for (const t of (data ?? []) as unknown as TxRow[]) {
       const amount = t.ledger_postings?.[0]?.amount_minor ?? 0;
+      if (t.voided_at != null) {
+        if (t.kind === 'opening') continue;
+        const fp = stagedFingerprint({
+          txn_date: t.txn_date,
+          amount_minor: amount,
+          ref: t.external_ref,
+          narration: t.narration ?? '',
+        });
+        deletedFps.push(fp);
+        deletedTxns.push({ date: t.txn_date, minor: amount, fp });
+        continue;
+      }
       if (t.kind === 'opening') {
         // Mirrors set_account_opening_balance: the newest opening entry wins.
         if (t.id > openingId) {
@@ -444,9 +558,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         }
       } else {
         txns.push({ date: t.txn_date, minor: amount });
+        activeFps.push(stagedFingerprint({
+          txn_date: t.txn_date,
+          amount_minor: amount,
+          ref: t.external_ref,
+          narration: t.narration ?? '',
+        }));
       }
     }
     txns.sort((a, b) => a.date.localeCompare(b.date));
+    deletedTxns.sort((a, b) => a.date.localeCompare(b.date));
     return {
       txCount: txns.length,
       earliestDate: txns[0]?.date ?? null,
@@ -454,6 +575,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       openingMinor,
       openingDate,
       txns,
+      activeFps,
+      deletedFps,
+      deletedTxns,
     };
   }, []);
 
@@ -597,10 +721,63 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     [accountId, fileName],
   );
 
-  // Rows that will actually be committed / downloaded (skips excluded).
+  /** Rows that will actually be committed: user-skipped rows are out, and so
+   *  are previously-deleted rows unless the user clicked Restore on them.
+   *  Overlapping rows stay in the payload — import_statement skips them. */
   const activeRows = useMemo(
-    () => stagedRows.filter(r => !skippedUids[r._uid]),
-    [stagedRows, skippedUids],
+    () =>
+      stagedRows.filter(
+        r =>
+          !skippedUids[r._uid] &&
+          !(rowStatuses[r._uid] === 'deleted' && !restoredDeleted[r._uid]),
+      ),
+    [stagedRows, skippedUids, rowStatuses, restoredDeleted],
+  );
+
+  /** Rows rendered in the table: overlaps/deleted hidden only by their toggles,
+   *  skipped rows never appear. */
+  const listedRows = useMemo(
+    () =>
+      stagedRows.filter(r => {
+        const s = rowStatuses[r._uid] ?? 'new';
+        if (s === 'overlap' && hideOverlaps) return false;
+        if (s === 'deleted' && hideDeleted) return false;
+        return !skippedUids[r._uid];
+      }),
+    [stagedRows, rowStatuses, hideOverlaps, hideDeleted, skippedUids],
+  );
+
+  const overlapRowCount = useMemo(
+    () => stagedRows.filter(r => (rowStatuses[r._uid] ?? 'new') === 'overlap').length,
+    [stagedRows, rowStatuses],
+  );
+
+  const deletedRowCount = useMemo(
+    () => stagedRows.filter(r => (rowStatuses[r._uid] ?? 'new') === 'deleted').length,
+    [stagedRows, rowStatuses],
+  );
+
+  const restoredDeletedCount = useMemo(
+    () =>
+      stagedRows.filter(
+        r => (rowStatuses[r._uid] ?? 'new') === 'deleted' && restoredDeleted[r._uid],
+      ).length,
+    [stagedRows, rowStatuses, restoredDeleted],
+  );
+
+  /** Transfer rows needing a counterpart: overlaps and un-restored deleted rows
+   *  are excluded (they are not part of this import's decision). */
+  const transferValidationRows = useMemo(
+    () => activeRows.filter(r => (rowStatuses[r._uid] ?? 'new') !== 'overlap'),
+    [activeRows, rowStatuses],
+  );
+
+  /** Rows that will actually be inserted: new rows plus explicitly restored
+   *  previously-deleted rows. Overlaps are skipped by import_statement and
+   *  skipped rows are out of the payload. */
+  const commitRowCount = useMemo(
+    () => transferValidationRows.length,
+    [transferValidationRows],
   );
 
   // Skipped rows are kept in state (not deleted) so Restore all can put them back.
@@ -685,6 +862,65 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     );
   }, [ledgerCtx, activeRows, stagedRows, stagingMetrics]);
 
+  /** Deletion-aware balance cross-check (read-only math over ledger context).
+   *  newOnlyNet counts only non-overlapping, non-skipped rows; the ledger is
+   *  then compared against the statement's closing balance, and any deleted
+   *  postings on this account up to stmtEndDate are offered as an explanation.
+   *  The same record can be voided more than once, so deleted postings are
+   *  deduped by fingerprint before their net is summed. */
+  const deletionCheck = useMemo(() => {
+    if (!selectedAccount || !ledgerCtx || !stagedRows.length) return null;
+    const stmtStart = stagedRows.reduce(
+      (min, r) => (r.txn_date < min ? r.txn_date : min),
+      stagedRows[0].txn_date,
+    );
+    const stmtEnd = stagedRows.reduce(
+      (max, r) => (r.txn_date > max ? r.txn_date : max),
+      stagedRows[0].txn_date,
+    );
+    const newOnlyNetMinor = stagedRows
+      .filter(r => (rowStatuses[r._uid] ?? 'new') === 'new' && !skippedUids[r._uid])
+      .reduce((acc, r) => acc + r.amount_minor, 0);
+    const closingMinor = stagingMetrics.csvClosingMinor;
+    if (closingMinor == null) return null;
+
+    // Dedupe by fingerprint: repeated voids of one record must count once.
+    const seen = new Set<string>();
+    const deletedUnique: { date: string; minor: number; fp: string }[] = [];
+    for (const t of ledgerCtx.deletedTxns) {
+      if (t.fp && seen.has(t.fp)) continue;
+      if (t.fp) seen.add(t.fp);
+      deletedUnique.push(t);
+    }
+    const deletedInWindow = deletedUnique.filter(t => t.date <= stmtEnd);
+    const deletedNetMinor = deletedInWindow.reduce((acc, t) => acc + t.minor, 0);
+    // Wording depends on whether the deleted records fall inside the statement
+    // or precede it (they explain the opening difference either way).
+    const deletedBeforeStmt = deletedInWindow.filter(t => t.date < stmtStart).length;
+    const deletedWithinStmt = deletedInWindow.length - deletedBeforeStmt;
+
+    const effectiveOpeningMinor = closingMinor - newOnlyNetMinor;
+    const diffMinor = (selectedAccount.balance_minor ?? 0) + newOnlyNetMinor - closingMinor;
+
+    // The difference is explained when it matches, or differs by exactly, the
+    // net of the previously deleted postings (tolerance = 1 paise).
+    const explained =
+      deletedInWindow.length > 0 &&
+      (Math.abs(diffMinor) <= BALANCE_TOLERANCE_MINOR ||
+        Math.abs(Math.abs(diffMinor) - Math.abs(deletedNetMinor)) <= BALANCE_TOLERANCE_MINOR);
+
+    return {
+      newOnlyNetMinor,
+      effectiveOpeningMinor,
+      diffMinor,
+      deletedCount: deletedInWindow.length,
+      deletedNetMinor,
+      deletedBeforeStmt,
+      deletedWithinStmt,
+      explained,
+    };
+  }, [selectedAccount, ledgerCtx, stagedRows, rowStatuses, skippedUids, stagingMetrics.csvClosingMinor]);
+
   // Explicit confirmation is required only for a verified mismatch (case B/C)
   // or an unverifiable upload (case D). Case A and verified B stay one-click.
   const needsConfirm = crossCheck != null && crossCheck.verified === false;
@@ -720,7 +956,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       }
     >();
 
-    activeRows.forEach(row => {
+    listedRows.forEach(row => {
       const key = groupKeyOf(row);
       const existing = map.get(key);
       if (existing) {
@@ -746,7 +982,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     return Array.from(map.values()).sort(
       (a, b) => b.count - a.count || b.lastDate.localeCompare(a.lastDate),
     );
-  }, [activeRows]);
+  }, [listedRows]);
 
   // ICICI CC statements: Cr. rows that are card bill payments (likely already
   // present in the Bank CSV as ATD/Auto Debit CC debit rows).
@@ -756,21 +992,22 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   );
 
   // Transfer rows whose counterpart account has not been confirmed yet.
+  // Overlaps and un-restored previously-deleted rows are excluded.
   const unconfirmedTransferCount = useMemo(() => {
     // A row needs a counterpart if it needs one on its own, or if its
     // merchant group has mixed transfer counterparts.
     const byKey = new Map<string, StagedRow[]>();
-    for (const r of activeRows) {
+    for (const r of transferValidationRows) {
       const k = groupKeyOf(r);
       const g = byKey.get(k);
       if (g) g.push(r);
       else byKey.set(k, [r]);
     }
-    return activeRows.filter(r => {
+    return transferValidationRows.filter(r => {
       const g = byKey.get(groupKeyOf(r)) ?? [r];
       return transferNeedsCounterpart(r) || g.length > 1 && groupTransferMixed(g);
     }).length;
-  }, [activeRows]);
+  }, [transferValidationRows]);
 
   // Auto-clear the unresolved-transfers filter once no unresolved rows remain
   // (setState-during-render pattern; React re-renders immediately).
@@ -792,6 +1029,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _transferMixed: groupTransferMixed(g.rows),
             _groupFirst: g.firstDate,
             _groupLast: g.lastDate,
+            // Worst-case status across the group drives the row styling.
+            _status:
+              g.rows.some(r => (rowStatuses[r._uid] ?? 'new') === 'deleted')
+                ? 'deleted'
+                : g.rows.some(r => (rowStatuses[r._uid] ?? 'new') === 'overlap')
+                  ? 'overlap'
+                  : 'new',
             // Editing the payee changes the group key, so the panel closes — intended.
             _groupRows:
               openGroups[g.groupKey] && g.count > 1
@@ -802,7 +1046,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   )
                 : []
           }))
-        : activeRows.map(r => ({
+        : listedRows.map(r => ({
             ...r,
             _groupCount: 1,
             _groupTotal: r.amount_minor,
@@ -811,6 +1055,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupRows: [],
             _groupFirst: r.txn_date,
             _groupLast: r.txn_date,
+            _status: rowStatuses[r._uid] ?? 'new',
           }));
 
     const filtered = onlyUnresolvedTransfers
@@ -824,7 +1069,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         (r.notes ?? '').toLowerCase().includes(q) ||
         r.txn_date.includes(q),
     );
-  }, [viewMode, groupedMerchants, activeRows, searchFilter, openGroups, onlyUnresolvedTransfers]);
+  }, [viewMode, groupedMerchants, listedRows, searchFilter, openGroups, onlyUnresolvedTransfers, rowStatuses]);
 
   const onFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -839,6 +1084,8 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
       setFileName(file.name);
       setLedgerCtx(null);
       setConfirmOpen(false);
+      setRowStatuses({});
+      setRestoredDeleted({});
 
       try {
         if (!accountId) throw new Error('Choose the target account first.');
@@ -868,6 +1115,20 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         // statement has an opening balance and the account is not already at closing).
         const ledger = await loadLedgerCtx(accountId);
         setLedgerCtx(ledger);
+
+        // Classify every staged row against the ledger + this account's
+        // previously-dismissed fingerprint memory (localStorage).
+        const statuses = classifyRowStatuses(
+          enriched,
+          ledger?.activeFps ?? [],
+          ledger?.deletedFps ?? [],
+          loadDeletedMemory(accountId),
+        );
+        setRowStatuses(statuses);
+        const overlapHits = Object.values(statuses).filter(s => s === 'overlap').length;
+        setHideOverlaps(overlapHits > 0);
+        setHideDeleted(false);
+
         const hasBalCol = enriched.some(r => r.balance_minor != null);
         const stmtStart = enriched.reduce(
           (min, r) => (r.txn_date < min ? r.txn_date : min),
@@ -1149,6 +1410,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     setSkippedSel({});
   }, []);
 
+  /** Put a previously-deleted row back into the commit payload. */
+  const restoreDeletedRow = useCallback((uid: string) => {
+    setRestoredDeleted(prev => {
+      const next = { ...prev };
+      if (next[uid]) delete next[uid];
+      else next[uid] = true;
+      return next;
+    });
+  }, []);
+
   const toggleRowSelection = useCallback((uid: string) => {
     setSkippedSel(prev => {
       const next = { ...prev };
@@ -1284,7 +1555,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   }, [activeRows, catNameById, fileName]);
 
   const commitImport = async () => {
-    if (!accountId || !activeRows.length) return;
+    if (!accountId || commitRowCount === 0) return;
     setBusy(true);
     setError(null);
 
@@ -1328,6 +1599,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
       if (rpcErr) throw new Error(rpcErr.message);
 
+      // Remember the fingerprints of the rows the user dismissed with ×, keyed
+      // by this account, so a future overlapping upload remembers the skip.
+      saveDeletedMemory(
+        accountId,
+        stagedRows.filter(r => skippedUids[r._uid]).map(r => stagedFingerprint(r)),
+      );
       // Save card metadata (statement day / due day / credit limit) from the CC preamble.
       const cm = report?.card_meta;
       if (saveCardMeta && cm && selectedAccount?.subtype === 'credit_card') {
@@ -1348,9 +1625,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
       setResult(data as ImportResult);
       setShowStaging(false);
-      // Skips belong to this import only.
+      // Skips, classifications and restores belong to this import only.
       setSkippedUids({});
       setSkippedSel({});
+      setRowStatuses({});
+      setRestoredDeleted({});
       await loadMeta();
       onImported?.();
     } catch (err) {
@@ -1506,7 +1785,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 <button
                   type="button"
                   disabled={
-                    busy || activeRows.length === 0 || unconfirmedTransferCount > 0
+                    busy || commitRowCount === 0 || unconfirmedTransferCount > 0
                   }
                   onClick={() => {
                     // Explicit confirmation gate: verified mismatch or
@@ -1520,7 +1799,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   }}
                   className={btn('primary', 'text-xs')}
                 >
-                  {busy ? 'Importing…' : `Commit ${activeRows.length} Row(s)`}
+                  {busy
+                    ? 'Importing…'
+                    : commitRowCount === 0
+                      ? 'All rows already imported'
+                      : `Commit ${commitRowCount} New Row(s)`}
                 </button>
                 {unconfirmedTransferCount > 0 ? (
                   <button
@@ -1603,11 +1886,43 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               </div>
             ) : null}
 
+            {/* Previously deleted records — own banner, shown even on case A. */}
+            {deletionCheck && deletionCheck.deletedCount > 0 ? (
+              <div className="border-b border-rose-800/40 bg-rose-950/20 px-4 py-2 text-[11px] text-rose-200">
+                <span className="font-semibold">
+                  {deletionCheck.deletedCount} unique deleted record(s) on this account{' '}
+                  {deletionCheck.deletedBeforeStmt > 0 && deletionCheck.deletedWithinStmt === 0
+                    ? 'before this statement'
+                    : deletionCheck.deletedBeforeStmt > 0
+                      ? `— ${deletionCheck.deletedBeforeStmt} before it, ${deletionCheck.deletedWithinStmt} inside the statement range`
+                      : 'within the statement range'}
+                </span>
+                <span className="ml-2">
+                  — net {formatINRSigned(deletionCheck.deletedNetMinor)}
+                  {deletionCheck.explained
+                    ? `; explains the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`
+                    : `; does not explain the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`}
+                </span>
+              </div>
+            ) : null}
+
             {/* Pre-commit confirmation gate (case C mismatch, verified mismatch, or case D) */}
             {confirmOpen && crossCheck && confirmMessage ? (
               <div className="border-b border-amber-800/50 bg-amber-950/30 px-4 py-2.5 text-[11px] text-amber-200">
                 <div className="font-semibold">Confirm before committing</div>
                 <p className="mt-1">{confirmMessage}</p>
+                {restoredDeletedCount > 0 ? (
+                  <p className="mt-1 text-rose-200">
+                    {restoredDeletedCount} previously deleted row(s) will be restored and
+                    committed along with this file.
+                  </p>
+                ) : null}
+                {overlapRowCount > 0 ? (
+                  <p className="mt-1 text-slate-300">
+                    {overlapRowCount} overlapping row(s) match existing ledger transactions and
+                    are skipped on commit.
+                  </p>
+                ) : null}
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -1664,6 +1979,21 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   </button>
                 </div>
 
+                {overlapRowCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setHideOverlaps(v => !v)}
+                    title={
+                      hideOverlaps
+                        ? 'Show the overlapping rows (they are skipped on commit)'
+                        : 'Hide the overlapping rows from the review'
+                    }
+                    className="rounded-md border border-slate-600/60 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 transition hover:bg-slate-800"
+                  >
+                    {hideOverlaps ? 'Show' : 'Hide'} overlapping ({overlapRowCount})
+                  </button>
+                ) : null}
+
                 <input
                   type="search"
                   value={searchFilter}
@@ -1678,6 +2008,30 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   >
                     Overlaps {crossCheck.overlapCount} existing txn(s) — duplicates skipped on
                     commit
+                  </span>
+                ) : null}
+                {deletedRowCount > 0 ? (
+                  <span
+                    title={
+                      'Rows this account previously deleted (voided) or that you dismissed with × before — excluded from this import unless restored'
+                    }
+                    className="rounded-full border border-rose-700/60 bg-rose-950/40 px-2.5 py-1 text-[11px] text-rose-200"
+                  >
+                    {deletedRowCount} previously deleted record(s) detected — excluded by default
+                  </span>
+                ) : null}
+                {deletedRowCount > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setHideDeleted(v => !v)}
+                    className="cursor-pointer rounded-full border border-rose-600/60 bg-rose-950/40 px-2.5 py-1 text-xs text-rose-300 transition hover:bg-rose-950/60"
+                  >
+                    {hideDeleted ? 'Show deleted' : 'Hide deleted'}
+                  </button>
+                ) : null}
+                {restoredDeletedCount > 0 ? (
+                  <span className="rounded-full border border-rose-500 bg-rose-900/50 px-2.5 py-1 text-[11px] text-rose-100">
+                    {restoredDeletedCount} restored row(s) will be committed
                   </span>
                 ) : null}
                 {onlyUnresolvedTransfers ? (
@@ -1702,6 +2056,30 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                     </strong>
                   </div>
                 )}
+                {crossCheck && crossCheck.overlapCount > 0 && deletionCheck ? (
+                  <>
+                    <div>
+                      <span className="text-gray-400">Effective Opening: </span>
+                      <strong
+                        className="font-mono text-slate-300"
+                        title="Statement closing balance minus the net of the new (non-overlapping) rows — matches the rows that will actually be committed"
+                      >
+                        {formatINR(deletionCheck.effectiveOpeningMinor)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-gray-400">New Net: </span>
+                      <strong
+                        className={`font-mono ${
+                          deletionCheck.newOnlyNetMinor < 0 ? 'text-red-400' : 'text-emerald-400'
+                        }`}
+                        title="Net of the rows that will be committed (overlaps and un-restored deleted rows excluded)"
+                      >
+                        {formatINRSigned(deletionCheck.newOnlyNetMinor)}
+                      </strong>
+                    </div>
+                  </>
+                ) : null}
                 <div>
                   <span className="text-gray-400">Net: </span>
                   <strong
@@ -1854,7 +2232,13 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                         <tr
                           key={row._uid}
                           className={`hover:bg-gray-800/40 ${
-                            needTransferAcc ? 'bg-amber-500/[0.06]' : ''
+                            row._status === 'overlap'
+                              ? 'bg-slate-800/35 opacity-70'
+                              : row._status === 'deleted'
+                                ? 'bg-rose-500/[0.08] border-l-2 border-rose-500/70'
+                                : needTransferAcc
+                                  ? 'bg-amber-500/[0.06]'
+                                  : ''
                           }`}
                         >
                         <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
@@ -1919,6 +2303,22 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                           <div className="max-w-md break-all leading-relaxed">
                             {row.narration}
                           </div>
+                          {row._status === 'overlap' ? (
+                            <span
+                              className="mt-1 inline-block rounded border border-slate-600 bg-slate-800/70 px-1.5 py-0.5 text-[10px] font-normal font-mono text-slate-300"
+                              title="Already present in this account's ledger — import_statement skips it on commit"
+                            >
+                              Already imported
+                            </span>
+                          ) : null}
+                          {row._status === 'deleted' ? (
+                            <span
+                              className="mt-1 inline-block rounded border border-rose-700/60 bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-normal font-mono text-rose-200"
+                              title="This record was previously deleted (voided) or dismissed with × — excluded unless you click Restore"
+                            >
+                              Previously deleted
+                            </span>
+                          ) : null}
                           {row.is_card_payment ? (
                             <span
                               className="mt-1 inline-block rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-normal font-mono text-amber-300"
@@ -2031,6 +2431,24 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                           </td>
                         )}
                         <td className="p-2 text-right">
+                          {row._status === 'deleted' ? (
+                            <button
+                              type="button"
+                              onClick={() => restoreDeletedRow(row._uid)}
+                              title={
+                                restoredDeleted[row._uid]
+                                  ? 'Undo the restore — exclude this previously deleted row'
+                                  : 'Restore this previously deleted row into the import'
+                              }
+                              className={`rounded px-2 py-1 text-xs transition ${
+                                restoredDeleted[row._uid]
+                                  ? 'bg-rose-900/50 text-rose-100 hover:bg-rose-900/70'
+                                  : 'text-rose-300 hover:bg-rose-950/60'
+                              }`}
+                            >
+                              {restoredDeleted[row._uid] ? 'Restored' : 'Restore'}
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             onClick={() => toggleNoteEditor(row._uid)}

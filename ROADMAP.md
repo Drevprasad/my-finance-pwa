@@ -129,6 +129,12 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 
 ---
 
+## Import: Overlap Hiding, Deleted-Record Memory & Effective Opening Balance
+- **Status:** `[x] DONE` — browser-verified by user; commit `Import: Add overlap hiding, deleted-record memory, and effective opening balance` (see `progress.md`)
+- **Scope:** Frontend-only in `components/CsvImport.tsx`: classify staged rows as `new` / `overlap` (matches an active ledger row) / `deleted` (matches a previously voided row) by a client-side fingerprint mirroring the RPC's `v_seq_key` (`txn_date|amount_minor|ref-or-narration`); overlaps hidden behind a `Hide/Show overlapping (N)` toggle with slate row tint + `Already imported` pill; previously-deleted rows highlighted rose with a `Previously deleted` badge, excluded by default, restored only by an explicit per-row `Restore` click, and per-account `csv_deleted:<accountId>` localStorage memory persists `×`-dismissed fingerprints across sessions; deletion-aware balance cross-check dedupes deleted records by fingerprint and explains the opening diff ("before this statement" vs "within the statement range"); summary strip shows `Effective Opening` and `New Net` for new rows only when overlaps exist; Commit button counts only rows actually inserted (`Commit N New Row(s)`, or `All rows already imported` when 0). Frontend-only; no SQL/RPC/schema/RLS changes; `/dad` and `/lite` untouched.
+
+---
+
 ## Backlog / Deferred (Outside Reports Redesign)
 - `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`
