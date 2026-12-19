@@ -49,7 +49,7 @@ function SimTooltip({ active, payload }: {
   const d = payload[0].payload;
   if (!d) return null;
   return (
-    <div className="rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-xs">
+    <div className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs">
       <div className="mb-1 font-semibold text-gray-200">{d.label}</div>
       <div className="flex items-center justify-between gap-4">
         <span className="flex items-center gap-1.5 text-gray-400">
@@ -78,7 +78,7 @@ function KpiTile({ label, value, sub, accent }: {
       <div className="mt-0.5 truncate text-base font-semibold text-gray-100 tabular-nums" title={value}>
         {value}
       </div>
-      {sub ? <div className="truncate text-[11px] text-gray-500 tabular-nums" title={sub}>{sub}</div> : null}
+      {sub ? <div className="truncate text-[11px] text-slate-400 tabular-nums" title={sub}>{sub}</div> : null}
     </div>
   );
 }
@@ -97,10 +97,10 @@ function SliderRow({ label, value, suffix, min, max, step, display, onChange }: 
       <input
         type="range" min={min} max={max} step={step} value={value}
         onChange={e => onChange(Number(e.target.value))}
-        className="w-full accent-blue-500"
+        className="min-h-10 w-full accent-blue-500"
         aria-label={label}
       />
-      <div className="mt-0.5 flex justify-between text-[10px] text-gray-600">
+      <div className="mt-0.5 flex justify-between text-[11px] text-slate-400">
         <span>{suffix}{min.toLocaleString('en-IN')}</span>
         <span>{suffix}{max.toLocaleString('en-IN')}</span>
       </div>
@@ -228,7 +228,7 @@ export default function FutureSimulator() {
         <div className="min-w-0">
           <h2 className="flex flex-wrap items-center gap-2 text-base font-semibold text-gray-100 sm:text-lg">
             Future simulator
-            <span className="rounded-full border border-gray-700 bg-gray-900 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-gray-500">
+            <span className="rounded-full border border-gray-700 bg-gray-900 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-400">
               Illustration, not a forecast
             </span>
           </h2>
@@ -241,7 +241,7 @@ export default function FutureSimulator() {
           {HORIZONS.map(h => (
             <button key={h.key} type="button" onClick={() => setHorizon(h.key)}
                     aria-pressed={horizon === h.key}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
                       horizon === h.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
               {h.label}
             </button>
@@ -262,20 +262,20 @@ export default function FutureSimulator() {
                   const n = Number(e.target.value);
                   setMonthlyRupees(Number.isFinite(n) ? Math.max(0, n) : 0);
                 }}
-                className="w-28 rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-right text-xs text-gray-100 tabular-nums focus:border-blue-500 focus:outline-none"
+                className="min-h-10 w-28 rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-right text-xs text-gray-100 tabular-nums focus:border-blue-500 focus:outline-none"
               />
             </div>
             <input
               type="range" min={0} max={SLIDER_MAX_RUPEES} step={SLIDER_STEP_RUPEES}
               value={Math.min(monthlyRupees, SLIDER_MAX_RUPEES)}
               onChange={e => setMonthlyRupees(Number(e.target.value))}
-              className="w-full accent-blue-500"
+              className="min-h-10 w-full accent-blue-500"
               aria-label="Monthly savings slider"
             />
-            <div className="mt-0.5 flex justify-between text-[10px] text-gray-600">
+            <div className="mt-0.5 flex justify-between text-[11px] text-slate-400">
               <span>₹0</span><span>₹2,00,000</span>
             </div>
-            <p className="mt-1 text-[11px] text-gray-500">
+            <p className="mt-1 text-[11px] text-slate-400">
               {seedMonths > 0
                 ? `Seeded from your ${seedMonths}-mo avg net cash flow (editable)`
                 : 'Default ₹25,000 placeholder (editable)'}
@@ -295,14 +295,14 @@ export default function FutureSimulator() {
             {(['nominal', 'real'] as Mode[]).map(m => (
               <button key={m} type="button" onClick={() => setMode(m)}
                       aria-pressed={mode === m}
-                      className={`flex-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      className={`min-h-10 flex-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
                         mode === m ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
                 {m === 'nominal' ? 'Nominal' : "Real (today's ₹)"}
               </button>
             ))}
           </div>
 
-          <p className="text-[11px] text-gray-500 tabular-nums">
+          <p className="text-[11px] text-slate-400 tabular-nums">
             Annual contribution {formatINR(annualContribution)} · total contributions over {horizon}Y:{' '}
             {formatINR(contributedEnd)}
           </p>
@@ -329,8 +329,8 @@ export default function FutureSimulator() {
           <div className="h-64 min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-                <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
-                <YAxis width={56} stroke="#9ca3af" fontSize={11}
+                <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
+                <YAxis width={56} stroke="#94a3b8" fontSize={11}
                        tickFormatter={v => formatINRCompact(Number(v))} />
                 <Tooltip content={<SimTooltip />} cursor={{ stroke: '#475569' }} />
                 <Area type="monotone" dataKey="projected" name="Projected balance"
@@ -352,7 +352,7 @@ export default function FutureSimulator() {
             </span>
           </div>
 
-          <p className="mt-3 text-[11px] text-gray-500">
+          <p className="mt-3 text-[11px] text-slate-400">
             Formula: balance grows by (1 + return ÷ 12) each month plus the monthly contribution;
             Real mode deflates month m by (1 + inflation ÷ 12)^m — contributions stay in today&apos;s ₹.
           </p>

@@ -663,3 +663,28 @@ Status: `[~] BUILT (unverified)`. Awaiting user browser verification + commit in
 - Staged `app/page.tsx`, `components/AccountCards.tsx` (+ planning docs force-added, they are
   listed in `.gitignore`) and committed `Dashboard: Dark-mode contrast, tile alignment, and toolbar parity`.
 - No SQL/schema/RLS changes; `/dad`, `/lite`, `lib/money.ts` untouched.
+
+## Session: `/investments` visual polish (WealthTrajectory + FutureSimulator) — BUILT (unverified)
+- Phase 1 audit delivered and approved (D1: skip `/reports`; D2: do tooltip slate swap).
+- WealthTrajectory.tsx (9 edits): tooltip → `border-slate-600 bg-slate-800`; `text-gray-500` →
+  `text-slate-400` (empty state, zero-delta tone, 3 captions, allocation %); X/Y axis stroke
+  `#9ca3af` → `#94a3b8`; Range buttons → `min-h-10` + `focus:ring-2 ring-blue-400/60`.
+- FutureSimulator.tsx (11 edits): tooltip slate swap; `text-gray-500` → `text-slate-400` (KpiTile
+  sub, Illustration badge, 3 captions); slider min/max labels `text-gray-600 text-[10px]` →
+  `text-slate-400 text-[11px]` (both sliders); X/Y axis `#94a3b8`; Horizon + Nominal/Real buttons
+  → `min-h-10` + focus ring; SeedRow + monthly sliders → `min-h-10`; number input → `min-h-10`.
+- Untouched: all RPCs/queries (`investment_trend`), projection math, `trailing3Range()`, seed
+  constants, `tabular`/`tabular-nums` on every ₹/% value, cursors (already `#475569`), `/dad`,
+  `/lite`, `lib/*`, `globals.css`, `/reports` charts.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 errors, 6 warnings) = exact
+  baseline, 0 new issues; `npm run build` succeeded (8 static routes incl. `/investments`).
+- Status `[~] BUILT (unverified)`. HARD STOP: awaiting owner desktop + mobile (375px) browser
+  check on `/investments` before committing.
+
+## Session: `/investments` visual polish — VERIFIED & committed
+- Owner browser check PASSED on `/investments` (desktop + mobile 375px): contrast, slider labels,
+  slate tooltips, axis ticks, and 40px controls all good; no mobile overflow.
+- `task_plan.md`: phase items and status `[~] BUILT (unverified)` → `[x] DONE`.
+- Staged `components/reports/WealthTrajectory.tsx`, `components/reports/FutureSimulator.tsx`
+  (+ planning docs force-added) and committed
+  `Investments: visual polish — contrast, chart parity, touch targets`.

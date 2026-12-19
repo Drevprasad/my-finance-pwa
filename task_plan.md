@@ -1,60 +1,39 @@
-# Task Plan — Dashboard (`/`) dark-mode polish
+# Task Plan
 
-**Status:** `[x] DONE` — owner browser-verified on `/` (desktop 1280/1440 + mobile 375px);
-committed as `Dashboard: Dark-mode contrast, tile alignment, and toolbar parity`.
+## Active phase: `/investments` visual polish (WealthTrajectory + FutureSimulator)
 
-Guardrails: styling/layout only — no Supabase queries, RPC args (`void_transactions`,
-`search_transaction_ids`, `p_ranges`), sort/debounce, CSV import, or SQL/schema/RLS.
-Never touch `/dad` or `/lite` (shared `inputCls` untouched). `lib/money.ts` untouched.
-Baseline: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 errors / 6 warnings).
+**Scope:** Styling/layout only in `components/reports/WealthTrajectory.tsx` and
+`components/reports/FutureSimulator.tsx`. Zero changes to Supabase queries, RPCs,
+projection math, or SQL. `/dad` and `/lite` untouched. `/reports` charts skipped (D1).
 
-## Items
+**Decisions locked by user:**
+- D1: Skip `/reports` — strictly `/investments` only.
+- D2: Tooltip slate-ramp swap (`border-gray-700 bg-gray-800` → `border-slate-600 bg-slate-800`).
 
-### 1. Contrast floor — `[x]`
-- `app/page.tsx:38` `qaFieldCls` `placeholder:text-gray-500` → `placeholder:text-gray-400`
-  (dashboard-only token; shared `inputCls` untouched).
-- `app/page.tsx` "for the selected period and account" caption → `text-slate-400`.
-- `app/page.tsx` system-account posting amount tone in `PostingAmounts` → `text-slate-400`
-  (still weight-distinct from emerald-400 / red-400).
-- `components/AccountCards.tsx` column note ("cost basis, not market value") → `text-slate-400`;
-  tile subtitle and card "owed" label → `text-slate-400`; `CardInfo` muted body + usage-bar
-  track `bg-gray-700` → `bg-slate-600`.
-- Measured: `text-gray-500` = 3.48:1 on `#151d2e` (fails 4.5 floor); `text-slate-400` = 6.57:1.
+**Checklist:**
+- [x] Contrast pass: `text-gray-500` → `text-slate-400` (WT :138/:169/:188/:245/:251/:259;
+  FS :81/:231/:278/:305/:355); `text-gray-600` → `text-slate-400` + `text-[10px]`→`text-[11px]`
+  (FS slider min/max labels, :103/:275).
+- [x] Recharts unification: axis `stroke` `#9ca3af` → `#94a3b8` (WT X/Y axes; FS X/Y axes).
+  Cursors already `#475569` — untouched.
+- [x] Tooltip swap: `border-slate-600 bg-slate-800` in both components (TrajTooltip, SimTooltip).
+- [x] Controls: `min-h-10` on Range/Horizon/Nominal-Real segmented buttons + `focus:ring-2
+  ring-blue-400/60` focus rings; `min-h-10` on both sliders (SeedRow + monthly savings) and
+  the monthly-savings number input. 16px font already enforced globally (globals.css `input`
+  rule) — no font change needed.
+- [x] Empty/loading: WT empty-state copy → `text-slate-400`; skeletons (`animate-pulse`) and
+  `text-red-400` error states kept as-is.
 
-### 2. Tap targets + toolbar parity with `/reports` — `[x]`
-- Kind toggle / search input / sort select / sort-dir button `min-h-8` → `min-h-10`
-  (identical to `app/reports/page.tsx:841-878`).
-- Quick Entry type toggle `min-h-9` → `min-h-10`.
-- Header range pills + prev/next period arrows + "Today" `min-h-9 min-w-9` → `min-h-10 min-w-10`.
-- Pill wrappers normalised to `border-gray-700 bg-gray-900 p-0.5` (Reports' raised surface).
+**Verification gate:**
+- `npx tsc --noEmit` → clean (TSC_OK).
+- `npm run lint` → 19 problems (13 errors, 6 warnings) = exact baseline, 0 new issues.
+- `npm run build` → succeeded, all routes prerendered.
 
-### 3. Account tile height alignment (per owner's tweak) — `[x]`
-- Per-column container `flex flex-col gap-3` → `grid grid-cols-1 gap-3` so tiles in one row
-  share a single height (no tall global `min-height`).
-- Tile itself → `flex h-full min-w-0 flex-col justify-between …`: shorter bank/cash tiles spread
-  their content instead of leaving a blank gap; `p-4`, `tabular`, `text-xl font-bold` unchanged.
+**Status:** `[x] DONE` — owner browser-verified on desktop + mobile (375px): contrast, slider
+labels, slate tooltips, axis ticks, and 40px controls confirmed good, no overflow.
+Committing as `Investments: visual polish — contrast, chart parity, touch targets`.
 
-### 4. Empty/loading state copy & colour — `[x]`
-- The three `p-8 text-center text-sm text-gray-500` states → `text-slate-400`, matching the
-  `app/reports/page.tsx:888, 890` convention.
-- "No transactions in <period>" branch keeps its `View previous period →` button unchanged.
-- Search `placeholder-gray-500` → `placeholder:text-gray-400`.
+---
 
-## Verification
-| Check | Result |
-|-------|--------|
-| `npx tsc --noEmit` | clean |
-| `npm run lint` | 19 problems (13 errors, 6 warnings) — exact baseline, 0 new |
-| `npm run build` | succeeded; all 8 routes static |
-| `git diff --stat` | 2 files, +27/−24 (`app/page.tsx`, `components/AccountCards.tsx`) |
-
-## Done-when — satisfied
-- Owner browser check on `/` PASSED (desktop 1280/1440 + mobile 375px): tile row alignment,
-  40px toolbar/header parity with `/reports`, contrast, and `tabular` ₹ amounts all confirmed.
-- Marked `[x] DONE` and committed `Dashboard: Dark-mode contrast, tile alignment, and toolbar parity`.
-  Commit hash recorded in `progress.md`.
-
-## Process rules
-- One small change at a time; after each, `npx tsc --noEmit`; UI changes also `npm run lint`.
-- Never touch `/dad` or `/lite`; no schema/SQL/RLS changes.
-- HARD STOP before commit: only the owner authorizes `[x] DONE` and the commit.
+## Prior phase: Dashboard (`/`) dark-mode polish — DONE (committed)
+`Dashboard: Dark-mode contrast, tile alignment, and toolbar parity` — user browser-verified.
