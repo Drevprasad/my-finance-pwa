@@ -51,7 +51,7 @@ function TrajTooltip({ active, payload }: {
   if (d.fd > 0) rows.push({ name: 'FD / RD', value: d.fd, color: COLORS.fd });
   if (d.liab > 0) rows.push({ name: 'Liabilities owed', value: d.liab, color: '#f87171' });
   return (
-    <div className="rounded-lg border border-gray-700 bg-gray-800 px-3 py-2 text-xs">
+    <div className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs">
       <div className="mb-1 font-semibold text-gray-200">{d.label}</div>
       {rows.map(r => (
         <div key={r.name} className="flex items-center justify-between gap-4">
@@ -135,7 +135,7 @@ export default function WealthTrajectory() {
     return (
       <section className="surface-panel p-5" aria-label="Wealth trajectory">
         <h2 className="mb-1 text-base font-semibold text-gray-100 sm:text-lg">Wealth trajectory</h2>
-        <p className="text-sm text-gray-500">No balance history yet.</p>
+        <p className="text-sm text-slate-400">No balance history yet.</p>
       </section>
     );
   }
@@ -166,7 +166,7 @@ export default function WealthTrajectory() {
           <p className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-sm">
             <span className="tabular font-semibold text-white">{formatINR(latest.net_worth_minor)}</span>
             <span className={`tabular text-xs ${
-              delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-red-400' : 'text-gray-500'}`}>
+              delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-red-400' : 'text-slate-400'}`}>
               {formatINRSigned(delta)}{pct !== null ? ` (${delta >= 0 ? '+' : ''}${pct.toFixed(1)}%)` : ''}{' '}
               over {range === 'All' ? 'all months' : `the last ${range}`}
             </span>
@@ -176,7 +176,7 @@ export default function WealthTrajectory() {
           {RANGES.map(r => (
             <button key={r.key} type="button" onClick={() => setRange(r.key)}
                     aria-pressed={range === r.key}
-                    className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
                       range === r.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
               {r.key}
             </button>
@@ -185,7 +185,7 @@ export default function WealthTrajectory() {
       </div>
 
       {all.length < 3 ? (
-        <p className="mb-2 text-[11px] text-gray-500">
+        <p className="mb-2 text-[11px] text-slate-400">
           Based on {all.length} month{all.length === 1 ? '' : 's'} of data.
         </p>
       ) : null}
@@ -194,8 +194,8 @@ export default function WealthTrajectory() {
       <div className="h-64 min-w-0">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={chartData} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-            <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
-            <YAxis width={56} stroke="#9ca3af" fontSize={11}
+            <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
+            <YAxis width={56} stroke="#94a3b8" fontSize={11}
                    tickFormatter={v => formatINRCompact(Number(v))} />
             <Tooltip content={<TrajTooltip />} cursor={{ stroke: '#475569' }} />
             <Area type="monotone" dataKey="liquid" name="Liquid cash" stackId="gross"
@@ -242,13 +242,13 @@ export default function WealthTrajectory() {
                 </span>
                 <span className="tabular text-gray-200">
                   {formatINR(a.value)}
-                  <span className="ml-2 text-gray-500">{(Math.max(0, a.value) / gross * 100).toFixed(1)}%</span>
+                  <span className="ml-2 text-slate-400">{(Math.max(0, a.value) / gross * 100).toFixed(1)}%</span>
                 </span>
               </li>
             ))}
           </ul>
           {latest.liabilities_minor > 0 ? (
-            <p className="mt-2 text-[11px] text-gray-500">
+            <p className="mt-2 text-[11px] text-slate-400">
               Liabilities owed {formatINR(latest.liabilities_minor)} are excluded from gross assets
               (net worth = gross assets − liabilities).
             </p>
@@ -256,7 +256,7 @@ export default function WealthTrajectory() {
         </div>
       ) : null}
 
-      <p className="mt-3 text-[11px] text-gray-500">
+      <p className="mt-3 text-[11px] text-slate-400">
         Month-end balances (cost basis = running sum of postings, not market value).
       </p>
     </section>
