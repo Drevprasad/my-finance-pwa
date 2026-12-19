@@ -131,13 +131,13 @@ function Card({ label, value, sub, accent, href }: {
       <div className="flex items-center justify-between gap-2">
         <div className="truncate text-xs text-gray-400" title={label}>{label}</div>
         {href ? (
-          <span aria-hidden className="text-sm text-gray-500 transition-colors group-hover:text-white">→</span>
+          <span aria-hidden className="text-sm text-slate-400 transition-colors group-hover:text-white">→</span>
         ) : null}
       </div>
       <div className="mt-0.5 truncate text-base font-semibold text-gray-100 tabular-nums" title={value}>
         {value}
       </div>
-      {sub ? <div className="truncate text-[11px] text-gray-500 tabular-nums" title={sub}>{sub}</div> : null}
+      {sub ? <div className="truncate text-[11px] text-slate-400 tabular-nums" title={sub}>{sub}</div> : null}
     </>
   );
   const cardCls = `rounded-xl border border-slate-700/80 border-l-2 ${accent} bg-slate-900/80 px-4 py-3`;

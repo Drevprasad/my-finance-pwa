@@ -189,28 +189,28 @@ function PanelBody({
                   if (allShownTicked) onUnselectIds(shownIds);
                   else onSelectIds(shownIds);
                 }}
-                className="min-h-9 rounded-md px-2 text-xs font-semibold text-gray-300 hover:bg-gray-800 hover:text-white"
+                className="min-h-10 rounded-md px-2 text-xs font-semibold text-gray-300 hover:bg-gray-800 hover:text-white"
               >
                 {allShownTicked ? 'Unselect shown' : 'Select all shown'}
               </button>
             ) : null}
             {selected.length > 0 ? (
               <button type="button" onClick={onClear}
-                      className="min-h-9 rounded-md px-2 text-xs text-gray-300 underline hover:text-white">
+                      className="min-h-10 rounded-md px-2 text-xs text-gray-300 underline hover:text-white">
                 Clear
               </button>
             ) : null}
           </div>
-          <span className="shrink-0 text-[11px] text-gray-500">Tick to include</span>
+          <span className="shrink-0 text-[11px] text-slate-400">Tick to include</span>
         </div>
       </div>
       <div className="max-h-60 overflow-y-auto p-1">
         {flat.length === 0 ? (
-          <p className="p-3 text-xs text-gray-500">{needle ? 'No matches' : emptyText}</p>
+          <p className="p-3 text-xs text-slate-400">{needle ? 'No matches' : emptyText}</p>
         ) : (
           shown.map(g => (
             <div key={g.heading}>
-              <div className="px-2 pt-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500">
+              <div className="px-2 pt-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                 {g.heading}
               </div>
               {g.items.map(it => (
@@ -234,7 +234,7 @@ function Option({
       <input type="checkbox" checked={checked} onChange={onChange}
              className="h-5 w-5 shrink-0 accent-blue-500" />
       <span className="min-w-0 flex-1 truncate text-sm text-gray-200" title={title}>{label}</span>
-      {hint ? <span className="shrink-0 text-[11px] capitalize text-gray-500">{hint}</span> : null}
+      {hint ? <span className="shrink-0 text-[11px] capitalize text-slate-400">{hint}</span> : null}
     </label>
   );
 }
@@ -280,7 +280,7 @@ export function Chip({ text, onRemove }: { text: string; onRemove: () => void })
     <span className="inline-flex max-w-full items-center gap-1 rounded-full border border-blue-700 bg-blue-900/50 py-0.5 pl-2.5 pr-1 text-xs text-blue-200">
       <span className="truncate">{text}</span>
       <button type="button" onClick={onRemove} aria-label={`Remove ${text}`}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-bold hover:text-red-400">
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-bold hover:text-red-400">
         ×
       </button>
     </span>
