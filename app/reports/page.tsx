@@ -141,22 +141,27 @@ export default function Reports() {
   const [years, setYears] = useState<number[]>([]);
   const [dayInput, setDayInput] = useState('');
   const [days, setDays] = useState<DateRange[]>([]);
+  // Tracks the `today` value used to seed the default ranges, so we initialize
+  // exactly once when `today` first becomes available (derive-during-render).
+  const [seededToday, setSeededToday] = useState<string | null>(null);
 
   // Newest request wins; older responses are ignored.
   const mainReq = useRef(0);
 
-  useEffect(() => {
-    if (!today) return;
+  // Seed default ranges the first time `today` is known (derive state during
+  // render rather than an effect; each setter keeps its "only if empty" guard).
+  if (today && today !== seededToday) {
     const y = Number(today.slice(0, 4));
     const m = Number(today.slice(5, 7));
 
+    setSeededToday(today);
     setRangeFrom(prev => prev || `${y}-01-01`);
     setRangeTo(prev => prev || today);
     setPickerYear(prev => prev ?? y);
     setYears(prev => (prev.length ? prev : [y]));
     setMonths(prev => (prev.length ? prev : [monthRange(y, m)]));
     setDays(prev => (prev.length ? prev : [dayRange(today)]));
-  }, [today]);
+  }
 
   const ranges: DateRange[] = useMemo(() => {
     if (mode === 'months') return months;
@@ -301,7 +306,7 @@ export default function Reports() {
     setSysIncomeAcc(allAcc.find(a => a.type === 'income')?.id ?? null);
     setCategories((catRes.data ?? []) as CategoryRow[]);
   }, []);
-  useEffect(() => { void loadReference(); }, [loadReference]);
+  useEffect(() => { void (async () => { await loadReference(); })(); }, [loadReference]);
 
   // Summary cards + charts + transaction list: same date ranges and filters, all in SQL.
   const load = useCallback(async () => {
@@ -412,7 +417,7 @@ export default function Reports() {
     setAnalyticsAll(analyticsAllRes && !analyticsAllRes.error ? ((analyticsAllRes.data as ReportsAnalytics | null) ?? null) : null);
     setIsLoading(false);
   }, [today, payload, filters, prevInfo]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void (async () => { await load(); })(); }, [load]);
 
   const visibleTxns = useMemo(() => {
     const getTxnAmount = (t: TxnRow) => {

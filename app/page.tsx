@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
-import CsvImport from '@/components/CsvImport';
+import dynamic from 'next/dynamic';
 import EditTxnModal from '@/components/EditTxnModal';
 import AccountCards from '@/components/AccountCards';
 import type { CardSummary } from '@/lib/creditCard';
@@ -14,6 +14,10 @@ import {
 import { formatINR, formatINRSigned, parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import { LEDGER_SELECT } from '@/app/ledger-query';
+
+// Heavy import panel (lib/csv.ts + components/csv-import/*): loaded only when the
+// collapsed "Import bank CSV" section is first opened.
+const CsvImport = dynamic(() => import('@/components/CsvImport'), { ssr: false });
 import type {
   AccountRow, BalanceRow, CategoryRow, DashboardSummary, TxnRow,
 } from '@/lib/types';
@@ -85,6 +89,7 @@ export default function Home() {
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null); // click-to-filter from account cards
 
   // Quick add
+  const [importOpened, setImportOpened] = useState(false);
   const [txnType, setTxnType] = useState<TxnType>('expense');
   const [payee, setPayee] = useState('');
   const [amount, setAmount] = useState('');
@@ -601,10 +606,15 @@ export default function Home() {
               </form>
 
               {/* CSV import lives in the card footer, behind a subtle top divider. */}
-              <details className="mt-4 border-t border-slate-800/80 pt-3">
+              <details
+                className="mt-4 border-t border-slate-800/80 pt-3"
+                onToggle={e => {
+                  if ((e.currentTarget as HTMLDetailsElement).open) setImportOpened(true);
+                }}
+              >
                 <summary className="cursor-pointer select-none text-sm font-semibold text-gray-200">Import bank CSV</summary>
                 <div className="mt-3">
-                  <CsvImport onImported={refreshAll} />
+                  {importOpened ? <CsvImport onImported={refreshAll} /> : null}
                 </div>
               </details>
             </section>

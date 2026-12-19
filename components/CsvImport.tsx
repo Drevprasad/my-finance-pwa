@@ -1,9 +1,9 @@
 // components/CsvImport.tsx
 'use client';
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Banner, btn, inputCls } from '@/components/ui';
+import { btn } from '@/components/ui';
 import {
   buildCleanedTemplateCsv,
   parseBankCsv,
@@ -11,377 +11,53 @@ import {
   type ParseReport,
 } from '@/lib/csv';
 import { fmtDate } from '@/lib/creditCard';
-import { formatINR, formatINRSigned } from '@/lib/money';
+import { formatINR } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type { CategoryRow, ImportResult, RuleRow } from '@/lib/types';
 import type { GpayEntry } from '@/lib/gpayPdf';
 
-interface Acc {
-  id: number;
-  name: string;
-  type: string;
-  subtype: string;
-  balance_minor: number;
-}
-
-interface StagedRow extends CanonicalRow {
-  _uid: string;
-  /** True when the transfer counterpart is real: auto-routed to the investment
-   *  account, kept for an ICICI card-payment row, or explicitly chosen/persisted. */
-  _transferChosen: boolean;
-}
-
-/** A Transfer row still needs a counterpart the user has explicitly confirmed. */
-const transferNeedsCounterpart = (r: StagedRow): boolean =>
-  r.kind === 'transfer' && !r.is_card_payment && !r._transferChosen;
-
-/** Group key shared by the Unique Merchants memo and group-wide edits. */
-const groupKeyOf = (r: StagedRow): string => {
-  const rKind = r.kind ?? (r.amount_minor < 0 ? 'expense' : 'income');
-  return `${(r.rule_key || r.payee || r.narration).trim().toUpperCase()}|${rKind}`;
-};
-
-/** True when a group's transfer rows disagree on the counterpart account.
- *  Card-payment rows are excluded: they keep their default by design. */
-const groupTransferMixed = (rows: StagedRow[]): boolean => {
-  const t = rows.filter(r => r.kind === 'transfer' && !r.is_card_payment);
-  if (t.length < 2) return false;
-  return (
-    new Set(t.map(r => (r.transfer_account_id != null ? String(r.transfer_account_id) : null)))
-      .size > 1
-  );
-};
-
-/** Opening/closing cross-check tolerance: ₹0.01 = 1 paise. */
-const BALANCE_TOLERANCE_MINOR = 1;
-
-/** Read-only ledger facts for the target account, fetched when a file is loaded. */
-interface LedgerCtx {
-  /** Existing non-opening transactions on this account. */
-  txCount: number;
-  earliestDate: string | null;
-  latestDate: string | null;
-  /** Existing opening-balance posting amount (signed) + its date, when present. */
-  openingMinor: number | null;
-  openingDate: string | null;
-  /** Every non-opening posting on this account (its own leg only). */
-  txns: { date: string; minor: number }[];
-  /** Fingerprints of active non-opening postings (1 entry per posting). */
-  activeFps: string[];
-  /** Fingerprints of soft-deleted (voided_at IS NOT NULL) postings. */
-  deletedFps: string[];
-  /** Deleted postings' own-leg dates/amounts/fingerprints, for the balance
-   *  cross-check note. The same record can be voided more than once, so callers
-   *  must dedupe by fingerprint before summing the net. */
-  deletedTxns: { date: string; minor: number; fp: string }[];
-}
-
-/** Classification of the uploaded statement against the ledger context.
- *  A = fresh account · B = newer/overlapping · C = older backfill · D = unverifiable. */
-interface CrossCheck {
-  case: 'A' | 'B' | 'C' | 'D';
-  stmtStart: string;
-  stmtEnd: string;
-  overlapCount: number;
-  /** true = opening/closing verified within ₹0.01, false = mismatch/gap, null = cannot verify. */
-  verified: boolean | null;
-  /** compareLedger − compareStmt, when a comparison was possible. */
-  diffMinor: number | null;
-  /** The two values compared, for the amber messages. */
-  compareLedgerMinor: number | null;
-  compareStmtMinor: number | null;
-  ledgerOpeningMinor: number;
-  ledgerStart: string | null;
-}
-
-/** Classify the upload and run the opening/closing cross-check (pure). */
-function classifyCrossCheck(
-  ledger: LedgerCtx,
-  stmtStart: string,
-  stmtEnd: string,
-  stmtOpeningMinor: number | null,
-  stmtClosingMinor: number | null,
-  hasBalCol: boolean,
-): CrossCheck {
-  const ledgerOpeningMinor = ledger.openingMinor ?? 0;
-  const overlapCount = ledger.txns.filter(
-    t => t.date >= stmtStart && t.date <= stmtEnd,
-  ).length;
-  const base = {
-    stmtStart,
-    stmtEnd,
-    overlapCount,
-    verified: null as boolean | null,
-    diffMinor: null as number | null,
-    compareLedgerMinor: null as number | null,
-    compareStmtMinor: null as number | null,
-    ledgerOpeningMinor,
-    ledgerStart: ledger.earliestDate,
-  };
-
-  // Case A — fresh account: nothing in the ledger yet.
-  if (ledger.txCount === 0 && ledgerOpeningMinor === 0) {
-    return { ...base, case: 'A', verified: hasBalCol };
-  }
-
-  // Case D — non-empty account but no running-balance column: cannot verify.
-  if (!hasBalCol || stmtOpeningMinor == null) {
-    return { ...base, case: 'D' };
-  }
-
-  // Case B — statement starts on/after the earliest ledger transaction.
-  if (stmtStart >= (ledger.earliestDate ?? '')) {
-    const ledgerBeforeStart =
-      ledgerOpeningMinor +
-      ledger.txns.filter(t => t.date < stmtStart).reduce((a, t) => a + t.minor, 0);
-    const diffMinor = ledgerBeforeStart - stmtOpeningMinor;
-    return {
-      ...base,
-      case: 'B',
-      diffMinor,
-      compareLedgerMinor: ledgerBeforeStart,
-      compareStmtMinor: stmtOpeningMinor,
-      verified: Math.abs(diffMinor) <= BALANCE_TOLERANCE_MINOR,
-    };
-  }
-
-  // Case C — older backfill: statement starts before the earliest ledger txn.
-  let expectedClosing: number;
-  if (stmtEnd < ledger.earliestDate!) {
-    // Statement ends before the ledger starts → the ledger opening balance
-    // should already equal the statement's closing balance.
-    expectedClosing = ledgerOpeningMinor;
-  } else {
-    // Overlapping backfill → ledger opening + postings through stmtEnd
-    // should equal the statement's closing balance.
-    expectedClosing =
-      ledgerOpeningMinor +
-      ledger.txns
-        .filter(t => t.date <= stmtEnd)
-        .reduce((a, t) => a + t.minor, 0);
-  }
-  const diffMinor =
-    expectedClosing - (stmtClosingMinor ?? expectedClosing);
-  return {
-    ...base,
-    case: 'C',
-    diffMinor,
-    compareLedgerMinor: expectedClosing,
-    compareStmtMinor: stmtClosingMinor,
-    verified: Math.abs(diffMinor) <= BALANCE_TOLERANCE_MINOR,
-  };
-}
-
-/** Default state of the Calibrate Opening Bal checkbox per case. */
-function defaultCalibrateFor(c: CrossCheck): boolean {
-  if (c.case === 'A' || c.case === 'C') return c.verified === true;
-  return false; // B (always) and D
-}
+import {
+  classifyCrossCheck,
+  defaultCalibrateFor,
+  groupKeyOf,
+  groupTransferMixed,
+  isBrokerageKeyword,
+  matchBrokerAccount,
+  matchCategoryFromHint,
+  pickDefaultCat,
+  transferNeedsCounterpart,
+} from '@/lib/csvImportMatch';
+import {
+  classifyRowStatuses,
+  getRowKey,
+  stagedFingerprint,
+} from '@/lib/csvImportRowStatus';
+import {
+  loadDeletedMemory,
+  loadRowOverrides,
+  saveDeletedMemory,
+  saveRowOverride,
+} from '@/lib/csvImportMemory';
+import { ImportSummaryCard } from '@/components/csv-import/ImportSummaryCard';
+import {
+  StagingNoticeBanners,
+  StagingTopBanners,
+} from '@/components/csv-import/StagingBanners';
+import { StagingRowTable } from '@/components/csv-import/StagingRowTable';
+import { StagingToolbar } from '@/components/csv-import/StagingToolbar';
+import type { ViewRow } from '@/components/csv-import/types';
+import {
+  BALANCE_TOLERANCE_MINOR,
+  type Acc,
+  type CardSetting,
+  type LedgerCtx,
+  type RowOverride,
+  type RowStatus,
+  type StagedRow,
+} from '@/lib/csvImportTypes';
 
 /** Deterministic date label with year (client-only modal text). */
 const fmtDateY = (iso: string): string => `${fmtDate(iso)} ${iso.slice(0, 4)}`;
-
-interface CardSetting {
-  id: number;
-  statement_day: number | null;
-  due_day: number | null;
-  credit_limit_minor: number | null;
-}
-
-type RowOverride = Partial<
-  Pick<StagedRow, 'payee' | 'category_id' | 'kind' | 'transfer_account_id' | 'notes'>
->;
-
-/** Brokerage keywords that identify a transfer row on their own (no account match needed). */
-const isBrokerageKeyword = (upperNarr: string, upperPayee: string, upperKey: string): boolean =>
-  upperKey === 'ZERODHA' ||
-  upperKey.startsWith('ZERODHA') ||
-  upperPayee.startsWith('ZERODHA') ||
-  upperNarr.includes('ZERODHA BROKING') ||
-  upperNarr.includes('UPI/ZERODHA');
-
-/** Picks the investment account whose name matches the brokerage row.
- *  A name word of 4+ letters must appear as a whole word (case-insensitive, word
- *  boundaries) in the narration/payee/rule key — plain substring matches are not
- *  enough. Longest matching word wins; a tie leaves the row unrouted. */
-const matchBrokerAccount = (
-  investmentAccs: Acc[],
-  upperNarr: string,
-  upperPayee: string,
-  upperKey: string,
-): number | null => {
-  let bestId: number | null = null;
-  let bestLen = 0;
-  for (const a of investmentAccs) {
-    const words = a.name
-      .trim()
-      .split(/\s+/)
-      .filter(w => w.replace(/[^A-Za-z]/g, '').length >= 4);
-    const hitLen = words.reduce(
-      (max, w) =>
-        new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(
-          `${upperNarr} ${upperPayee} ${upperKey}`,
-        )
-          ? Math.max(max, w.length)
-          : max,
-      0,
-    );
-    if (hitLen === 0) continue;
-    if (hitLen > bestLen) {
-      bestLen = hitLen;
-      bestId = a.id;
-    } else if (hitLen === bestLen) {
-      // Two accounts match on words of equal length — do not guess.
-      bestId = null;
-      bestLen = hitLen;
-    }
-  }
-  return bestId;
-};
-
-/** One staged row's relationship to the target account's ledger. */
-type RowStatus = 'new' | 'overlap' | 'deleted';
-
-/** Same shape as import_statement's v_seq_key: txn_date | amount_minor | ref,
- *  falling back to the first 48 characters of the narration (upper-cased).
- *  Frontend-only mirror — the SQL hash itself is never recomputed. */
-const fingerprintTail = (ref: string | null | undefined, narration: string): string => {
-  const trimmedRef = (ref ?? '').trim();
-  const narr = (narration ?? '').trim().replace(/\s+/g, ' ');
-  return trimmedRef || narr.toUpperCase().slice(0, 48);
-};
-
-const stagedFingerprint = (r: Pick<CanonicalRow, 'txn_date' | 'amount_minor' | 'ref' | 'narration'>): string =>
-  `${r.txn_date}|${r.amount_minor}|${fingerprintTail(r.ref, r.narration ?? '')}`;
-
-const bumpCount = (map: Map<string, number>, key: string): void => {
-  map.set(key, (map.get(key) ?? 0) + 1);
-};
-
-/** Classify every staged row against the ledger (1-to-1 on fingerprints).
- *  overlap = matches an active row · deleted = matches a voided row or a
- *  previously ×-dismissed fingerprint · new = neither. */
-function classifyRowStatuses(
-  rows: StagedRow[],
-  activeFps: string[],
-  deletedFps: string[],
-  memoryFps: Set<string>,
-): Record<string, RowStatus> {
-  const active = new Map<string, number>();
-  const deleted = new Map<string, number>();
-  for (const k of activeFps) bumpCount(active, k);
-  for (const k of deletedFps) bumpCount(deleted, k);
-
-  const out: Record<string, RowStatus> = {};
-  for (const r of rows) {
-    const fp = stagedFingerprint(r);
-    const activeHits = active.get(fp) ?? 0;
-    if (activeHits > 0) {
-      active.set(fp, activeHits - 1);
-      out[r._uid] = 'overlap';
-      continue;
-    }
-    const deletedHits = deleted.get(fp) ?? 0;
-    if (deletedHits > 0) {
-      deleted.set(fp, deletedHits - 1);
-      out[r._uid] = 'deleted';
-      continue;
-    }
-    out[r._uid] = memoryFps.has(fp) ? 'deleted' : 'new';
-  }
-  return out;
-}
-
-/** localStorage memory of rows the user deliberately dismissed with ×. */
-const deletedMemoryKey = (accId: string): string => `csv_deleted:${accId}`;
-
-function loadDeletedMemory(accId: string): Set<string> {
-  if (typeof window === 'undefined' || !accId) return new Set<string>();
-  try {
-    const raw = window.localStorage.getItem(deletedMemoryKey(accId));
-    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    return Array.isArray(parsed) ? new Set(parsed as string[]) : new Set<string>();
-  } catch {
-    return new Set<string>();
-  }
-}
-
-function saveDeletedMemory(accId: string, fingerprints: string[]): void {
-  if (typeof window === 'undefined' || !accId || !fingerprints.length) return;
-  try {
-    const known = loadDeletedMemory(accId);
-    for (const fp of fingerprints) known.add(fp);
-    window.localStorage.setItem(deletedMemoryKey(accId), JSON.stringify([...known]));
-  } catch {
-    // Ignore quota / private-mode errors — memory stays empty for this session.
-  }
-}
-
-const getRowKey = (r: CanonicalRow, idx: number): string =>
-  r.row_no != null
-    ? `r:${r.row_no}|${r.txn_date}|${r.amount_minor}`
-    : `i:${idx}|${r.txn_date}|${r.amount_minor}|${r.narration.slice(0, 24)}`;
-
-const getStorageKey = (accId: string, name: string): string =>
-  `csv_overrides:${accId}:${name}`;
-
-function loadRowOverrides(accId: string, name: string): Record<string, RowOverride> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(getStorageKey(accId, name));
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<string, RowOverride>;
-  } catch {
-    return {};
-  }
-}
-
-function saveRowOverride(
-  accId: string,
-  name: string,
-  key: string,
-  override: RowOverride,
-): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const all = loadRowOverrides(accId, name);
-    all[key] = { ...all[key], ...override };
-    window.localStorage.setItem(getStorageKey(accId, name), JSON.stringify(all));
-  } catch {
-    // Ignore quota / private-mode errors — edits stay in memory for this session.
-  }
-}
-
-const pickDefaultCat = (cats: CategoryRow[], kind: 'expense' | 'income'): number | null =>
-  cats.find(
-    c => c.kind === kind && /^(uncategori[sz]ed|general income|other income)$/i.test(c.name.trim()),
-  )?.id ??
-  cats.find(c => c.kind === kind)?.id ??
-  null;
-
-/**
- * Matches a pipe-delimited category hint (e.g. "groceries|supermarket|food")
- * against the user's actual active categories in Supabase.
- */
-function matchCategoryFromHint(
-  cats: CategoryRow[],
-  kind: 'expense' | 'income',
-  hint: string | null | undefined,
-): number | null {
-  if (!hint) return null;
-  const keywords = hint
-    .toLowerCase()
-    .split('|')
-    .map(k => k.trim())
-    .filter(Boolean);
-
-  const kindCats = cats.filter(c => c.kind === kind);
-  for (const kw of keywords) {
-    const exactOrPartial = kindCats.find(c => c.name.toLowerCase().includes(kw));
-    if (exactOrPartial) return exactOrPartial.id;
-  }
-  return null;
-}
 
 export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [accounts, setAccounts] = useState<Acc[]>([]);
@@ -489,7 +165,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   }, []);
 
   useEffect(() => {
-    void loadMeta();
+    void (async () => { await loadMeta(); })();
   }, [loadMeta]);
 
   useEffect(() => {
@@ -1015,7 +691,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     setOnlyUnresolvedTransfers(false);
   }
 
-  const visibleRows = useMemo(() => {
+  const visibleRows = useMemo<ViewRow[]>(() => {
     const q = searchFilter.trim().toLowerCase();
     const base =
       viewMode === 'grouped'
@@ -1031,11 +707,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _groupLast: g.lastDate,
             // Worst-case status across the group drives the row styling.
             _status:
-              g.rows.some(r => (rowStatuses[r._uid] ?? 'new') === 'deleted')
+              (g.rows.some(r => (rowStatuses[r._uid] ?? 'new') === 'deleted')
                 ? 'deleted'
                 : g.rows.some(r => (rowStatuses[r._uid] ?? 'new') === 'overlap')
                   ? 'overlap'
-                  : 'new',
+                  : 'new') as RowStatus,
             // Editing the payee changes the group key, so the panel closes — intended.
             _groupRows:
               openGroups[g.groupKey] && g.count > 1
@@ -1072,10 +748,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   }, [viewMode, groupedMerchants, listedRows, searchFilter, openGroups, onlyUnresolvedTransfers, rowStatuses]);
 
   const onFile = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
+    async (file: File) => {
 
       setResult(null);
       setReport(null);
@@ -1641,81 +1314,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
   return (
     <div className="flex h-fit flex-col gap-3 rounded-xl border border-dashed border-gray-700 bg-gray-800/70 p-5 shadow-lg">
-      <h2 className="text-base font-bold text-white sm:text-lg">Bulk import bank CSV</h2>
-
-      <div>
-        <label htmlFor="csv-account" className="mb-1 block text-xs font-medium text-gray-400">
-          Target Account
-        </label>
-        <select
-          id="csv-account"
-          value={accountId}
-          onChange={e => setAccountId(e.target.value)}
-          className={inputCls}
-        >
-          {accounts.map(a => (
-            <option key={a.id} value={a.id}>
-              {a.name}
-            </option>
-          ))}
-          {accounts.length === 0 && (
-            <option value="">No accounts — create one in Settings</option>
-          )}
-        </select>
-      </div>
-
-      <label className={btn('primary', 'w-full cursor-pointer')}>
-        {busy ? 'Importing…' : 'Choose Bank or Card Statement (.csv, .xls, .xlsx)'}
-        <input
-          type="file"
-          accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          className="sr-only"
-          onChange={onFile}
-          disabled={busy}
-        />
-      </label>
-
-      <p className="text-xs leading-relaxed text-gray-400">
-        Auto-extracts <strong className="text-gray-200">Payees, Dividends, Salary & Categories</strong>, groups recurring merchants for 1-click editing, and syncs your statement balance automatically.
-      </p>
-
-      {error ? <Banner kind="error">{error}</Banner> : null}
-
-      {report && report.failed.length > 0 ? (
-        <div className="rounded border border-amber-800/60 bg-amber-950/30 p-2.5 text-xs text-amber-300">
-          <div className="font-semibold">
-            Skipped {report.failed.length} non-transaction row(s):
-          </div>
-          <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto">
-            {report.failed.slice(0, 8).map(f => (
-              <li key={f.row}>
-                Row {f.row}: {f.reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-
-      {result ? (
-        <div className="space-y-1 rounded-lg border border-gray-700 bg-gray-900 p-3 text-xs">
-          <p className="font-semibold text-emerald-400">
-            Inserted {result.inserted} transaction(s)
-          </p>
-          <p className="text-gray-400">Skipped active duplicates: {result.skipped}</p>
-          {result.failed.length > 0 ? (
-            <>
-              <p className="text-red-400">Rejected: {result.failed.length}</p>
-              <ul className="max-h-24 space-y-0.5 overflow-y-auto text-red-300">
-                {result.failed.slice(0, 10).map(f => (
-                  <li key={f.row}>
-                    Row {f.row}: {f.reason}
-                  </li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-        </div>
-      ) : null}
+      <ImportSummaryCard
+        accounts={accounts}
+        accountId={accountId}
+        busy={busy}
+        error={error}
+        report={report}
+        result={result}
+        onAccountIdChange={setAccountId}
+        onFileChange={onFile}
+      />
 
       {/* Interactive Staging & Bulk Merchant Editor Modal */}
       {showStaging && typeof document !== 'undefined'
@@ -1829,793 +1437,88 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               </div>
             </div>
 
-            {error ? (
-              <div className="px-4 pt-3">
-                <Banner kind="error">{error}</Banner>
-              </div>
-            ) : null}
+            <StagingTopBanners
+              error={error}
+              crossCheck={crossCheck}
+              deletionCheck={deletionCheck}
+              confirmOpen={confirmOpen}
+              confirmMessage={confirmMessage}
+              restoredDeletedCount={restoredDeletedCount}
+              overlapRowCount={overlapRowCount}
+              onCancelConfirm={() => setConfirmOpen(false)}
+              onConfirmCommit={() => {
+                setConfirmOpen(false);
+                void commitImport();
+              }}
+            />
 
-            {/* Opening/Closing Balance Cross-Check (ledger context vs statement) */}
-            {crossCheck && crossCheck.case !== 'A' ? (
-              <div className="border-b border-gray-800 px-4 py-2 text-[11px]">
-                {crossCheck.case === 'C' ? (
-                  <div className="mb-1 text-sky-300">
-                    Older data: the uploaded file covers{' '}
-                    <span className="font-mono">
-                      {fmtDateY(crossCheck.stmtStart)} – {fmtDateY(crossCheck.stmtEnd)}
-                    </span>
-                    , but this account&apos;s current ledger starts{' '}
-                    <span className="font-mono">
-                      {crossCheck.ledgerStart ? fmtDateY(crossCheck.ledgerStart) : '—'}
-                    </span>
-                    .
-                  </div>
-                ) : null}
-                {crossCheck.case === 'B' && crossCheck.verified === true ? (
-                  <span className="text-emerald-400">✓ Opening matches ledger</span>
-                ) : null}
-                {crossCheck.case === 'B' && crossCheck.verified === false ? (
-                  <span className="text-amber-300">
-                    ⚠ Opening diff: ±{formatINR(Math.abs(crossCheck.diffMinor ?? 0))} (Ledger{' '}
-                    <span className="font-mono">
-                      {formatINR(crossCheck.compareLedgerMinor ?? 0)}
-                    </span>{' '}
-                    vs Statement{' '}
-                    <span className="font-mono">
-                      {formatINR(crossCheck.compareStmtMinor ?? 0)}
-                    </span>
-                    ) — please check the uploaded file
-                  </span>
-                ) : null}
-                {crossCheck.case === 'C' && crossCheck.verified === true ? (
-                  <span className="text-emerald-400">✓ Backfill stitches cleanly</span>
-                ) : null}
-                {crossCheck.case === 'C' && crossCheck.verified === false ? (
-                  <span className="text-amber-300">
-                    ⚠ Backfill gap/mismatch (±
-                    {formatINR(Math.abs(crossCheck.diffMinor ?? 0))}) — please check the
-                    uploaded file or import missing months first
-                  </span>
-                ) : null}
-                {crossCheck.case === 'D' ? (
-                  <span className="text-amber-300">
-                    ⚠ No running balance column — please check the uploaded file (account
-                    & dates) before committing
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
+            <StagingToolbar
+              stagingMetrics={stagingMetrics}
+              crossCheck={crossCheck}
+              deletionCheck={deletionCheck}
+              hasSkippedRows={skippedRows.length > 0}
+              syncOpeningBalance={syncOpeningBalance}
+              onSyncOpeningBalanceChange={setSyncOpeningBalance}
+              viewMode={viewMode}
+              groupedCount={groupedMerchants.length}
+              activeCount={activeRows.length}
+              overlapRowCount={overlapRowCount}
+              hideOverlaps={hideOverlaps}
+              onToggleHideOverlaps={() => setHideOverlaps(value => !value)}
+              searchFilter={searchFilter}
+              onSearchChange={setSearchFilter}
+              deletedRowCount={deletedRowCount}
+              hideDeleted={hideDeleted}
+              onToggleHideDeleted={() => setHideDeleted(value => !value)}
+              restoredDeletedCount={restoredDeletedCount}
+              onlyUnresolvedTransfers={onlyUnresolvedTransfers}
+              onShowAllTransfers={() => setOnlyUnresolvedTransfers(false)}
+              onViewModeChange={mode => {
+                setSkippedSel({});
+                setViewMode(mode);
+              }}
+            />
 
-            {/* Previously deleted records — own banner, shown even on case A. */}
-            {deletionCheck && deletionCheck.deletedCount > 0 ? (
-              <div className="border-b border-rose-800/40 bg-rose-950/20 px-4 py-2 text-[11px] text-rose-200">
-                <span className="font-semibold">
-                  {deletionCheck.deletedCount} unique deleted record(s) on this account{' '}
-                  {deletionCheck.deletedBeforeStmt > 0 && deletionCheck.deletedWithinStmt === 0
-                    ? 'before this statement'
-                    : deletionCheck.deletedBeforeStmt > 0
-                      ? `— ${deletionCheck.deletedBeforeStmt} before it, ${deletionCheck.deletedWithinStmt} inside the statement range`
-                      : 'within the statement range'}
-                </span>
-                <span className="ml-2">
-                  — net {formatINRSigned(deletionCheck.deletedNetMinor)}
-                  {deletionCheck.explained
-                    ? `; explains the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`
-                    : `; does not explain the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`}
-                </span>
-              </div>
-            ) : null}
+            <StagingNoticeBanners
+              skippedRowCount={skippedRows.length}
+              skippedNetMinor={skippedNetMinor}
+              previewClosingMinor={previewClosingMinor}
+              statementClosingMinor={statementClosingMinor}
+              onRestoreAllSkipped={restoreAllSkipped}
+              cardMeta={report?.card_meta ?? null}
+              isCreditCard={selectedAccount?.subtype === 'credit_card'}
+              hasExistingCardDay={Boolean(cardSettings[Number(accountId)]?.statement_day)}
+              saveCardMeta={saveCardMeta}
+              onSaveCardMetaChange={setSaveCardMeta}
+              cardPaymentCount={cardPaymentCount}
+            />
 
-            {/* Pre-commit confirmation gate (case C mismatch, verified mismatch, or case D) */}
-            {confirmOpen && crossCheck && confirmMessage ? (
-              <div className="border-b border-amber-800/50 bg-amber-950/30 px-4 py-2.5 text-[11px] text-amber-200">
-                <div className="font-semibold">Confirm before committing</div>
-                <p className="mt-1">{confirmMessage}</p>
-                {restoredDeletedCount > 0 ? (
-                  <p className="mt-1 text-rose-200">
-                    {restoredDeletedCount} previously deleted row(s) will be restored and
-                    committed along with this file.
-                  </p>
-                ) : null}
-                {overlapRowCount > 0 ? (
-                  <p className="mt-1 text-slate-300">
-                    {overlapRowCount} overlapping row(s) match existing ledger transactions and
-                    are skipped on commit.
-                  </p>
-                ) : null}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmOpen(false)}
-                    className={btn('neutral', 'text-xs')}
-                  >
-                    Cancel / Review File
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmOpen(false);
-                      void commitImport();
-                    }}
-                    className={btn('primary', 'text-xs')}
-                  >
-                    Yes, Commit Rows
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            {/* Toolbar: View Mode Toggle + Search + Statement Balance Summary */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 bg-gray-950/60 px-4 py-2.5 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSkippedSel({});
-                      setViewMode('grouped');
-                    }}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-                      viewMode === 'grouped'
-                        ? 'bg-blue-600 text-white'
-                        : 'text-gray-400 hover:text-white'
-                    }`}
-                  >
-                    Unique Merchants ({groupedMerchants.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSkippedSel({});
-                      setViewMode('all');
-                    }}
-                    className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-                      viewMode === 'all'
-                        ? 'bg-blue-600 text-white'
-                        : 'text-gray-400 hover:text-white'
-                    }`}
-                  >
-                    All Rows ({activeRows.length})
-                  </button>
-                </div>
-
-                {overlapRowCount > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setHideOverlaps(v => !v)}
-                    title={
-                      hideOverlaps
-                        ? 'Show the overlapping rows (they are skipped on commit)'
-                        : 'Hide the overlapping rows from the review'
-                    }
-                    className="rounded-md border border-slate-600/60 bg-slate-800/60 px-2.5 py-1 text-xs text-slate-300 transition hover:bg-slate-800"
-                  >
-                    {hideOverlaps ? 'Show' : 'Hide'} overlapping ({overlapRowCount})
-                  </button>
-                ) : null}
-
-                <input
-                  type="search"
-                  value={searchFilter}
-                  onChange={e => setSearchFilter(e.target.value)}
-                  placeholder="Filter payee, remarks, or notes…"
-                  className="w-48 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-                />
-                {crossCheck && crossCheck.overlapCount > 0 ? (
-                  <span
-                    title="Existing ledger transactions inside the uploaded file's date range — import_statement skips duplicates on commit"
-                    className="rounded-full border border-sky-700/60 bg-sky-950/40 px-2.5 py-1 text-[11px] text-sky-300"
-                  >
-                    Overlaps {crossCheck.overlapCount} existing txn(s) — duplicates skipped on
-                    commit
-                  </span>
-                ) : null}
-                {deletedRowCount > 0 ? (
-                  <span
-                    title={
-                      'Rows this account previously deleted (voided) or that you dismissed with × before — excluded from this import unless restored'
-                    }
-                    className="rounded-full border border-rose-700/60 bg-rose-950/40 px-2.5 py-1 text-[11px] text-rose-200"
-                  >
-                    {deletedRowCount} previously deleted record(s) detected — excluded by default
-                  </span>
-                ) : null}
-                {deletedRowCount > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setHideDeleted(v => !v)}
-                    className="cursor-pointer rounded-full border border-rose-600/60 bg-rose-950/40 px-2.5 py-1 text-xs text-rose-300 transition hover:bg-rose-950/60"
-                  >
-                    {hideDeleted ? 'Show deleted' : 'Hide deleted'}
-                  </button>
-                ) : null}
-                {restoredDeletedCount > 0 ? (
-                  <span className="rounded-full border border-rose-500 bg-rose-900/50 px-2.5 py-1 text-[11px] text-rose-100">
-                    {restoredDeletedCount} restored row(s) will be committed
-                  </span>
-                ) : null}
-                {onlyUnresolvedTransfers ? (
-                  <button
-                    type="button"
-                    onClick={() => setOnlyUnresolvedTransfers(false)}
-                    title="Show all rows again"
-                    className="cursor-pointer rounded-full border border-amber-600/60 bg-amber-950/40 px-2.5 py-1 text-xs text-amber-300 transition hover:bg-amber-950/60"
-                  >
-                    Showing unresolved transfers · Show all
-                  </button>
-                ) : null}
-              </div>
-
-              {/* Compact Statement Balance Bar */}
-              <div className="flex flex-wrap items-center gap-4">
-                {stagingMetrics.csvOpeningMinor != null && (
-                  <div>
-                    <span className="text-gray-400">Opening: </span>
-                    <strong className="font-mono text-gray-200">
-                      {formatINR(stagingMetrics.csvOpeningMinor)}
-                    </strong>
-                  </div>
-                )}
-                {crossCheck && crossCheck.overlapCount > 0 && deletionCheck ? (
-                  <>
-                    <div>
-                      <span className="text-gray-400">Effective Opening: </span>
-                      <strong
-                        className="font-mono text-slate-300"
-                        title="Statement closing balance minus the net of the new (non-overlapping) rows — matches the rows that will actually be committed"
-                      >
-                        {formatINR(deletionCheck.effectiveOpeningMinor)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-gray-400">New Net: </span>
-                      <strong
-                        className={`font-mono ${
-                          deletionCheck.newOnlyNetMinor < 0 ? 'text-red-400' : 'text-emerald-400'
-                        }`}
-                        title="Net of the rows that will be committed (overlaps and un-restored deleted rows excluded)"
-                      >
-                        {formatINRSigned(deletionCheck.newOnlyNetMinor)}
-                      </strong>
-                    </div>
-                  </>
-                ) : null}
-                <div>
-                  <span className="text-gray-400">Net: </span>
-                  <strong
-                    className={`font-mono ${
-                      stagingMetrics.netChangeMinor < 0 ? 'text-red-400' : 'text-emerald-400'
-                    }`}
-                  >
-                    {formatINRSigned(stagingMetrics.netChangeMinor)}
-                  </strong>
-                </div>
-                {stagingMetrics.csvClosingMinor != null && (
-                  <div>
-                    <span className="text-gray-400">Closing Bal: </span>
-                    <strong className="font-mono text-emerald-400">
-                      {formatINR(stagingMetrics.csvClosingMinor)}
-                    </strong>
-                  </div>
-                )}
-                {stagingMetrics.csvOpeningMinor != null && (
-                  <label
-                    className={`flex items-center gap-1.5 rounded border border-gray-700 bg-gray-900 px-2.5 py-1 text-[11px] text-gray-300 ${
-                      skippedRows.length > 0 ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
-                    }`}
-                    title={
-                      skippedRows.length > 0
-                        ? 'Disabled while rows are skipped — calibrating would hide the balance difference the skipped rows create'
-                        : crossCheck
-                          ? crossCheck.verified === true
-                            ? 'Auto-checked against the ledger — the opening balance matches'
-                            : 'Could not be verified against the ledger automatically — review before committing'
-                          : undefined
-                    }
-                  >
-                    <input
-                      type="checkbox"
-                      disabled={skippedRows.length > 0}
-                      checked={syncOpeningBalance}
-                      onChange={e => setSyncOpeningBalance(e.target.checked)}
-                      className="rounded border-gray-600 bg-gray-950 text-blue-500"
-                    />
-                    <span>Calibrate Opening Bal</span>
-                  </label>
-                )}
-              </div>
-            </div>
-
-            {/* Skipped rows: never deleted, never committed, never persisted */}
-            {skippedRows.length > 0 ? (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-gray-800 bg-orange-950/25 px-4 py-1.5 text-[11px] text-orange-200">
-                <span>
-                  {skippedRows.length} row(s) skipped (net{' '}
-                  <span className="font-mono">{formatINRSigned(skippedNetMinor)}</span>) –{' '}
-                  <button
-                    type="button"
-                    onClick={restoreAllSkipped}
-                    className="cursor-pointer font-semibold text-orange-300 underline hover:text-orange-100"
-                  >
-                    Restore all
-                  </button>
-                </span>
-                {previewClosingMinor != null && statementClosingMinor != null ? (
-                  <span className="font-medium">
-                    Skipped rows change the closing balance: preview{' '}
-                    <span className="font-mono">{formatINR(previewClosingMinor)}</span> vs
-                    statement{' '}
-                    <span className="font-mono">{formatINR(statementClosingMinor)}</span> (net{' '}
-                    <span className="font-mono">
-                      {formatINRSigned(previewClosingMinor - statementClosingMinor)}
-                    </span>
-                    ). Opening-balance calibration stays off.
-                  </span>
-                ) : null}
-              </div>
-            ) : null}
-
-            {report?.card_meta && selectedAccount?.subtype === 'credit_card' ? (
-              <div className="border-b border-gray-800 bg-sky-950/25 px-4 py-2 text-[11px] text-sky-200">
-                <label className="flex flex-wrap cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={saveCardMeta}
-                    onChange={e => setSaveCardMeta(e.target.checked)}
-                    className="rounded border-gray-600 bg-gray-950 text-sky-500"
-                  />
-                  <span className="font-medium text-sky-100">
-                    {cardSettings[Number(accountId)]?.statement_day
-                      ? 'Update card details from statement'
-                      : 'Save card details to this card'}
-                  </span>
-                  <span className="font-mono text-sky-300">
-                    Statement day: {report.card_meta.statement_day ?? '—'} · Due day:{' '}
-                    {report.card_meta.due_day ?? '—'}
-                    {report.card_meta.due_date ? ` (Due ${fmtDate(report.card_meta.due_date)})` : ''}
-                    {report.card_meta.credit_limit_minor != null
-                      ? ` · Limit: ${formatINR(report.card_meta.credit_limit_minor)}`
-                      : ''}
-                    {report.card_meta.total_due_minor != null
-                      ? ` · Total due: ${formatINR(report.card_meta.total_due_minor)}`
-                      : ''}
-                  </span>
-                </label>
-              </div>
-            ) : null}
-
-            {cardPaymentCount > 0 ? (
-              <div className="border-b border-gray-800 bg-amber-950/20 px-4 py-1.5 text-[11px] text-amber-300">
-                {cardPaymentCount} card bill payment row(s) detected — remove already-imported ones with ✕ (they usually appear as “ATD/Auto Debit CC” in the Bank CSV) to avoid duplicates.
-              </div>
-            ) : null}
-
-            {/* Staging Table */}
-            <div
-              className="flex-1 overflow-auto p-3 sm:p-4"
-              onScroll={() => setPayeeTooltip(null)}
-            >
-              <table className="w-full min-w-[1020px] border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-gray-800 bg-gray-950/70 text-gray-400">
-                    <th className="w-28 p-2.5">
-                      {viewMode === 'grouped' ? 'Count / Date' : 'Date'}
-                    </th>
-                    <th className="w-56 p-2.5">Payee (Auto-Extracted)</th>
-                    <th className="p-2.5">Sample Transaction Remarks</th>
-                    <th className="w-28 p-2.5">Type</th>
-                    <th className="w-52 p-2.5">Category / Transfer To</th>
-                    <th className="w-32 p-2.5 text-right">
-                      {viewMode === 'grouped' ? 'Total Amount' : 'Amount'}
-                    </th>
-                    {viewMode === 'all' && (
-                      <th className="w-32 p-2.5 text-right">Running Bal</th>
-                    )}
-                    <th className="w-10 p-2.5"></th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-800/70">
-                  {visibleRows.map(row => {
-                    const rowKind = row.kind ?? (row.amount_minor < 0 ? 'expense' : 'income');
-                    const displayAmount =
-                      viewMode === 'grouped' ? row._groupTotal : row.amount_minor;
-                    const hasNote = Boolean((row.notes ?? '').trim());
-                    const needTransferAcc = row._transferFlagged;
-                    const noteOpen = Boolean(openNotes[row._uid]);
-                    const groupKey = groupKeyOf(row);
-                    const groupOpen = Boolean(openGroups[groupKey]);
-                    const selectedInGroup = row._groupRows.filter(r => skippedSel[r._uid]).length;
-                    const colSpan = viewMode === 'all' ? 8 : 7;
-
-                    return (
-                      <Fragment key={row._uid}>
-                        <tr
-                          key={row._uid}
-                          className={`hover:bg-gray-800/40 ${
-                            row._status === 'overlap'
-                              ? 'bg-slate-800/35 opacity-70'
-                              : row._status === 'deleted'
-                                ? 'bg-rose-500/[0.08] border-l-2 border-rose-500/70'
-                                : needTransferAcc
-                                  ? 'bg-amber-500/[0.06]'
-                                  : ''
-                          }`}
-                        >
-                        <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
-                          {viewMode === 'grouped' ? (
-                            row._groupCount > 1 ? (
-                              <div className="flex flex-col gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => toggleGroup(groupKey)}
-                                  title={
-                                    groupOpen
-                                      ? 'Hide transactions in this group'
-                                      : 'Show transactions in this group'
-                                  }
-                                  aria-expanded={groupOpen}
-                                  className="inline-flex w-fit cursor-pointer items-center rounded-md border border-blue-800/60 bg-blue-950/70 px-2 py-0.5 text-xs font-semibold text-blue-300 hover:bg-blue-900/70"
-                                >
-                                  {row._groupCount}×
-                                </button>
-                                <span className="flex flex-col">
-                                  <span className="whitespace-nowrap text-[11px] text-gray-400">
-                                    {row._groupFirst}
-                                  </span>
-                                  {row._groupLast !== row._groupFirst ? (
-                                    <span className="whitespace-nowrap text-[11px] text-gray-400">
-                                      {row._groupLast}
-                                    </span>
-                                  ) : null}
-                                </span>
-                              </div>
-                            ) : (
-                              row.txn_date
-                            )
-                          ) : (
-                            row.txn_date
-                          )}
-                        </td>
-                        <td className="p-2">
-                          <input
-                            type="text"
-                            value={row.payee ?? ''}
-                            onChange={e => updateRowPayee(row._uid, e.target.value)}
-                            placeholder="Enter Payee"
-                            title={row.payee ?? ''}
-                            onMouseEnter={e => {
-                              const text = row.payee ?? '';
-                              if (!text) return;
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              setPayeeTooltip({
-                                text,
-                                left: rect.left,
-                                top: rect.top < 56 ? rect.bottom + 4 : rect.top - 6,
-                                below: rect.top < 56,
-                              });
-                            }}
-                            onMouseLeave={() => setPayeeTooltip(null)}
-                            onFocus={() => setPayeeTooltip(null)}
-                            className="w-full rounded border border-gray-700 bg-gray-950 px-2.5 py-1.5 text-xs text-white focus:border-blue-500 focus:outline-none"
-                          />
-                        </td>
-                        <td className="p-2 font-mono text-[11px] text-gray-400">
-                          <div className="max-w-md break-all leading-relaxed">
-                            {row.narration}
-                          </div>
-                          {row._status === 'overlap' ? (
-                            <span
-                              className="mt-1 inline-block rounded border border-slate-600 bg-slate-800/70 px-1.5 py-0.5 text-[10px] font-normal font-mono text-slate-300"
-                              title="Already present in this account's ledger — import_statement skips it on commit"
-                            >
-                              Already imported
-                            </span>
-                          ) : null}
-                          {row._status === 'deleted' ? (
-                            <span
-                              className="mt-1 inline-block rounded border border-rose-700/60 bg-rose-950/50 px-1.5 py-0.5 text-[10px] font-normal font-mono text-rose-200"
-                              title="This record was previously deleted (voided) or dismissed with × — excluded unless you click Restore"
-                            >
-                              Previously deleted
-                            </span>
-                          ) : null}
-                          {row.is_card_payment ? (
-                            <span
-                              className="mt-1 inline-block rounded border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-normal font-mono text-amber-300"
-                              title="Card payment — remove with × if already imported from Bank CSV to avoid duplicate"
-                            >
-                              Card payment — remove with × if already imported from Bank CSV to avoid duplicate
-                            </span>
-                          ) : null}
-                        </td>
-                        <td className="p-2">
-                          <select
-                            value={rowKind}
-                            onChange={e =>
-                              updateRowKind(
-                                row._uid,
-                                e.target.value as 'expense' | 'income' | 'transfer',
-                              )
-                            }
-                            className="w-full min-w-[104px] rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-white"
-                          >
-                            <option value="expense">Expense</option>
-                            <option value="income">Income</option>
-                            <option value="transfer">Transfer</option>
-                          </select>
-                        </td>
-                        <td className="p-2">
-                          {rowKind === 'transfer' ? (
-                            <>
-                            <select
-                              ref={el => {
-                                if (el) transferSelRefs.current.set(row._uid, el);
-                                else transferSelRefs.current.delete(row._uid);
-                              }}
-                              value={row._transferMixed ? '' : row.transfer_account_id ?? ''}
-                              onChange={e =>
-                                updateRowTransferAcc(
-                                  row._uid,
-                                  e.target.value ? Number(e.target.value) : null,
-                                )
-                              }
-                              className={`w-full rounded border bg-gray-950 px-2 py-1.5 text-xs ${
-                                needTransferAcc
-                                  ? 'border-amber-500/70 text-amber-200'
-                                  : 'border-purple-700/70 text-purple-200'
-                              }`}
-                            >
-                              {row._transferMixed || row.transfer_account_id == null ? (
-                                <option value="">
-                                  {row._transferMixed
-                                    ? 'Mixed — choose account…'
-                                    : needTransferAcc
-                                      ? 'Choose account…'
-                                      : 'Select account…'}
-                                </option>
-                              ) : null}
-                              {accounts
-                                .filter(
-                                  a =>
-                                    String(a.id) !== accountId &&
-                                    (a.type === 'asset' || a.type === 'liability') &&
-                                    a.subtype !== 'system',
-                                )
-                                .map(a => (
-                                  <option key={a.id} value={a.id}>
-                                    To: {a.name}
-                                  </option>
-                                ))}
-                            </select>
-                            {needTransferAcc ? (
-                              <p className="mt-1 text-[10px] font-medium text-amber-300">
-                                ⚠ Needs counterpart account
-                              </p>
-                            ) : null}
-                            </>
-                          ) : (
-                            <select
-                              value={row.category_id ?? ''}
-                              onChange={e =>
-                                updateRowCategory(
-                                  row._uid,
-                                  e.target.value ? Number(e.target.value) : null,
-                                )
-                              }
-                              className="w-full rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-white"
-                            >
-                              {categories
-                                .filter(c => c.kind === rowKind)
-                                .map(c => (
-                                  <option key={c.id} value={c.id}>
-                                    {c.name}
-                                  </option>
-                                ))}
-                            </select>
-                          )}
-                        </td>
-                        <td
-                          className={`tabular whitespace-nowrap p-2 text-right font-mono font-semibold ${
-                            displayAmount < 0 ? 'text-red-400' : 'text-emerald-400'
-                          }`}
-                        >
-                          {formatINRSigned(displayAmount)}
-                        </td>
-                        {viewMode === 'all' && (
-                          <td className="tabular whitespace-nowrap p-2 text-right font-mono text-gray-300">
-                            {row.balance_minor != null ? (
-                              formatINR(row.balance_minor)
-                            ) : (
-                              <span className="text-gray-600">—</span>
-                            )}
-                          </td>
-                        )}
-                        <td className="p-2 text-right">
-                          {row._status === 'deleted' ? (
-                            <button
-                              type="button"
-                              onClick={() => restoreDeletedRow(row._uid)}
-                              title={
-                                restoredDeleted[row._uid]
-                                  ? 'Undo the restore — exclude this previously deleted row'
-                                  : 'Restore this previously deleted row into the import'
-                              }
-                              className={`rounded px-2 py-1 text-xs transition ${
-                                restoredDeleted[row._uid]
-                                  ? 'bg-rose-900/50 text-rose-100 hover:bg-rose-900/70'
-                                  : 'text-rose-300 hover:bg-rose-950/60'
-                              }`}
-                            >
-                              {restoredDeleted[row._uid] ? 'Restored' : 'Restore'}
-                            </button>
-                          ) : null}
-                          <button
-                            type="button"
-                            onClick={() => toggleNoteEditor(row._uid)}
-                            title={hasNote ? 'Edit note' : 'Add note'}
-                            className={`relative rounded px-2 py-1 hover:bg-gray-800 ${
-                              hasNote ? 'text-amber-300' : 'text-gray-500 hover:text-amber-300'
-                            }`}
-                          >
-                            📝
-                            {hasNote ? (
-                              <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-400" />
-                            ) : null}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              viewMode === 'grouped'
-                                ? skipMerchantGroup(row._uid)
-                                : skipRow(row._uid)
-                            }
-                            title={
-                              viewMode === 'grouped'
-                                ? `Skip all ${row._groupCount} row(s) for this merchant`
-                                : 'Skip this row'
-                            }
-                            className="rounded px-2 py-1 text-gray-500 hover:bg-gray-800 hover:text-red-400"
-                          >
-                            ✕
-                          </button>
-                        </td>
-                      </tr>
-                      {viewMode === 'grouped' && row._groupRows.length > 0 ? (
-                        <tr className="bg-blue-950/15">
-                          <td colSpan={colSpan} className="p-2 pt-1">
-                            <div className="mb-1 flex items-center justify-between text-[11px] text-blue-300">
-                              <span className="flex flex-wrap items-center gap-2">
-                                <span>
-                                  {row._groupRows.length} transactions in this group · net
-                                  total
-                                </span>
-                                {selectedInGroup > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      skipRows(
-                                        row._groupRows
-                                          .filter(r => skippedSel[r._uid])
-                                          .map(r => r._uid),
-                                      )
-                                    }
-                                    className="cursor-pointer rounded border border-red-800/70 bg-red-950/60 px-2 py-0.5 font-semibold text-red-300 hover:bg-red-900/60"
-                                  >
-                                    Skip selected ({selectedInGroup})
-                                  </button>
-                                ) : null}
-                              </span>
-                              <span className="tabular font-mono font-semibold">
-                                {formatINRSigned(row._groupTotal)}
-                              </span>
-                            </div>
-                            <table className="w-full">
-                              <tbody className="divide-y divide-gray-800/60">
-                                {row._groupRows.map(r => (
-                                  <Fragment key={r._uid}>
-                                  <tr key={r._uid}>
-                                    <td className="w-8 py-1 pr-2 align-top">
-                                      <input
-                                        type="checkbox"
-                                        checked={Boolean(skippedSel[r._uid])}
-                                        onChange={() => toggleRowSelection(r._uid)}
-                                        aria-label={`Skip ${r.txn_date} transaction`}
-                                        className="cursor-pointer rounded border-gray-600 bg-gray-950 text-blue-500"
-                                      />
-                                    </td>
-                                    <td className="whitespace-nowrap py-1 pr-3 align-top font-mono text-[11px] text-gray-300">
-                                      {r.txn_date}
-                                    </td>
-                                    <td
-                                      className={`whitespace-nowrap py-1 pr-3 text-right align-top font-mono text-[11px] ${
-                                        r.amount_minor < 0
-                                          ? 'text-red-400'
-                                          : 'text-emerald-400'
-                                      }`}
-                                    >
-                                      {formatINRSigned(r.amount_minor)}
-                                    </td>
-                                    <td className="whitespace-nowrap py-1 pl-3 align-top text-[11px] text-gray-400">
-                                      {r.kind === 'transfer'
-                                        ? accounts.find(
-                                            a => String(a.id) === String(r.transfer_account_id),
-                                          )?.name ??
-                                          '—'
-                                        : ''}
-                                    </td>
-                                    <td className="break-all py-1 align-top font-mono text-[11px] leading-relaxed text-gray-400">
-                                      {r.narration}
-                                    </td>
-                                    <td className="w-16 whitespace-nowrap py-1 pl-3 text-right align-top">
-                                      <button
-                                        type="button"
-                                        onClick={() => skipRow(r._uid)}
-                                        title="Skip this row only"
-                                        className="cursor-pointer rounded px-1.5 py-0.5 text-gray-500 hover:bg-gray-800 hover:text-red-400"
-                                      >
-                                        ✕
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleNoteEditor(r._uid)}
-                                        title="Note for this row only"
-                                        className={`cursor-pointer rounded px-1.5 py-0.5 hover:bg-gray-800 ${
-                                          (r.notes ?? '').trim()
-                                            ? 'text-amber-300'
-                                            : 'text-gray-500 hover:text-amber-300'
-                                        }`}
-                                      >
-                                        📝
-                                      </button>
-                                    </td>
-                                  </tr>
-                                  {openNotes[r._uid] ? (
-                                    <tr className="bg-amber-950/20">
-                                      <td colSpan={7} className="p-1">
-                                        <input
-                                          type="text"
-                                          value={r.notes ?? ''}
-                                          onChange={e => updateRowNoteOnly(r._uid, e.target.value)}
-                                          placeholder="Note for this row only"
-                                          maxLength={200}
-                                          autoFocus
-                                          className="w-full rounded border border-amber-700/50 bg-gray-950 px-2 py-1 text-[11px] text-amber-100 placeholder-gray-500 focus:border-amber-500 focus:outline-none"
-                                        />
-                                      </td>
-                                    </tr>
-                                  ) : null}
-                                  </Fragment>
-                                ))}
-                              </tbody>
-                            </table>
-                          </td>
-                        </tr>
-                      ) : null}
-                      {noteOpen ? (
-                        <tr className="bg-amber-950/15">
-                          <td colSpan={colSpan} className="p-2 pt-0">
-                            <input
-                              type="text"
-                              value={row.notes ?? ''}
-                              onChange={e => updateRowNote(row._uid, e.target.value)}
-                              placeholder={
-                                viewMode === 'grouped'
-                                  ? 'Note applied to all rows in this merchant group'
-                                  : 'Optional note / memo (saved with this transaction)'
-                              }
-                              maxLength={200}
-                              autoFocus
-                              className="w-full rounded border border-amber-700/50 bg-gray-950 px-2.5 py-1.5 text-xs text-amber-100 placeholder-gray-500 focus:border-amber-500 focus:outline-none"
-                            />
-                          </td>
-                        </tr>
-                      ) : null}
-                    </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            <StagingRowTable
+              visibleRows={visibleRows}
+              viewMode={viewMode}
+              accounts={accounts}
+              categories={categories}
+              accountId={accountId}
+              skippedSel={skippedSel}
+              openNotes={openNotes}
+              openGroups={openGroups}
+              restoredDeleted={restoredDeleted}
+              transferSelRefs={transferSelRefs}
+              onPayeeTooltip={setPayeeTooltip}
+              onUpdateRowPayee={updateRowPayee}
+              onUpdateRowKind={updateRowKind}
+              onUpdateRowTransferAcc={updateRowTransferAcc}
+              onUpdateRowCategory={updateRowCategory}
+              onUpdateRowNote={updateRowNote}
+              onUpdateRowNoteOnly={updateRowNoteOnly}
+              onToggleNoteEditor={toggleNoteEditor}
+              onToggleGroup={toggleGroup}
+              onSkipRow={skipRow}
+              onSkipRows={skipRows}
+              onSkipMerchantGroup={skipMerchantGroup}
+              onRestoreDeletedRow={restoreDeletedRow}
+              onToggleRowSelection={toggleRowSelection}
+            />
           </div>
             {payeeTooltip ? (
               <div
