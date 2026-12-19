@@ -109,7 +109,7 @@ function Kpi({ label, value, tone, sub, accent, onClick, active }: {
   const inner = (
     <>
       <div className="text-xs text-gray-400">{label}</div>
-      <div className={`tabular mt-1 text-lg sm:text-xl font-bold ${tone}`}>{value}</div>
+      <div className={`tabular mt-0.5 text-lg sm:text-xl font-bold ${tone}`}>{value}</div>
       {sub}
     </>
   );

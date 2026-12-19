@@ -61,9 +61,14 @@ type PeriodRow = {
   netMinor: number;
 };
 
-function ComboTooltip({ active, payload }: {
+/** Which side is non-zero-only: filters scoped to one category kind produce
+ *  single-sided data, so the mirror series and Net line are dropped. */
+type Side = 'income' | 'expense' | null;
+
+function ComboTooltip({ active, payload, side = null }: {
   active?: boolean;
   payload?: Array<{ payload: PeriodRow }>;
+  side?: Side;
 }) {
   if (!active || !payload?.length) return null;
   const row = payload[0].payload;
@@ -71,24 +76,32 @@ function ComboTooltip({ active, payload }: {
     ? `${Math.round((row.netMinor / row.incomeMinor) * 100)}%`
     : '—';
   return (
-    <div className="rounded border border-gray-700 bg-gray-800 px-3 py-2 text-xs text-white shadow-lg">
+    <div className="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-xs text-white shadow-lg">
       <div className="mb-1 font-semibold">{row.label}</div>
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-gray-400">Income</span>
-        <span className="tabular-nums">{formatINR(row.incomeMinor)}</span>
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-gray-400">Expense</span>
-        <span className="tabular-nums">{formatINR(row.expenseMinor)}</span>
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-gray-400">Net</span>
-        <span className="tabular-nums">{formatINRSigned(row.netMinor)}</span>
-      </div>
-      <div className="flex items-center justify-between gap-4">
-        <span className="text-gray-400">Savings rate</span>
-        <span className="tabular-nums">{savings}</span>
-      </div>
+      {side !== 'expense' && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-gray-400">Income</span>
+          <span className="tabular-nums">{formatINR(row.incomeMinor)}</span>
+        </div>
+      )}
+      {side !== 'income' && (
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-gray-400">Expense</span>
+          <span className="tabular-nums">{formatINR(row.expenseMinor)}</span>
+        </div>
+      )}
+      {side === null && (
+        <>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-gray-400">Net</span>
+            <span className="tabular-nums">{formatINRSigned(row.netMinor)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-gray-400">Savings rate</span>
+            <span className="tabular-nums">{savings}</span>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -146,9 +159,37 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
     : 0;
   const netNegative = periods.some(p => p.Net < 0);
 
+  // Single-sided detection: one-sided category filters leave one series at 0
+  // everywhere, so hide the redundant mirror bar, Net line and avg line.
+  const hasIncome = periods.some(p => p.incomeMinor > 0);
+  const hasExpense = periods.some(p => p.expenseMinor > 0);
+  const expenseOnly = hasExpense && !hasIncome;
+  const incomeOnly = hasIncome && !hasExpense;
+  const side: Side = expenseOnly ? 'expense' : incomeOnly ? 'income' : null;
+  // Sparse views (<= 6 buckets) get direct value labels above the bars.
+  const sparse = periods.length > 0 && periods.length <= 6;
+  const barLabel = (key: 'Income' | 'Expense') => {
+    const barValueLabel = (p: { x?: string | number; y?: string | number; width?: string | number; payload?: PeriodRow }) => {
+      const row = p.payload;
+      const value = row?.[key === 'Income' ? 'incomeMinor' : 'expenseMinor'] ?? 0;
+      if (!row || value <= 0) return <g />;
+      return (
+        <text x={Number(p.x ?? 0) + Number(p.width ?? 0) / 2} y={Number(p.y ?? 0) - 6}
+              textAnchor="middle" fontSize={10} fill="#94a3b8" className="tabular">
+          {formatINRCompact(value)}
+        </text>
+      );
+    };
+    return barValueLabel;
+  };
+
   return (
     <Card className="surface-panel h-full flex flex-col">
-      <CardTitle>Cash flow</CardTitle>
+      <CardTitle right={side ? (
+        <span className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400">
+          {expenseOnly ? 'Expense trend' : 'Income trend'}
+        </span>
+      ) : undefined}>Cash flow</CardTitle>
       {raw.length === 0 ? (
         <div className="flex h-40 items-center justify-center px-2 text-center text-sm text-gray-500">
           {`No transactions ${suffix}`}
@@ -170,32 +211,54 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
               ))}
             </div>
             <div className="flex items-center gap-3 text-[11px] text-gray-400">
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#10b981' }} /> Income
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#ef4444' }} /> Expense
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="h-0.5 w-3 rounded-sm" style={{ backgroundColor: NET_COLOR }} /> Net
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span aria-hidden className="h-0 w-3 border-t border-dashed border-gray-500" /> Avg expense
-              </span>
+              {side !== 'expense' && (
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#10b981' }} /> Income
+                </span>
+              )}
+              {side !== 'income' && (
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#ef4444' }} /> Expense
+                </span>
+              )}
+              {side === null && (
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden className="h-0.5 w-3 rounded-sm" style={{ backgroundColor: NET_COLOR }} /> Net
+                </span>
+              )}
+              {side !== 'income' && (
+                <span className="flex items-center gap-1.5">
+                  <span aria-hidden className="h-0 w-3 border-t border-dashed border-gray-500" /> Avg expense
+                </span>
+              )}
             </div>
           </div>
           <div className="min-h-[260px] min-w-0 flex-1">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={periods} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
+              <ComposedChart data={periods} margin={{ top: sparse ? 24 : 8, right: 4, left: 0, bottom: 0 }}>
                 <XAxis dataKey="label" stroke="#9ca3af" fontSize={11} interval="preserveStartEnd" />
                 {/* explicit width + compact ticks: ₹12,34,567 labels ate the chart */}
-                <YAxis width={56} stroke="#9ca3af" fontSize={11} tickFormatter={v => formatINRCompact(Number(v) * 100)} />
-                <Tooltip content={<ComboTooltip />} cursor={{ fill: '#374151' }} />
-                <ReferenceLine y={avgExpense} stroke="#4b5563" strokeDasharray="4 4" />
-                {netNegative && <ReferenceLine y={0} stroke="#374151" />}
-                <Bar dataKey="Income"  fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={44} />
-                <Bar dataKey="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} maxBarSize={44} />
-                <Line type="monotone" dataKey="Net" stroke={NET_COLOR} strokeWidth={2} dot={{ r: 2 }} />
+                <YAxis width={56} stroke="#9ca3af" fontSize={11}
+                       domain={side !== null ? [0, 'auto'] : undefined}
+                       tickFormatter={v => formatINRCompact(Number(v) * 100)} />
+                <Tooltip content={<ComboTooltip side={side} />} cursor={{ fill: '#475569' }} />
+                {side !== 'income' && (
+                  <ReferenceLine y={avgExpense} stroke="#4b5563" strokeDasharray="4 4"
+                    label={{ value: `Avg ${formatINRCompact(avgExpense * 100)}`, position: 'right',
+                             fill: '#94a3b8', fontSize: 11, className: 'tabular' }} />
+                )}
+                {netNegative && side === null && <ReferenceLine y={0} stroke="#374151" />}
+                {side !== 'expense' && (
+                  <Bar dataKey="Income"  fill="#10b981" radius={[4, 4, 0, 0]} maxBarSize={44}
+                       label={sparse ? barLabel('Income') : undefined} />
+                )}
+                {side !== 'income' && (
+                  <Bar dataKey="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} maxBarSize={44}
+                       label={sparse ? barLabel('Expense') : undefined} />
+                )}
+                {side === null && (
+                  <Line type="monotone" dataKey="Net" stroke={NET_COLOR} strokeWidth={2} dot={{ r: 2 }} />
+                )}
               </ComposedChart>
             </ResponsiveContainer>
           </div>

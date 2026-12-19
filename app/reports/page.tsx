@@ -559,7 +559,7 @@ export default function Reports() {
             {periodChips.length || isFiltered ? (
               <button type="button"
                       onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
-                      className="text-xs text-gray-500 underline hover:text-red-400">
+                      className="text-xs text-slate-400 underline hover:text-red-400">
                 Clear all
               </button>
             ) : null}
@@ -751,7 +751,7 @@ export default function Reports() {
                                  value={filters} onChange={setFilters} showClear={false} />
                     <button type="button"
                             onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
-                            className="text-xs text-gray-500 underline hover:text-red-400">
+                            className="text-xs text-slate-400 underline hover:text-red-400">
                       Clear all
                     </button>
                   </>
@@ -795,6 +795,9 @@ export default function Reports() {
                   filtered={isFiltered}
                   categoryFilterIds={filters.categoryIds}
                   onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
+                  activePayee={searchQuery.trim() ? searchQuery : null}
+                  onPayeeClick={payee => setSearchQuery(payee ?? '')}
+                  scopedTxnCount={txns.length}
                 />
               </div>
               <div className="min-w-0 lg:col-span-5 2xl:col-span-1">
@@ -837,7 +840,7 @@ export default function Reports() {
                       key={k}
                       type="button"
                       onClick={() => setKindFilter(k)}
-                      className={`min-h-8 rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
+                      className={`min-h-10 rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
                         kindFilter === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                       }`}
                     >
@@ -851,7 +854,7 @@ export default function Reports() {
                   placeholder="Search transactions..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
-                  className="min-h-8 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 sm:w-48"
+                  className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder:text-gray-400 sm:w-48"
                 />
               </div>
 
@@ -862,7 +865,7 @@ export default function Reports() {
                   aria-label="Sort transactions by"
                   value={sortBy}
                   onChange={e => setSortBy(e.target.value as SortField)}
-                  className="min-h-8 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white"
+                  className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white"
                 >
                   <option value="date">Date</option>
                   <option value="amount">Amount</option>
@@ -872,7 +875,7 @@ export default function Reports() {
                 <button
                   type="button"
                   onClick={() => setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))}
-                  className="min-h-8 rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
+                  className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
                 >
                   {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                 </button>
@@ -882,9 +885,9 @@ export default function Reports() {
 
           <div className="flex-1 overflow-y-auto">
           {isLoading ? (
-            <div className="p-8 text-center text-sm text-gray-500">Loading ledger…</div>
+            <div className="p-8 text-center text-sm text-slate-400">Loading ledger…</div>
           ) : visibleTxns.length === 0 ? (
-            <div className="p-8 text-center text-sm text-gray-500">Nothing matches this selection.</div>
+            <div className="p-8 text-center text-sm text-slate-400">Nothing matches this selection.</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[640px] 2xl:min-w-0 2xl:table-fixed border-collapse text-left">
@@ -978,7 +981,7 @@ function Chips({
 }: { items: { key: string; text: string }[]; onRemove: (key: string) => void; onClear: () => void; showClear?: boolean }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {items.length === 0 ? <span className="text-xs text-gray-500">All time</span> : null}
+      {items.length === 0 ? <span className="text-xs text-slate-400">All time</span> : null}
       {items.map(i => (
         <span key={i.key} className="flex items-center gap-1.5 rounded-full border border-blue-700 bg-blue-900/50 px-2.5 py-1 text-xs text-blue-200">
           {i.text}
@@ -987,7 +990,7 @@ function Chips({
         </span>
       ))}
       {items.length > 0 && showClear ? (
-        <button type="button" onClick={onClear} className="ml-1 text-xs text-gray-500 underline hover:text-red-400">
+        <button type="button" onClick={onClear} className="ml-1 text-xs text-slate-400 underline hover:text-red-400">
           Clear all
         </button>
       ) : null}

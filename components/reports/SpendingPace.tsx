@@ -91,7 +91,7 @@ function PaceTooltip({ active, payload, label }: {
   const nameFor = (key: string) =>
     key === 'actual' ? 'Spent so far' : key === 'pace' ? 'Trailing pace' : 'Projected';
   return (
-    <div className="rounded border border-gray-700 bg-gray-800 px-3 py-2 text-xs text-white shadow-lg">
+    <div className="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-xs text-white shadow-lg">
       <div className="mb-1 font-semibold">Day {label}</div>
       {rows.map(r => (
         <div key={String(r.dataKey)} className="flex items-center justify-between gap-4">
@@ -357,7 +357,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
                       className="rounded px-1.5 py-0.5 text-xs text-gray-400 hover:text-gray-200 disabled:opacity-30">›</button>
             </div>
           </div>
-          <div className="mt-0.5 text-xs text-gray-500">
+          <div className="mt-0.5 text-xs text-slate-400">
             {basis > 0 ? `vs ${basis}-mo avg${isCurrent ? '' : ' of prior months'}` : 'no prior complete months yet'}
             {' · ignores period filter'}
           </div>
@@ -367,16 +367,16 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
           <div>
-            <div className="text-gray-500">{isCurrent ? 'MTD actual' : 'Month total'}</div>
+            <div className="text-slate-400">{isCurrent ? 'MTD actual' : 'Month total'}</div>
             <div className="tabular-nums font-semibold text-gray-100">{formatINR(mtdMinor)}</div>
           </div>
           <div>
-            <div className="text-gray-500">Trailing avg{basis > 0 ? ` (${basis}-mo)` : ''}</div>
+            <div className="text-slate-400">Trailing avg{basis > 0 ? ` (${basis}-mo)` : ''}</div>
             <div className="tabular-nums font-semibold text-gray-100">{basis > 0 ? formatINR(avgMinor) : '—'}</div>
           </div>
           {isCurrent && (
             <div>
-              <div className="text-gray-500">Projected month-end</div>
+              <div className="text-slate-400">Projected month-end</div>
               {earlyMonth || projectedMinor === null ? (
                 <div className="text-gray-400">Too early to project (day {dayNum} of {daysInMonth})</div>
               ) : (
@@ -395,7 +395,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
 
       <div className="mt-2 min-h-[240px]">
         {basis === 0 ? (
-          <div className="mb-1 text-xs text-gray-500">
+          <div className="mb-1 text-xs text-slate-400">
             No prior complete months yet{isCurrent ? ' — showing spend so far this month' : ' — no pace comparison available'}.
           </div>
         ) : null}
@@ -403,7 +403,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
           <ComposedChart data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
             <XAxis dataKey="day" ticks={xTicks} stroke="#9ca3af" fontSize={11} tickFormatter={d => `Day ${d}`} />
             <YAxis width={56} stroke="#9ca3af" fontSize={11} tickFormatter={v => formatINRCompact(Number(v) * 100)} />
-            <Tooltip content={<PaceTooltip />} cursor={{ stroke: '#374151' }} />
+            <Tooltip content={<PaceTooltip />} cursor={{ stroke: '#475569' }} />
             {isCurrent && (
               <ReferenceLine x={dayNum} stroke="#64748b" strokeDasharray="3 3"
                              label={{ value: 'Today', position: 'insideTopRight', fill: '#9ca3af', fontSize: 10 }} />
@@ -449,10 +449,10 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
       <div className="mt-5 border-t border-slate-800/80 pt-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="text-sm font-semibold text-gray-100">Top category movers</div>
-          <div className="text-xs text-gray-500">{moverLabel}</div>
+          <div className="text-xs text-slate-400">{moverLabel}</div>
         </div>
         {movers.length === 0 ? (
-          <div className="mt-3 text-sm text-gray-500">No movers yet — no categories crossed the noise floor in these windows.</div>
+          <div className="mt-3 text-sm text-slate-400">No movers yet — no categories crossed the noise floor in these windows.</div>
         ) : (
           <>
             <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
@@ -473,7 +473,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
                     <span className="min-w-0 truncate text-xs font-medium text-gray-200">{m.name}</span>
                     <span className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-gray-400">
                       <span className="text-gray-200">{formatINR(m.curr)}</span>
-                      <span className="text-gray-500">vs</span>
+                      <span className="text-slate-400">vs</span>
                       <span>{formatINR(m.prev)}</span>
                       <span className={`rounded-full px-1.5 py-0.5 font-semibold ${
                         up ? 'bg-red-900/50 text-red-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
