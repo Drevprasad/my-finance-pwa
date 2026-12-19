@@ -12,6 +12,7 @@ import { groupKeyOf } from '@/lib/csvImportMatch';
 import type { Acc } from '@/lib/csvImportTypes';
 import type { CategoryRow } from '@/lib/types';
 import type { PayeeTooltipState, ViewRow } from './types';
+import { CategoryCombobox } from '@/components/CategoryCombobox';
 
 export interface StagingRowTableProps {
   visibleRows: ViewRow[];
@@ -271,24 +272,13 @@ export function StagingRowTable({
                         ) : null}
                       </>
                     ) : (
-                      <select
-                        value={row.category_id ?? ''}
-                        onChange={e =>
-                          onUpdateRowCategory(
-                            row._uid,
-                            e.target.value ? Number(e.target.value) : null,
-                          )
-                        }
-                        className="w-full rounded border border-gray-700 bg-gray-950 px-2 py-1.5 text-xs text-white"
-                      >
-                        {categories
-                          .filter(c => c.kind === rowKind)
-                          .map(c => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                      </select>
+                      <CategoryCombobox
+                        categories={categories}
+                        kind={rowKind}
+                        value={row.category_id ?? null}
+                        onChange={id => onUpdateRowCategory(row._uid, id)}
+                        triggerClassName="rounded border border-gray-700 bg-gray-950 px-2 text-xs text-white"
+                      />
                     )}
                   </td>
                   <td

@@ -688,3 +688,38 @@ Status: `[~] BUILT (unverified)`. Awaiting user browser verification + commit in
 - Staged `components/reports/WealthTrajectory.tsx`, `components/reports/FutureSimulator.tsx`
   (+ planning docs force-added) and committed
   `Investments: visual polish — contrast, chart parity, touch targets`.
+
+## Session: CSV Import searchable combobox (CategoryCombobox) — BUILT (unverified)
+- Created `components/CategoryCombobox.tsx` — zero new deps (React + Tailwind + createPortal):
+  trigger button (aria-haspopup/expanded, opens on click/Enter/Space/ArrowDown, muted
+  "Select category…" placeholder when null, focus:ring-2 ring-blue-400/60, min-h-10);
+  portal popover to document.body at z-[70] (above the z-[60] CSV modal), positioned from
+  getBoundingClientRect, width max(trigger, 220px), auto-flips upward near viewport bottom;
+  auto-focused search input; case-insensitive filter with prefix-first then substring ranking;
+  highlightedIndex resets to 0 on every query change (typing + Enter selects top match);
+  ArrowUp/ArrowDown move highlight with scroll-into-view; Enter selects; Esc/Tab close +
+  restore focus; hard-close on window/table-container scroll (scroll inside the popover's own
+  option list does NOT close); outside-click close; "No matching category" slate-400 empty
+  state; allowClear prop (default false — no synthetic "Uncategorised — none" since DB has a
+  real Uncategorised category).
+- Wired into `components/csv-import/StagingRowTable.tsx`: category `<select>` replaced by
+  `<CategoryCombobox>`; same `onUpdateRowCategory(row._uid, id | null)` contract; kind
+  filtering preserved; transfer select + `transferSelRefs` untouched; grouped-mode bulk
+  propagation via `updateRowCategory` rule_key logic untouched (CsvImport.tsx not edited).
+- Untouched as decided: `CsvImport.tsx`, `app/page.tsx` (Quick Entry), `EditTxnModal.tsx`,
+  `lib/csv.ts`, RPCs/SQL, `/dad`, `/lite`.
+- VERIFIED: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 errors, 6 warnings),
+  0 in changed files, 0 new issues; `npm run build` succeeded (all 8 routes prerendered).
+- Status `[~] BUILT (unverified)`. HARD STOP: awaiting owner desktop + mobile browser check on
+  CSV Import (open a CSV, verify search/Enter/scroll-close behaviour) before committing.
+
+## Session: CSV Import searchable combobox — VERIFIED & committed
+- Owner browser check PASSED on CSV Import (desktop + mobile): live filtering,
+  type + Enter selection, bottom-row upward flip, scroll behavior, bulk
+  propagation, and mobile fit all clean.
+- `task_plan.md`: phase items 1–2 and status `[~] BUILT (unverified)` → `[x] DONE`.
+- Staged `components/CategoryCombobox.tsx` (new), `components/csv-import/StagingRowTable.tsx`,
+  plus planning docs force-added (`task_plan.md`, `progress.md`; they are gitignored)
+  and committed `Components: searchable category combobox for CSV Import`.
+- No SQL/schema/RLS changes; `CsvImport.tsx`, `app/page.tsx`, `EditTxnModal.tsx`,
+  `/dad`, `/lite` untouched.
