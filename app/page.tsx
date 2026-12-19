@@ -35,7 +35,7 @@ type Status = { kind: 'info' | 'error' | 'success'; msg: string } | null;
     shared inputCls stays untouched: it is also used inside /lite, whose palette
     is remapped, and on Settings/Reports/Login). */
 const qaFieldCls =
-  'w-full rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-white placeholder:text-gray-500 focus:border-blue-500 focus:outline-none';
+  'w-full rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-white placeholder:text-gray-400 focus:border-blue-500 focus:outline-none';
 
 export default function Home() {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
@@ -435,14 +435,14 @@ export default function Home() {
   };
 
   const rangePills = (
-    <div className="hide-scrollbar flex max-w-full overflow-x-auto rounded-lg border border-gray-800 bg-gray-950/60 p-1">
+    <div className="hide-scrollbar flex max-w-full overflow-x-auto rounded-lg border border-gray-700 bg-gray-900 p-0.5">
       
       {RANGE_KEYS.map(k => (
         <button
           key={k}
           type="button"
           onClick={() => pickRange(k)}
-          className={`min-h-9 shrink-0 whitespace-nowrap rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
+          className={`min-h-10 shrink-0 whitespace-nowrap rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
             timeRange === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
           }`}
         >
@@ -453,12 +453,12 @@ export default function Home() {
   );
     
   const stepperControl = timeRange !== 'all' && today ? (
-    <div className="hide-scrollbar flex max-w-full items-center gap-1 rounded-lg border border-gray-800 bg-gray-950/60 p-1">
+    <div className="hide-scrollbar flex max-w-full items-center gap-1 rounded-lg border border-gray-700 bg-gray-900 p-0.5">
       <button
         type="button"
         onClick={() => stepPeriod(-1)}
         aria-label={`Previous ${timeRange} period`}
-        className="min-h-9 min-w-9 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white"
+        className="min-h-10 min-w-10 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white"
       >
         ‹
       </button>
@@ -470,7 +470,7 @@ export default function Home() {
         onClick={() => stepPeriod(1)}
         disabled={atCurrentPeriod}
         aria-label={`Next ${timeRange} period`}
-        className="min-h-9 min-w-9 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+        className="min-h-10 min-w-10 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
       >
         ›
       </button>
@@ -478,7 +478,7 @@ export default function Home() {
         <button
           type="button"
           onClick={() => setAnchor(null)}
-          className="min-h-9 shrink-0 rounded-md px-2 text-xs font-semibold text-blue-300 hover:text-white"
+          className="min-h-10 shrink-0 rounded-md px-2 text-xs font-semibold text-blue-300 hover:text-white"
         >
           Today
         </button>
@@ -518,7 +518,7 @@ export default function Home() {
                       key={t}
                       type="button"
                       onClick={() => setTxnType(t)}
-                      className={`min-h-9 flex-1 rounded-md text-xs font-semibold capitalize transition-colors ${
+                      className={`min-h-10 flex-1 rounded-md text-xs font-semibold capitalize transition-colors ${
                         txnType === t ? activeTone : 'text-gray-400 hover:text-white'
                       }`}
                     >
@@ -644,7 +644,7 @@ export default function Home() {
                   <span>In: <span className="tabular font-semibold text-emerald-300">{formatINR(periodTotals.income)}</span></span>
                   <span>Out: <span className="tabular font-semibold text-red-300">{formatINR(periodTotals.expense)}</span></span>
                   <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
-                  <span className="text-gray-500">for the selected period and account</span>
+                  <span className="text-slate-400">for the selected period and account</span>
                   {selectedAccountId !== null ? (
                     <button
                       type="button"
@@ -666,7 +666,7 @@ export default function Home() {
                         key={k}
                         type="button"
                         onClick={() => setKindFilter(k)}
-                        className={`min-h-8 rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
+                        className={`min-h-10 rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
                           kindFilter === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                         }`}
                       >
@@ -680,7 +680,7 @@ export default function Home() {
                     placeholder="Search transactions..."
                     value={searchQuery}
                     onChange={e => setSearchQuery(e.target.value)}
-                    className="min-h-8 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder-gray-500 sm:w-48"
+                    className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder:text-gray-400 sm:w-48"
                   />
 
                   {/* Sort controls */}
@@ -690,7 +690,7 @@ export default function Home() {
                       aria-label="Sort transactions by"
                       value={sortBy}
                       onChange={e => setSortBy(e.target.value as SortField)}
-                      className="min-h-8 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white"
+                      className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white"
                     >
                       <option value="date">Date</option>
                       <option value="amount">Amount</option>
@@ -701,7 +701,7 @@ export default function Home() {
                       type="button"
                       onClick={() => setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))}
                       title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-                      className="min-h-8 rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
+                      className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
                     >
                       {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                     </button>
@@ -710,10 +710,10 @@ export default function Home() {
               </div>
 
               {isLoading ? (
-                <div className="p-8 text-center text-sm text-gray-500">Loading secure ledger…</div>
+                <div className="p-8 text-center text-sm text-slate-400">Loading secure ledger…</div>
               ) : visibleTxns.length === 0 ? (
                 kindFilter === 'all' && !searchQuery.trim() && selectedAccountId === null && timeRange !== 'all' ? (
-                  <div className="p-8 text-center text-sm text-gray-500">
+                  <div className="p-8 text-center text-sm text-slate-400">
                     <p>No transactions in {range?.label ?? 'this period'}.</p>
                     {today ? (
                       <button
@@ -726,7 +726,7 @@ export default function Home() {
                     ) : null}
                   </div>
                 ) : (
-                  <div className="p-8 text-center text-sm text-gray-500">No transactions match this filter.</div>
+                  <div className="p-8 text-center text-sm text-slate-400">No transactions match this filter.</div>
                 )
               ) : (
                 <>
@@ -985,7 +985,7 @@ function PostingAmounts({
     <div className={compact ? 'mt-1 space-y-0.5' : 'space-y-0.5'}>
       {postings.map(p => {
         const isSystem = p.accounts?.type === 'expense' || p.accounts?.type === 'income';
-        const cls = isSystem ? 'text-gray-500' : p.amount_minor < 0 ? 'text-red-400' : 'text-emerald-400';
+        const cls = isSystem ? 'text-slate-400' : p.amount_minor < 0 ? 'text-red-400' : 'text-emerald-400';
         return (
           <div key={p.id} className="flex items-baseline justify-between gap-3">
             <span className="min-w-0 truncate text-xs text-gray-400">{p.accounts?.name ?? '—'}</span>

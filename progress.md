@@ -1,0 +1,665 @@
+# Progress Log
+
+## Session: 2026-12-13
+
+### Current Status
+- **Phase:** Phase 1a — read-only investigation COMPLETE, awaiting user review
+- **Started:** 2026-12-13
+
+### Actions Taken
+- Initialized legacy root planning files (`task_plan.md`, `findings.md`, `progress.md`) via skill initializer; confirmed git tree clean, no `.planning/`.
+- Read HANDOFF.md (project rule) — no edits made to it (trial constraint).
+- Investigated (read-only, no app-code edits):
+  - `app/reports/page.tsx` account loading (lines 275-289); no `account_balances` query in Reports (grep).
+  - `app/page.tsx:135-156`, `components/AccountCards.tsx:145-175`, `lib/types.ts:1-38` for type/subtype/sign conventions.
+  - `lib/reportFilters.ts:10-36` for `RangePayload` / RPC arg shape; `database/database_schema.sql:380-412` for `by_period`/granularity/expense sign.
+  - `lib/dates.ts:37-52` (month-bound helpers), `lib/use-today.ts`, `lib/money.ts` for runway date math + hydration + formatting.
+- Wrote VERIFIED findings F1-F4 into `findings.md`, incl. insertion lines and breakage risks.
+
+### Test Results
+| Test | Expected | Actual | Status |
+|------|----------|--------|--------|
+| n/a (no code changes this session) | — | — | — |
+
+### Errors
+| Error | Resolution |
+|-------|------------|
+| Inline `PWF_SKILL_DIR=... sh "$PWF_SKILL_DIR/..."` expanded to empty path | Re-ran initializer with absolute path; root files created |
+
+### Next
+- User reviews `findings.md` / `task_plan.md`; then run `/plan-execute` for Phase 1a implementation.
+
+## 2026-07-29 Phase 1a implementation (trial-planning-files branch)
+- Created components/reports/SnapshotStrip.tsx (116 lines): useToday()-gated fetch of account_balances + one unfiltered dashboard_summary over last 3 COMPLETE calendar months; net worth = plain sum (asset+liability, is_active, non-system, no double negation); liquid = bank/cash/wallet assets; investments = investment assets; card-owed pill only when a credit_card balance < 0; Runway = liquid / avg of months with expense_minor > 0, grouped by period.slice(0,7), hidden when N===0 or avg<=0 (grid drops to lg:grid-cols-3).
+- app/reports/page.tsx: import + <SnapshotStrip /> above the summary bar; "Selected period" label added above existing KPI grid (wrapper div, matching closing tag).
+- Checks: npx tsc --noEmit clean; npm run lint = 24 problems (18 err / 6 warn) = exact baseline, none in SnapshotStrip.tsx, reports/page errors are pre-existing set-state-in-effect line-shifted.
+- task_plan.md: Phase 1a marked `[~] BUILT (unverified)`. HANDOFF.md untouched (trial rule). UNCOMMITTED.
+- HARD STOP in effect: no Phase 0 / 1b; awaiting user browser verification + commit instruction.
+
+## 2026-07-29 Phase 1a verified & committed
+- User browser check PASSED: strip matches Home (Net worth, Cash & Bank, Investments cost), Runway "based on N months", 360px 2x2.
+- task_plan.md: Phase 1a `[x] DONE` (user authorized marking). HANDOFF.md still untouched (trial rule).
+- Committed SnapshotStrip.tsx + app/reports/page.tsx as `Reports: Phase 1a` on branch trial-planning-files.
+
+## Session: Phase 1b investigation (trial-planning-files)
+
+### Actions Taken
+- Housekeeping: ROADMAP.md Phase 1a → `[x] DONE (2b7b7fc)`; task_plan.md reset to single active Phase 1b (`in_progress`), Process rules kept.
+- Read-only investigation of `app/reports/page.tsx` KPI row (grid line 565; Kpi lines 574-594; pctCmp/netCmp lines 508-529; spendDays lines 530-533; prevInfo lines 171-214) + `dashboard_summary` SQL (`database/database_schema.sql:419-493`) + `lib/types.ts`, `lib/reportFilters.ts`, `lib/money.ts`.
+- Appended VERIFIED findings F5-F7 to `findings.md`. Key result: earliest txn date is NOT in `dashboard_summary`; `by_period[0]` only gives `YYYY-MM` for >62-day spans (incl. All time), and `txns` is truncated at 500 → a separate min-date table read (HYPOTHESIS) is the candidate fix. HANDOFF.md untouched (trial rule).
+
+### Next
+- User reviews F5-F7 (esp. the F6 first-transaction-date decision); then run `/plan-execute` for Phase 1b.
+
+## Session: Phase 1b implementation (trial-planning-files)
+
+### Actions Taken
+- Created `components/reports/PeriodKpiRow.tsx` (102 lines, `'use client'`, props-driven: summary, prevSummary, prevLabel, span, today, firstTxnDate).
+- 4 balanced cards (`grid-cols-2 lg:grid-cols-4`): Income / Expenses / Net Cash Flow / Savings rate; dropped `col-span` Net hack; Savings always rendered (`—` when income <= 0); Avg spend/day demoted to secondary text `Avg ₹X/day · N days` inside Savings rate.
+- Day basis fixed: `effectiveEnd = min(span.to, today)`, days counted from first matching txn through effectiveEnd (inclusive, `Math.max(1, days)`); hidden until `today`/`firstTxnDate` known.
+- Comparison suppressed when prev period had no income AND no expenses (`hasPrevData`); per-card deltas omitted when that card's prev value is 0 (removed misleading "new" badge).
+- `app/reports/page.tsx`: hoisted `or` filter string; added 4th parallel query — earliest `txn_date`, ascending `limit(1)`, mirroring list filters (`voided_at is null`, `kind <> 'opening'`, or-ranges, inner-join account/category filters); reset to null in `load()`; removed dead pctCmp/netCmp/spendDays/old Kpi fn + ReactNode import.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 24 problems (identical to baseline; none in PeriodKpiRow.tsx, 4 pre-existing in page.tsx).
+- HANDOFF.md untouched (trial rule). UNCOMMITTED.
+
+### Next
+- User browser-verifies (Done-when #1: Medicine+Tests+Mediclaim/All time Income 34,864.00 / Expenses 44,861.00; layout at 375px/768px/1280px; no "new" badges) then authorizes commit `Reports: Phase 1b`.
+
+### Status check (no code changes)
+- Plan files reconciled: task_plan.md phase Status = `[~] BUILT (unverified)`; progress.md and findings.md current.
+- No remaining phases. Hard stop in effect: Phase 1b completion (mark `[x]` + commit `Reports: Phase 1b`) requires user's browser verification.
+- Extension re-fired "0/1 phases" — acknowledged; still hard-stopped at the user gate (no code, plan, or git changes this turn).
+
+## Session: Phase 1b verification + commit (trial-planning-files)
+
+### Actions Taken
+- User browser check PASSED: Medicine+Tests+Mediclaim/All time totals match (Income 34,864.00 / Expenses 44,861.00); Avg spend/day basis and comparison suppression confirmed.
+- Marked Phase 1b `[x] DONE` in task_plan.md and ROADMAP.md (user-authorized). HANDOFF.md left untouched (trial rule).
+- Committed `components/reports/PeriodKpiRow.tsx` + `app/reports/page.tsx` + `ROADMAP.md` as `Reports: Phase 1b`.
+
+### Next
+- Phase 1c (Cash Flow Combo Chart) when user authorizes.
+
+## Session: Phase 1c investigation (trial-planning-files)
+
+### Actions Taken
+- Housekeeping: task_plan.md reset to single active Phase 1c (`in_progress`) with Done-when criteria + Process rules.
+- Read-only investigation of `components/CashflowCharts.tsx` (192 lines, read whole — under 300) + `app/reports/page.tsx` usage (line 706) + `lib/reportFilters.ts:24-33` (spanOf) + recharts type exports.
+- Appended VERIFIED findings F8-F11 to `findings.md`. Key results:
+  - F8: compact ₹ ticks (line 176) and rounded bar tops `radius={[4,4,0,0]}` (lines 179-180) ALREADY exist; only Net line, avg-expense ReferenceLine, legend entry, custom tooltip, and smart granularity are new work. Recharts here exports ComposedChart/Line/ReferenceLine. Chart data is in RUPEES (÷100 at lines 85-86).
+  - F9: CashflowCharts gets no span prop today; page already has `span` (page.tsx:169) — pass it as a prop; sync manual-vs-default granularity via a `manual ?? derived` pattern reset on period change.
+  - F10: recommendation = extract Cash Flow panel into `components/reports/CashflowCombo.tsx` per ROADMAP file list (donut stays for Phase 2b); user to confirm.
+  - F11: risks — negative Net bars vs rounded tops (cosmetic), avg-expense over data-present buckets only, tooltip needs custom content for savings-rate guard, `gran` state (line 47) has no reset path.
+- No app-code edits. HANDOFF.md untouched (trial rule).
+
+### Next
+- User reviews F8-F11 (esp. extract-vs-in-place in F10) and says go; then implement Phase 1c.
+
+## Session: Phase 1c implementation (trial-planning-files)
+
+### Actions Taken
+- Created `components/reports/CashflowCombo.tsx` (~220 lines, `'use client'`): extracted Cash Flow panel + gran helpers (parseISODate/weekStartISO/weekLabel) from CashflowCharts; new props `{ summary, filtered, span }`.
+  - Smart default granularity: `defaultGran(span)` — null/>31d → monthly, 15–31d → weekly, ≤14d → daily; clamped to monthly when `by_period` monthly-only (isDaily false); manual override stored as `{ spanKey, gran } | null`, resolved `override?.spanKey === spanKey ? override.gran : defaultGran(span)` — **no useEffect** (avoids set-state-in-effect lint).
+  - `ComposedChart` with paired rounded `Bar`s (radius [4,4,0,0]), `Line` for Net (stroke #3b82f6, dot r=2), dashed `ReferenceLine` y={avgExpense} (data-present buckets), plus y=0 `ReferenceLine` only when any bucket Net < 0. `formatINRCompact` ticks kept (YAxis width 56).
+  - Custom `ComboTooltip`: Income/Expense via `formatINR`, Net via `formatINRSigned`, Savings rate `—` when `incomeMinor <= 0`, all `tabular-nums`; buckets carry exact paise (`incomeMinor`/`expenseMinor`/`netMinor`) + rupee fields for axes.
+  - Legend: Income, Expense swatches + Net line swatch + dashed Avg-expense swatch; `flex-wrap` row keeps 360px clean.
+- `components/CashflowCharts.tsx`: donut untouched; removed extracted helpers/memos/panel, recharts imports trimmed (`Cell, Pie, PieChart, ResponsiveContainer, Tooltip`), now takes `span` prop and renders `<CashflowCombo ... />` as the second grid child.
+- `app/reports/page.tsx:706`: `<CashflowCharts ... span={span} />` (span from line 169 `spanOf(payload)`).
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 24 problems (exact baseline; one transient unused-`tooltipStyle` warning in CashflowCombo fixed by deletion). No issues in CashflowCombo/CashflowCharts/page changes.
+- task_plan.md: Phase 1c → `[~] BUILT (unverified)`. No SQL changes. UNCOMMITTED. HARD STOP: awaiting user browser verification.
+
+### Next
+- User browser-verifies (granularity defaults on This month/Last 3 months/Last 12/All time/Days mode; Net line + avg-expense dashed line; tooltip savings rate; 360px wrap) then authorizes commit `Reports: Phase 1c`.
+
+## Session: Phase 1c verification + commit (trial-planning-files)
+
+### Actions Taken
+- User browser check PASSED.
+- task_plan.md: Phase 1c `[~] BUILT (unverified)` → `[x] DONE`; ROADMAP.md Phase 1c → `[x] DONE` (user-authorized).
+- Staged `components/reports/CashflowCombo.tsx`, `components/CashflowCharts.tsx`, `app/reports/page.tsx`, `ROADMAP.md`; committed `Reports: Phase 1c`.
+
+### Next
+- Phase 2a when user authorizes (passive mode: do not start).
+
+## Session: Phase 2a investigation (trial-planning-files)
+
+### Actions Taken
+- Housekeeping: task_plan.md reset to single active Phase 2a (`in_progress`) — Reports Analytics SQL Draft — with Done-when criteria + Process rules.
+- Read-only investigation: confirmed `supabase/migrations/` as active folder + conventions (search_transaction_ids: `language sql stable` + revoke/grant, invoker rights → RLS); `dashboard_summary` exists only in `database/database_schema.sql:419-497` (absent from `database-schema.sql`); verified matched-CTE exclusions (voided/opening; transfers excluded only via acc_type), expense-only `by_category`, NULL→'Uncategorised' label vs real 'Uncategorized' seed category (schema:530-534), donut uses `category_id === null` (CashflowCharts.tsx:33), `payee text` NULL-able (schema:1019).
+- Appended VERIFIED findings F12-F16 to `findings.md`, incl. draft `reports_analytics` signature + JSON shape (F16) and the read-only data-check SQL handed to the user.
+- No app-code edits, no migration file created. HANDOFF.md untouched (trial rule). UNCOMMITTED.
+
+### Next
+- User runs the data-check SQL (uncategorised NULL vs id-13; payee null/blank rates; deployed `dashboard_summary` text) and reviews F12-F16; then draft `supabase/migrations/<date>_reports_analytics.sql`. HARD STOP until then.
+
+## Session: Phase 2a — reports_analytics SQL drafted (trial-planning-files)
+
+### Actions Taken
+- User ran data-check SQL; results VERIFIED and logged as F17 in `findings.md` (id 13 = real 'Uncategorised' w/ 27 legs / ₹38,820.89; id 17 unused; 0 NULL-category legs; 114/114 payees present).
+- Drafted `supabase/migrations/20261213_reports_analytics.sql`: `public.reports_analytics(p_ranges, p_account_ids, p_category_ids, p_granularity, p_top_n)` — filters copied from `dashboard_summary` (schema:423-457) + `-1` sentinel for NULL categories in both exists/post filters; expense+income category breakdowns (positive minor, untruncated); `p_granularity` whitelist w/ auto 62-day fallback, week = Monday `date_trunc`; resolved `granularity` echoed; `top_payees` on `lower(btrim(payee))` limited `greatest(1, least(coalesce(p_top_n,6),50))`; revoke/grant per 20261206 convention.
+- `dashboard_summary` NOT modified; no UI/TS changes; migration NOT applied. task_plan.md → Phase 2a `[~] BUILT (unverified)`. UNCOMMITTED.
+
+### Next
+- User applies migration read-only and runs the 3 verification queries; only then mark `[x]`/commit and move to Phase 2b (UI). HARD STOP until confirmed.
+
+## Session: Phase 2a verification + commit (trial-planning-files)
+
+### Actions Taken
+- User applied `supabase/migrations/20261213_reports_analytics.sql` in the Supabase editor; verification PASSED:
+  - Totals parity vs `dashboard_summary`: match = true (income `24147670`, expense `21071152`).
+  - `income_by_category` positive & sums to `income_minor` (`income_cats_sum_ok = true`); `has_id13 = true`; `top_payees_count = 6`.
+  - Explicit `'week'` granularity: 10 Monday-aligned weeks summing to `21071152`.
+- Post-draft fixes applied to the migration before verification: (1) `payees` CTE `having sum(p.amount_minor) > 0`; (2) `top_payees` `order by amount_minor desc, payee asc` + `limit` moved into `top_p` subquery so `p_top_n` limits rows, not the aggregated result.
+- task_plan.md: Phase 2a `[~] BUILT (unverified)` → `[x] DONE` (user-authorized). ROADMAP.md Phase 2 status updated (2a DONE / 2b TODO).
+- Staged `supabase/migrations/20261213_reports_analytics.sql` + `ROADMAP.md`; committed `Reports: Phase 2a`. No UI/TS changes (tsc/lint N/A).
+
+### Next
+- Phase 2b (Spending Breakdown UI: donut with center readout + Expenses/Income toggle, Top 6 + Other list, Uncategorised callout, optional Top Payees panel) when user authorizes. PASSIVE MODE: do not start.
+
+## Session 2026-12-19 — Phase 2b: reset + read-only investigation
+- Reset task_plan.md to Phase 2b only, status in_progress.
+- Read-only investigation complete: findings F18-F21 appended to findings.md.
+  - F18: width cap lives in AppShell.tsx:52,84 (max-w-6xl); /dad shares AppShell → recommend opt-in `wide` prop.
+  - F19: Phase 2b scope confirmed from ROADMAP; CashflowCombo weekly >62d is a decision (3 options).
+  - F20: dashboard_summary fetch/typing + click-to-filter plumbing already exists; -1 vs 13 sentinel caveat.
+  - F21: proposed files/types/edge cases for user review.
+- No app code edited; awaiting user review + go (passive mode).
+
+## Session 2026-12-19 — Phase 2b: BUILT (unverified)
+User approved all decisions (wide prop; option (i) — CashflowCombo untouched; Top Payees in; retire CashflowCharts).
+Implemented:
+- components/AppShell.tsx: `wide?: boolean` prop (default false) → header + main go `w-full px-6` instead of `mx-auto max-w-6xl`.
+- app/page.tsx:479, app/reports/page.tsx:481+531, app/settings/page.tsx:324 pass `wide`. /login, /dad, /lite untouched.
+- lib/types.ts: `ReportsGranularity`, `AnalyticsCategory`, `TopPayee`, `ReportsAnalytics` (matches reports_analytics jsonb keys; -1 sentinel).
+- app/reports/page.tsx: 5th parallel `db.rpc('reports_analytics', {…, p_granularity:'auto', p_top_n:6})` in load(); analytics state reset per load; errors surfaced in banner; grid now `SpendingBreakdown | CashflowCombo`.
+- NEW components/reports/SpendingBreakdown.tsx: Expenses/Income toggle, donut + center readout (Total / hovered slice), empty states, non-scrolling Top 6 + Other with share bars, click-to-toggle filter w/ "filtered" badge, amber Uncategorised (id 13) callout, `-1`/Other non-clickable, Top Payees grid (expense mode).
+- DELETED components/CashflowCharts.tsx (grep-verified only importer was app/reports/page.tsx).
+- AGENTS.md `## Structure` line updated.
+Verification: `npx tsc --noEmit` clean; `npm run lint` = 24 problems (18e/6w) — exactly the baseline, all pre-existing set-state-in-effect etc., none on changed lines. No SQL, no /dad, no /lite changes.
+Status: `[~] BUILT (unverified)`. Awaiting user browser verification + commit instruction.
+
+## Session 2026-12-19 — Phase 2b VERIFIED & committed
+- User browser check PASSED after hard refresh: SpendingBreakdown, Expenses/Income toggle, click-to-filter, Top Payees all working.
+- Marked Phase 2b `[x] DONE` in task_plan.md + ROADMAP.md; added ROADMAP "Desktop UI Overhaul" track (UI-1 sidebar shell + max-w-[1440px] canvas; UI-2 Home/Settings desktop layouts; UI-3 Reports polish — all owner routes only, /dad stays on compact top-bar).
+- Committed as `Reports: Phase 2b` (see git log).
+
+## Session: Desktop UI Overhaul — UI-1 reset + read-only investigation
+- Housekeeping: task_plan.md reset to single active UI-1 ("Desktop Sidebar Shell & Bounded Canvas", `in_progress`) with Done-when criteria + Process rules.
+- Read-only investigation complete (no app-code edits): findings F22-F26 appended to findings.md.
+  - F22: AppShell structure (118 lines); prop is `actions` (not `right`); session email already reachable in existing effect.
+  - F23: prop usage per page — Home `wide` + pills/stepper actions; Reports `wide`, no actions; Settings `wide` + Sign out action; Dad no `wide` + Sign out action.
+  - F24: Home actions width budget ≈ 500-600px → no clipping expected at 1280px+ (browser check pending).
+  - F25: Reports' period/filter controls live in the page body, not `actions` — nothing to re-home there.
+  - F26: full UI-1 design proposal (fixed `w-60` sidebar + `max-w-[1440px]` canvas + slim header; non-wide branch untouched) with 5 open decisions for the user.
+- HARD STOP: awaiting user review + "go" (passive mode). /dad, /lite untouched.
+
+## Session: UI-1 implementation (user-approved)
+- Implemented UI-1 in `components/AppShell.tsx` ONLY (no page files, no /dad, no /lite):
+  - Added `email` state, set from the existing `getSession()` effect (`data.session.user.email ?? null`).
+  - New `wide` early-return (after ALL hooks — SW-registration effect moved above the branch to keep hook order unconditional):
+    - Fixed sidebar `w-56` `hidden md:flex` `fixed inset-y-0 left-0 z-30 border-r border-slate-800/80 bg-gray-950`: brand "My Finance", vertical TABS nav (`min-h-11` rows, active `bg-blue-600 text-white`, hover `bg-gray-800/60`), footer `mt-auto border-t border-slate-800/80 px-4 py-3` with truncated `text-xs text-slate-400` email (`title={email}`, hidden when null).
+    - Main pane `md:pl-56 flex min-h-screen flex-col`: slim sticky header (`z-20`, `border-slate-800/80`, inner `mx-auto max-w-[1440px] items-center justify-between gap-4 px-6 py-3.5`, title/subtitle `min-w-0` left + `actions` `shrink-0 justify-end flex-wrap` right); `<main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-6 pb-20 md:pb-6">`.
+    - Bottom nav duplicated at `md:hidden` for narrow-window fallback.
+  - Non-wide branch JSX untouched → `/dad` byte-identical.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 24 problems (18e/6w) = exact baseline; grep confirms ZERO issues on AppShell.tsx (setEmail in .then callback not flagged).
+- task_plan.md: UI-1 → `[~] BUILT (unverified)`. UNCOMMITTED. HARD STOP: awaiting user browser verification + commit instruction.
+
+## Session 2026-12-19 — Phase UI-1 VERIFIED & committed
+- User browser check PASSED for UI-1 (sidebar shell on owner pages + /dad unchanged).
+- Marked UI-1 `[x] DONE` in task_plan.md + ROADMAP.md (ROADMAP references the commit message; actual hash logged here).
+- Staged `components/AppShell.tsx` + `ROADMAP.md`; committed `UI: Phase UI-1 (desktop sidebar shell)` (hash below).
+- Commit hash: `e928a1d`.
+
+### 2026-07-16 — UI-2 read-only investigation (passive mode)
+- **Action:** Reset `task_plan.md` to UI-2 only (in_progress, Done-when + Process rules). No app code touched.
+- **Findings:** Appended F27–F30 to `findings.md` (VERIFIED): no icon library (`package.json:10-17`); `components/ui.tsx` Card shared with /lite+/dad → polish must be new surface, not Card edit (`components/lite/LiteCharts.tsx:3` etc.); Home workspace is Quick-Entry-left 1/3 + Transactions-right 2/3 (`app/page.tsx:494-600`) and net-worth strip is 3×2 stacked (`components/AccountCards.tsx:156-163`) with 5 stacked group sections (`:17`, `:165-220`); Settings already 2-col form-above-list, no sub-tabs (`app/settings/page.tsx:331-673`).
+- **Outcome:** UI-2 implementation plan proposed (F30) with 5 open decisions. Awaiting user review and go before any code edits.
+
+### 2026-07-16 — UI-2 implemented (BUILT, unverified)
+- **Action:** `app/globals.css` (+34): `.surface-panel` (1px crisp border, inset top-edge highlight, soft elevation), `.surface-panel-interactive` (hover transition; reduced-motion handled by existing global block), `.surface-label` (11px uppercase tracking-wider slate-400). `.lite-light` untouched.
+- **Action:** `components/AccountCards.tsx`: net-worth strip → single-row `grid-cols-2 md:grid-cols-3 xl:grid-cols-6` `.surface-panel`, Net worth stat gets blue accent border/tint + larger tabular figure; 5 stacked group sections → one `lg:grid-cols-3` row (Cash and bank + FD/RD | Investments | Credit cards + Loans), cards stacked within columns. All handlers, totals, utilization bars, tile accents unchanged. Account tiles keep original border classes (`.surface-panel` shorthand would override `border-l-*` utilities — verified cascade concern, avoided).
+- **Action:** `app/page.tsx`: workspace → `lg:grid-cols-[minmax(0,1fr)_360px] xl:[…_400px] items-start`; Transactions left (`col-start-1`, `.surface-panel overflow-hidden`); right rail `lg:sticky lg:top-20` with Quick Entry `.surface-panel` + CsvImport in collapsed `<details>` ("Import bank CSV"). Mobile keeps original source order. `Card` removed from imports (both usages replaced).
+- **Action:** `app/settings/page.tsx`: `useState<'accounts'|'categories'>('accounts')` pill tab bar with counts; each tab `lg:grid-cols-[minmax(0,448px)_minmax(0,1fr)]` — form `.surface-panel max-w-md` left, list `.surface-panel` right. Form JSX/handlers byte-identical, only wrappers changed.
+- **Verification:** `npx tsc --noEmit` clean. `npm run lint` = 24 problems (18 errors, 6 warnings) — identical to baseline; no hits inside changed hunks (checked `git diff -U0` hunks vs reported lines).
+- **Status:** UI-2 `[~] BUILT (unverified)`. Awaiting user browser check + commit instruction. NOT committed. (e802710)
+
+### 2026-07-16 — UI-2 browser-verified and committed
+- **User check:** browser verification passed at 1280/1440/1920px.
+- **Action:** UI-2 marked `[x] DONE` in `task_plan.md` and `ROADMAP.md` (shared desktop surface classes in `app/globals.css` noted in both).
+- **Commit:** `UI: Phase UI-2 (Home & Settings desktop layouts)` — staged `app/globals.css`, `app/page.tsx`, `app/settings/page.tsx`, `components/AccountCards.tsx`, `ROADMAP.md` (planning files stay gitignored; `.tmp_findings.txt` left unstaged).
+- **Next:** UI-3 — Reports Desktop Polish (`app/reports/page.tsx`, `components/reports/*`), pending user go.
+
+### 2026-07-16 — UI-3 implemented (BUILT, unverified)
+- **Action:** `app/reports/page.tsx`: summary/filter bar → compact single-row `surface-panel flex flex-wrap items-center gap-2.5 px-3.5 py-2.5` (summary + Change adjacent — `ml-auto`/`flex-1` dropped; chips inline in the same row via `<>`, second chip row removed). Act-2 grid → `grid-cols-1 items-start gap-4 lg:grid-cols-12 lg:gap-6` with `min-w-0 lg:col-span-7` wrapper (SpendingBreakdown) + `lg:col-span-5` wrapper (CashflowCombo). Transactions Card → `surface-panel p-0 sm:p-0`. Handlers/state/props byte-identical.
+- **Action:** `components/reports/CashflowCombo.tsx`: `maxBarSize={44}` on both `<Bar>`s; Card → `className="surface-panel"`.
+- **Action:** `components/reports/SpendingBreakdown.tsx`: Card → `className="surface-panel"` (Top Payees `xl:grid-cols-3` kept — 7-col span).
+- **Action:** `components/reports/PeriodKpiRow.tsx`: KPI card → `min-w-0 surface-panel px-3 py-2.5`; label → `surface-label`. `components/reports/SnapshotStrip.tsx`: local Card → `surface-panel px-3 py-2.5`; label → `surface-label`.
+- **Action:** `components/CategoryTrend.tsx` + `components/InvestmentsPanel.tsx`: Card → `className="surface-panel"` (surface parity on bottom row; grid/logic untouched).
+- **Verification:** `npx tsc --noEmit` clean. `npm run lint` = 24 problems (18 errors, 6 warnings) — identical to baseline; none on changed lines.
+- **Status:** UI-3 `[~] BUILT (unverified)`. Awaiting user browser check + commit instruction. NOT committed. (e802710)
+
+### 2026-07-16 — UI-3 feedback fixes (5 targeted items, BUILT unverified)
+- **Fix 1 (duplicate clear buttons):** `components/ReportFilters.tsx` `FilterChips` gains `showClear = true` prop (panel keeps "Clear filters"); page-local `Chips` gains `showClear = true` (its "Clear all" hidden in the toolbar). Toolbar now renders period chips + filter chips + ONE trailing `Clear all` text button (`clearPeriod()` + `setFilters(EMPTY_FILTERS)`).
+- **Fix 2 (SpendingBreakdown stability):** `app/reports/page.tsx` adds `analyticsAll` state; when `catIds.length > 0` a 2nd `reports_analytics` call (`p_category_ids: null`, same `p_ranges`/`p_account_ids`) runs in the same Promise.all (no extra RPC when unfiltered; errors fall back). New `breakdown` prop feeds donut + category rows; `analytics` (filtered) still feeds Top payees. `SpendingBreakdown` keeps all categories when selected: selected rows/slices highlighted, unselected dimmed (`opacity-55 hover:opacity-100` rows, `fillOpacity 0.55` slices). Payee %/bar now relative to the filtered expense total.
+- **Fix 3 (Act-2/3 balance):** Act-2 grid → `items-stretch`; CashflowCombo Card → `h-full flex flex-col`, chart wrapper → `min-h-[260px] min-w-0 flex-1`. Act-3 grid → `items-start` (no stretched empty CategoryTrend box).
+- **Fix 4 (KPI contrast):** VERIFIED both KPI tiles already used `.surface-panel` (identical CSS to big cards) — blend is the 0.55-alpha fill on small tiles. Added `.surface-kpi` (gray-600 border, 0.85-alpha fill) in `app/globals.css`; applied in `PeriodKpiRow.tsx` + `SnapshotStrip.tsx`.
+- **Fix 5:** `InvestmentsPanel.tsx` `<Bar>` → `maxBarSize={44}` (parity with CashflowCombo).
+- **Verification:** `npx tsc --noEmit` clean (TSC_CLEAN). `npm run lint` = 24 problems (18 errors, 6 warnings) — exact baseline; page.tsx hits are the pre-existing `react-hooks/set-state-in-effect` lines only.
+- **Status:** UI-3 still `[~] BUILT (unverified)`. Commit held pending user browser check.
+
+### 2026-07-16 — UI-3 tweak: sticky context block + KPI border (BUILT unverified)
+- **Inspect:** AppShell wide header = `sticky top-0 z-20 bg-gray-900/95 backdrop-blur`, inner `px-6 py-3.5` → 77px at sm+ (2×14px pad + 28px title + 20px subtitle + 1px border). No `overflow-hidden` on any ancestor of `<main>` (layout/AuthGate/AppShell grep clean) — sticky safe.
+- **Sticky block:** `app/reports/page.tsx` wraps SnapshotStrip + toolbar + PeriodKpiRow in `md:sticky md:top-[77px] md:z-10 md:-mx-6 md:px-6 md:border-b md:border-slate-800/80 md:bg-gray-900/95 md:backdrop-blur md:pb-3 md:pt-1`; inner spacing `md:gap-2.5` (mobile gap-4/6 unchanged); toolbar `py-2.5` → `py-2`.
+- **KPI border:** `.surface-kpi` verified plain unlayered CSS (no override possible) — strengthened border to slate-500 rgba(100,116,139,0.9), fill 0.9, stronger shadow in `app/globals.css`.
+- **Verification:** tsc clean; lint 24 problems (18e/6w) = baseline. Diff: 9 files +122/−57. Awaiting browser check; UI-3 commit still held.
+
+### 2026-07-16 — UI-3 tweak: auto-compact sticky band on scroll (BUILT unverified)
+- **State/effect:** `app/reports/page.tsx` — `compactHeader` state; `useEffect` attaches passive window `scroll` listener + `matchMedia('(min-width: 768px)')` change guard (desktop only; mobile never compacts). Hysteresis: collapse >140px, expand <30px, no-op between. Setters strictly inside listeners — no sync call in effect body; lint stays at 24 baseline.
+- **Compact render:** slim 2-line band — line 1 tightened toolbar (`px-3 py-1.5`, compact Change button, chips + Clear all unchanged); line 2 inline KPI bar via new `SnapshotStrip compact` prop (renders Net worth from its own balances + `children`): divider + Income/Expenses/Net/Savings rate with same green/red/blue-amber cues, `formatINR`/`formatINRSigned`. Card boxes, AS OF TODAY / SELECTED PERIOD labels, sub-lines all hidden in compact mode. Full mode unchanged.
+- **No duplication:** net-worth calc stays in SnapshotStrip; PeriodKpiRow untouched.
+- **Verification:** tsc clean; lint 24 problems (18e/6w) = baseline. Diff: 9 files +222/−59. Awaiting browser check; UI-3 commit still held.
+
+### 2026-07-16 — UI-3 fix: sticky flicker → fixed compact overlay (BUILT unverified)
+- **In-flow block:** removed `md:sticky` wrapper + conditional height-swap from the 3-row top block in `app/reports/page.tsx` — SnapshotStrip + toolbar + PeriodKpiRow are plain children of the main column again; page height never changes on scroll.
+- **Overlay:** compact 2-line bar now a separate `hidden md:block fixed left-56 right-0 top-[77px] z-20` element with `mx-auto max-w-[1440px] px-6 py-2` inner wrapper, `bg-gray-950/95 backdrop-blur border-b border-slate-800/80`, `transition-all duration-150`; visible `opacity-100 translate-y-0 pointer-events-auto`, hidden `opacity-0 -translate-y-2 pointer-events-none` + `inert`/`aria-hidden` when inactive.
+- **Thresholds:** show >220px, hide <180px (hysteresis); setters still strictly inside passive scroll/matchMedia callbacks.
+- **Note:** overlay's SnapshotStrip(compact) stays mounted for the transition → one extra account_balances+dashboard_summary query on /reports load (trade-off accepted).
+- **Verification:** tsc clean (`inert` boolean OK on React 19 types); lint 24 problems (18e/6w) = baseline. Diff: 9 files +223/−59. Awaiting browser check; UI-3 commit still held.
+
+### 2026-07-16 — UI-3 verified & committed
+- User browser-verified `/reports` desktop (1280/1440/1920px) — PASSED. Marked `[x] DONE` in `task_plan.md` and `ROADMAP.md`; added `UI-4 — Investments Page & Wide Split Reports` to ROADMAP Desktop UI Overhaul section.
+- Commit: `UI: Phase UI-3 (Reports desktop polish & smooth compact header)` on `trial-planning-files` (9 app files + ROADMAP.md + task_plan.md).
+
+## 2026-07-17 — UI-4 investigation (read-only)
+- Reset task_plan.md to UI-4-only (in_progress).
+- Inspected InvestmentsPanel (pure prop component, 98 lines), AppShell (TABS in 3 render sites; wide containers at :89/:98 both max-w-[1440px]), reports page layout/queries (investment_trend inside loadSide :446-465; overlay :634-690; txns table :848-978 with min-w 640px), CategoryTrend (list card, width-safe).
+- Recorded F34–F36 + proposed implementation plan in findings.md. No app-code edits (passive mode). Awaiting user review/go.
+- 2026-07-17 (cont.) UI-4 implemented per approved plan: AppShell WIDE_TABS + contentWidth prop (wide branch only, /dad compact shell untouched); new app/investments/page.tsx (investment_trend all-time, panel-only v1); reports page: removed InvestmentsPanel/invTrend/investment_trend, contentWidth 2xl:max-w-[1920px] on both AppShell calls + overlay inner, 2xl split (3fr/2fr) with sticky scrollable txns pane, 2xl table density (min-w-0, p-2, truncate).
+- tsc clean; lint 24 problems = baseline, 0 new (no hits on app/investments or AppShell). task_plan.md marked [~] BUILT (unverified). Awaiting user browser verification + commit authorization.
+
+### 2026-07-17 — UI-4 verified & committed
+- User browser-verified UI-4 (Investments page & 2xl split Reports) — PASSED. Marked `[x] DONE` in `task_plan.md` and `ROADMAP.md`.
+- Commit: `UI: Phase UI-4 (Investments page & 2xl split Reports workspace)` on `trial-planning-files` — `components/AppShell.tsx`, `app/investments/page.tsx` (new), `app/reports/page.tsx`, `ROADMAP.md`.
+
+## Session: UI polish (Reports KPI cards / 2xl table / Dashboard width)
+- Read-only check of globals.css, SnapshotStrip, PeriodKpiRow, reports/page, AccountCards, page.tsx done; findings F appended.
+- User gave explicit go for implementation (no passive-mode wait needed).
+- task_plan.md replaced with single active phase (UI-4 previously DONE).
+- Implemented: SnapshotStrip (card classes + accents + /investments link with → cue), PeriodKpiRow (cards + accents + Income/Expenses kind-filter toggle with active ring, wired to reports kindFilter), reports 2xl table (table-fixed, Date 92px, Actions back to w-24, shrink-0 category chip), app/page.tsx (contentWidth 1440/2xl:1680, xl Quick-entry col 380px, single filter/search/Sort row), AccountCards Stat card borders.
+- Fixed one unbalanced </div> in app/page.tsx restructure (caught by tsc TS17008).
+- npx tsc --noEmit: clean. npm run lint: 24 problems (18 errors, 6 warnings) = baseline; no reported lines inside edited regions.
+- git diff --stat: 5 files, +85/−30 (pre-fix count).
+- NOT browser-verified. Waiting on user check before commit.
+
+## Session 2: M3 dark elevation (uncommitted, stacked on session 1 changes)
+- .surface-panel upgraded: rgba(21,29,46,0.96) fill, slate-400@0.22 border, 1rem radius, layered M3 drop shadow + inset top highlight.
+- Quick entry: p-5; 8 fields switched to local qaFieldCls (bg-slate-950/75 border-slate-700/80); submit btn + shadow-md shadow-blue-600/25; Import bank CSV moved inside card as footer (mt-4 pt-3 border-t border-slate-800/80).
+- Transactions table: header tr bg-slate-950/60; rows hover:bg-slate-800/45 transition-colors.
+- Removed now-unused inputCls import (briefly pushed lint to 25; back to 24 baseline).
+- tsc clean; lint 24 problems = baseline. Awaiting user browser verification before commit.
+
+## UI polish + M3 elevation — VERIFIED & COMMITTED
+- User browser check PASSED (all three areas: Reports KPI cards + Income/Expenses kind toggle, 2xl Actions column fully visible, Dashboard width/elevation).
+- task_plan.md marked [x] DONE; commit authorized by user.
+
+## Session 3: Phase 3 — Spending Pace (read-only investigation)
+- Read ROADMAP.md Phase 3 + Architecture guardrails, progress.md, findings.md tail; reset `task_plan.md` to Phase-3-only (in_progress) with Done-when criteria.
+- Inspected: `dashboard_summary` (database_schema.sql:419-471), `reports_analytics` (supabase/migrations/20261213_reports_analytics.sql), `category_trend` (schema:67-190), SnapshotStrip fetch pattern, CategoryTrend (167 lines), reports page Act-2/Act-3 + 2xl split (:818-845) and data loading (:381-454), lib/dates.ts, lib/use-today.ts, lib/types.ts, globals.css `.surface-panel`.
+- Recorded F37–F41 in findings.md: Phase 3 scope confirmed (`/reports`-only, replaces CategoryTrend at :837); exclusion semantics (voided/opening/expense-account-only) identical across all three RPCs; pace + like-for-like movers computable from existing RPCs (no migration strictly required); new-RPC option and D1–D5 open decisions listed.
+- No app-code or SQL edits (passive mode). Awaiting user review of D1–D5 + "go".
+
+## Session 4: Phase 3 — Spending Pace (BUILT, unverified)
+- User approved D1–D5 (no new SQL; current-month tracker ignoring period filter; projection hidden day < 5; strict like-for-like movers with early-month fallback; spike exclusion deferred).
+- Created `components/reports/SpendingPace.tsx`: self-fetching via 4 RPC calls (dashboard_summary MTD + trailing 3 complete months, 2× reports_analytics movers), ComposedChart (cumulative actual / dashed trailing pace / dashed projection), KPI badges, click-to-filter movers grid (top 6 + Show all, ≥ ₹500 noise floor, "New" for prior=0), loading skeleton + error + no-prior-months empty states.
+- `app/reports/page.tsx`: replaced `<CategoryTrend>` with `<SpendingPace>` in the 2xl left column; removed `category_trend` call (`loadSide`), `trend` state, `trendRanges`, `sideReq`, `TREND_LOOKBACK`, `CategoryTrend`/`TrendData` imports; `voidOne`/`onSaved` now call `load()` only.
+- Verified before coding: `dashboard_summary(jsonb, bigint[], bigint[])` accepts `p_account_ids` + `p_category_ids` (database_schema.sql:419,434-437) → category filter passed on all calls (no subtitle note needed).
+- `npx tsc --noEmit` clean. `npm run lint`: 23 problems (17 errors, 6 warnings) — baseline was 24/18/6; the removed `loadSide` block eliminated one pre-existing error; 0 new problems on changed lines.
+- `components/CategoryTrend.tsx` now has zero importers (grep-verified); left in place per instruction. `lib/types.ts` `CategoryTrend` type still exported (harmless).
+- No SQL/migrations written; `/dad`, `/lite` untouched. Awaiting user browser verification + commit authorization.
+
+## Session 5: Phase 3 UX round 2 (browser-review fixes, unverified)
+- `components/reports/SpendingPace.tsx` only (no page/SQL changes):
+  1. Header month switcher `‹ Dec '26 ›` (monthOffset 0..-11, default current). Past month view: full-month cumulative daily spend vs trailing 3-mo avg of the months *prior to it*; no projection/Today line/dot; movers = full month vs the complete month before (`"Nov '26 vs Oct '26 (full month)"`); KPI relabels (`Month total`, no Projected cell).
+  2. Freshness badge (current month): amber note when latest non-zero expense day is >3 days stale or none yet (`"Latest expense: 4 Dec — pace may be incomplete"` / `"No expenses logged yet…"`).
+  3. Chart: fixed X ticks `[1,5,10,15,20,25,daysInMonth]` (deduped, no collisions); dashed `ReferenceLine x=dayNum` labelled "Today" (current month); visible dot on final actual point via a single-point `last` series (excluded from tooltip).
+  4. Deduped the two pace pills into one badge: `Projected: ±X% vs avg` when projection exists, else `X% over/under pace to date` (past month: `over/under avg`).
+- `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17 errors, 6 warnings) — same as post-Session-4 baseline, 0 in SpendingPace.tsx, 0 new.
+- Awaiting user browser check before `Reports: Phase 3` commit.
+
+## Session 6: Phase 3 — DONE + committed
+- User browser check PASSED, including the 4 UX polish items from Session 5 (header month switcher, amber freshness badge, fixed X ticks + Today ReferenceLine + handoff dot, deduped pace badge).
+- Verification record: `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17 errors, 6 warnings) baseline, 0 in `components/reports/SpendingPace.tsx`, 0 new on changed lines (down from the original 24/18/6 baseline — the removed `loadSide` block eliminated one pre-existing error).
+- Marked `[x] DONE` in `task_plan.md` and `ROADMAP.md` (Phase 3); committed `components/reports/SpendingPace.tsx`, `app/reports/page.tsx`, `ROADMAP.md` as `Reports: Phase 3 (Spending Pace & like-for-like Category Movers)`.
+- Note: `components/CategoryTrend.tsx` remains in the repo with zero importers (candidate for later cleanup). Next phase: Phase 4 (Wealth Trajectory & Projection Simulator), on user request.
+
+## Session 7: Dead-code cleanup — CategoryTrend + .surface-kpi
+- Grep-verified zero external references: `CategoryTrend`/`CategoryTrendRow` only in `components/CategoryTrend.tsx` and `lib/types.ts`; `.surface-kpi` only defined in `app/globals.css` (no usages).
+- Deleted `components/CategoryTrend.tsx`; removed `CategoryTrendRow` + `CategoryTrend` interfaces from `lib/types.ts`; removed `.surface-kpi` rule + comment from `app/globals.css`.
+- Post-edit grep: no references remain. `npx tsc --noEmit` clean. `npm run lint` = 23 problems (17 errors, 6 warnings) — no problems on changed lines.
+- No SQL changes; `/dad` and `/lite` untouched.
+
+## Session 8: Phase 4a — read-only investigation & RPC draft (no code/SQL changes)
+- Reset `task_plan.md` to Phase 4 only (4a/4b/4c) with done-when criteria and process rules; status in_progress.
+- Findings F42–F48 appended: `/investments` placement verified (only `InvestmentsPanel` today; `/reports` Act-3 taken by SpendingPace); InvestmentsPanel BarChart (:55-62) identified as replacement target; `investment_trend` semantics verified (opening rows included, voided filtered, no clamping → Oct '26 negative bar is a raw negative cumulative balance); `account_balances`/SnapshotStrip parity basis verified (no date filter in the view); schema enums confirmed (`type` + `subtype`, no `fd_rd`); future-dated-postings parity risk flagged.
+- Provided user: (1) read-only Oct '26 running-balance query for the negative bar, (2) `net_worth_trajectory(p_months)` draft SQL in findings.md F47 — NOT created, NOT run.
+- Open decisions D1–D5 logged (liabilities sign, FD bucket, range default, simulator savings default, migration path).
+- No files under app/, components/, lib/, database/, supabase/ touched; `/dad` and `/lite` untouched. Awaiting user's query results and RPC review before any migration file is written.
+
+## Session 9: Phase 4a decisions applied — migration drafted (not applied)
+- Wrote `supabase/migrations/20261215_net_worth_trajectory.sql` per locked D1–D3 (fd_minor field, SnapshotStrip-matching buckets, positive-owed liabilities, 24-month default with leading-zero trim). Revoke/grant block mirrors reports_analytics.
+- No app code touched; `dashboard_summary`, `database/database_schema.sql`, `/dad`, `/lite` untouched. F49 logged.
+- Verification for owner: `select public.net_worth_trajectory(24);` after applying; parity checks against SnapshotStrip tiles pending user data run (incl. F46 future-dated postings check). Stopped for user review before Phase 4b.
+
+## Session 10 — Phase 4b built (unverified)
+- Owner applied `20261215_net_worth_trajectory.sql`; `net_worth_trajectory(24)` returns 16 months.
+  2026-12 parity VERIFIED vs SnapshotStrip: nw 22,630,606 / liquid 19,784,020 / inv 2,846,586 /
+  liab 0. 2025-08..2026-09 flat at 3,952,700 (Cash opening). 2026-10: investments −303,414 and
+  liabilities 5,838,925 (pre-transfer state; clamped in chart, liabilities note shown).
+- Built: `NetWorthPoint`/`NetWorthTrajectory` types; `components/reports/WealthTrajectory.tsx`
+  (self-fetch rpc p_months=24, range 3M/6M/1Y/All default 6M or All if ≤6, stacked Areas +
+  net-worth Line, FD series only when > 0, inv clamped for stack / raw in tooltip, allocation
+  strip, skeleton/empty/error, "based on N months" note < 3); wired above accounts table in
+  `/investments`; removed BarChart+series+recharts+formatINRCompact+tooltipStyle from
+  InvestmentsPanel (kept table + investment_trend RPC).
+- Checks: `npx tsc --noEmit` clean; lint exactly at baseline (23: 17 errors / 6 warnings) —
+  one new exhaustive-deps warning fixed via useMemo on `all`.
+- Status: awaiting owner browser check of /investments, then commit 4a + 4b (`Reports:` prefix).
+- Phase 4b VERIFIED: owner browser-check of /investments passed; committed 4a+4b together as
+  `Reports: Phase 4a/4b (net_worth_trajectory RPC & WealthTrajectory chart)`. task_plan.md 4b → [x] DONE.
+
+## Session 11 — Phase 4c built (unverified)
+- Built `components/reports/FutureSimulator.tsx` (frontend-only, no SQL/RPC changes; /dad, /lite untouched):
+  - Seeds: start balance from `net_worth_trajectory(1)` latest month; monthly savings from
+    trailing-3-complete-months avg net cash flow via `dashboard_summary` (SnapshotStrip range
+    pattern), clamped ≥ 0, rounded to nearest ₹500, ₹25,000 fallback + "(editable)" helper note.
+  - Controls: 1Y/3Y/5Y horizon (default 5Y); monthly savings input+slider (₹0–₹2,00,000, ₹1,000
+    step); return 0–20% (default 10%, 0.5% step); inflation 0–12% (default 6%, 0.5% step);
+    Nominal | Real toggle; implied annual contribution + total contributions line.
+  - Outputs: "Illustration, not a forecast" badge; 3 KPI tiles (projected value / total
+    contributed / estimated growth + % gain); ComposedChart emerald Area vs dashed slate
+    Line, formatINRCompact Y ticks, dark tooltip with exact formatINR; one-line formula
+    caption (balance × (1 + r/12) + monthly; Real deflates month m by (1 + inflation/12)^m).
+- Wired below `<InvestmentsPanel>` in `app/investments/page.tsx` using a `space-y-6` wrapper
+  (WealthTrajectory → InvestmentsPanel → FutureSimulator).
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17 errors / 6 warnings) —
+  exactly baseline, 0 problems in FutureSimulator.tsx or investments/page.tsx.
+- Status: awaiting owner browser check of /investments before commit (`Reports: Phase 4c` prefix).
+
+## Session 12 — Phase 4c verified + committed; Phase 4 complete
+- Owner browser-check of /investments PASSED for FutureSimulator (Phase 4c).
+- Marked `[x] DONE` in `task_plan.md` (4c + overall Phase 4) and `ROADMAP.md` (Phase 4 → [x] DONE).
+- Staged `components/reports/FutureSimulator.tsx`, `app/investments/page.tsx`, `ROADMAP.md`;
+  committed `Reports: Phase 4c (FutureSimulator)`.
+
+## Session: /reports filter bar redesign (frontend-only)
+- app/reports/page.tsx: summary bar tightened (py-2 px-3.5; chips left, Clear all + Change/Done right, Esc closes panel);
+  old detached Period Card + ReportFilters block moved to directly under the summary bar (above PeriodKpiRow /
+  "Selected period") and consolidated into one `.surface-panel p-4` 2-col card
+  (lg:grid-cols-[minmax(0,1.45fr)_minmax(280px,1fr)]): w-fit segmented mode control + blue Year picker inline,
+  pill presets (px-2.5 py-1 text-xs; labels 3M/12M/All), month grid grid-cols-4 sm:grid-cols-6 gap-1.5 py-1.5;
+  right column (lg:border-l lg:border-slate-800/80 lg:pl-5) holds ReportFilters.
+- components/ReportFilters.tsx: Card/CardTitle/"N active" badge/in-panel chips/long footnote removed; stacked
+  compact dropdowns with recessed bg-slate-950/75 border-slate-700/80 trigger + panel; one-line muted note.
+- Checks: npx tsc --noEmit clean; npm run lint = 23 problems (17 err / 6 warn), ≤ 23 baseline, 0 new issues
+  (removed one pre-existing? no — ReportFilters now clean; all remaining page errors pre-existing set-state-in-effect).
+- Status: [~] BUILT (unverified) — awaiting user browser check before commit. No SQL/schema touched; /dad, /lite untouched.
+
+### /reports filter bar redesign — verified & committed
+- User browser check PASSED (browser-confirmed): compact summary bar, unified two-column panel, blue Year picker, pill presets, recessed dropdowns.
+- task status → `[x] DONE (browser-verified)`.
+- Committed `UI: Compact /reports filter bar and unified two-column filter panel` staging only
+  `app/reports/page.tsx` + `components/ReportFilters.tsx`. No SQL/schema changes; `/dad`, `/lite` untouched.
+
+## Session: Excel (.xls/.xlsx) statement import — BUILT (unverified)
+- User approved implementation (frontend-only; no SQL; /dad, /lite untouched).
+- Installed `xlsx@0.20.3` via `npm install https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz`
+  (npm registry resolved only 0.18.5, so the tarball path was used per instructions);
+  package.json:18 pins the tarball URL; `require('xlsx')` smoke-tested OK.
+- lib/csv.ts: `parseBankCsv` refactored into `parseStatementRows(rows: string[][], fileName)`
+  (format-agnostic core; Bank/ICICI-CC/template presets all run on string[][]), plus new
+  `readStatementRows` (extension + PK/OLE2 magic-byte routing) and `readExcelRows`
+  (dynamic `import('xlsx')`, arrayBuffer, first non-empty worksheet,
+  sheet_to_json header:1/raw:false/defval:''/dateNF:'yyyy-mm-dd', String coercion + trim).
+  CSV path (`file.text()` → `tokenizeCsv`) unchanged. `normalizeDate` gained an Excel serial
+  fallback (5-digit 30000..70000 → 1899-12-30 epoch, UTC math). Header error now names the file.
+- components/CsvImport.tsx: input `accept` widened (.csv,.xls,.xlsx + both MIME types);
+  label → "Choose Bank or Card Statement (.csv, .xls, .xlsx)"; empty-result copy format-neutral.
+  `onFile` routing already goes through `parseBankCsv` → unified.
+- Verification: `npx tsc --noEmit` clean. `npm run lint` = 23 problems (17e/6w) — exactly the
+  baseline; the lib/csv.ts:876 warning is the pre-existing `_rawIndex` unused-var (line-shifted);
+  0 problems on changed lines.
+- `git diff --stat`: components/CsvImport.tsx, lib/csv.ts, package.json, package-lock.json —
+  4 files, +80/−8. task_plan.md reset to this single active phase.
+- HARD STOP: awaiting owner browser verification with a real .xls bank statement and credit
+  card statement before committing.
+
+## Session addendum: CsvImport review-modal UI glitches (frontend-only)
+1. Modal stacking: review modal now rendered via `createPortal(..., document.body)` guarded by
+   `showStaging && typeof document !== 'undefined'`, wrapper raised `z-50` → `z-[60]` so the
+   backdrop covers the sticky header (AppShell z-20/z-30) and mobile bottom nav (z-40).
+   VERIFIED: AppShell.tsx:92 header z-20, :138 header z-30, :110/:181 bottom nav z-40.
+2. Type select clip: added `min-w-[104px]` to the kind `<select>` (CsvImport.tsx ~1405) inside the
+   w-28 Type column (th line 1313) so "Expense"/"Income"/"Transfer" never clip.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17e/6w) — exactly baseline,
+  0 new on changed lines. `git diff --stat`: 4 files, +94/−18.
+- HARD STOP: awaiting owner browser check (modal covers top bar; Type select unclipped) before commit.
+
+## Session addendum: review-modal UX improvements (frontend-only)
+1. Clickable transfer warning: amber <p> → <button> (cursor-pointer, hover underline/bg, tooltip
+   "Click to show only unresolved transfers"); toggles `onlyUnresolvedTransfers`, clears
+   `searchFilter` on activate, scrolls `tableWrapRef` to top. `visibleRows` filters by
+   `_transferFlagged` when active (works in both Unique Merchants and All Rows views).
+   Active pill "Showing unresolved transfers · Show all" beside the search input clears the filter.
+   Auto-clear via setState-during-render when `unconfirmedTransferCount === 0`.
+   Transfer dropdown unresolved highlight softened `border-amber-500` → `border-amber-500/70`.
+2. Modal top clipping: overlay changed from `items-center ... p-3 sm:p-6` to
+   `justify-center overflow-auto ... p-4`; inner card `max-h-[92dvh]` →
+   `max-h-[calc(100vh-2rem)]` + `my-auto`, so the header is always fully reachable.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17e/6w) — exactly baseline,
+  0 new. HARD STOP: awaiting owner browser check before committing.
+
+## Session addendum: inline transfer attention cues (frontend-only)
+1. Row tint: rows with `needTransferAcc` (`_transferFlagged`) get `bg-amber-500/[0.06]` on the <tr>
+   in both view modes; the `border-amber-500/70` ring on the Transfer-To select is kept.
+2. Inline callout: "⚠ Needs counterpart account" amber prompt rendered directly under the
+   Category / Transfer To select when unresolved.
+3. Auto-focus: `updateRowKind` schedules `setTimeout(() => transferSelRefs.current.get(uid)?.focus(), 0)`
+   when the Type flips to Transfer (counterpart stays unconfirmed, `_transferChosen: false`);
+   transfer selects register/unregister via a `Map` ref keyed by `_uid`.
+4. Top amber warning + unresolved-transfers filter left untouched.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17e/6w) — exactly baseline, 0 new.
+- HARD STOP: awaiting owner browser check before committing.
+
+## Session closeout: Excel import + transfer UX committed
+- Browser check PASSED by owner (modal stacking, Type select, unresolved-transfer filter/pill,
+  row tint + ⚠ callout, auto-focus, .xls/.xlsx parsing).
+- Committed `a36b195` — `Import: Add .xls/.xlsx statement support and transfer validation UX`
+  (package.json, package-lock.json, lib/csv.ts, components/CsvImport.tsx; +163/−27).
+- task_plan.md active phase marked `[x] DONE (a36b195)`.
+
+## Session: GPay PDF payee enrichment (frontend-only)
+1. Installed pdfjs-dist@6.5.438; created lib/gpayPdf.ts (dynamic import, coordinate-based
+   line reconstruction, block parser for Paid to/Paid by/Self, Rs amounts, 12-digit rrn).
+2. Wired "Enrich with GPay PDF" button + enrichWithGPayPdf into components/CsvImport.tsx
+   review modal header; rrn-primary / date+amount+direction-fallback matching; payee-only
+   mutation + uncategorised payee-rule re-match; status pill; cleared per new import.
+- Checks: tsc clean; lint 23 (baseline); build OK — worker bundled at
+  .next/static/media/pdf.worker.min.*.mjs.
+- HARD STOP: awaiting owner browser verification (real ICICI .xls + GPay .pdf) before commit.
+
+## GPay enrichment + transfer select fix — browser-verified, committed
+- Owner browser check PASSED: GPay PDF payee enrichment works (real ICICI .xls + GPay .pdf),
+  transfer counterpart select placeholder fix works; unresolved-transfer count drops on pick.
+- Fixes this round: anchor-based two-pass parser on "UPI Transaction ID:" (payee strictly
+  above anchor, accountLabel strictly below, unanchored payee match for the 3-column
+  same-Y-line layout "01 Sep, 2026 Paid to X ₹…", time from the anchor line "08:36 AM");
+  transfer <select> placeholder now renders whenever transfer_account_id is null/mixed.
+- Checks: tsc clean, lint 23 (baseline), build OK.
+- Commit: Import: Add client-side GPay PDF payee enrichment and transfer select fix.
+
+## Session: Payee hover tooltip in review modal (frontend-only)
+- Implemented in `components/CsvImport.tsx` ONLY (no SQL; /dad, /lite untouched):
+  - `payeeTooltip` state `{ text; left; top; below } | null` added near `viewMode` state (~line 193).
+  - Payee `<input>` (~line 1552 — the single input shared by Unique Merchants and All Rows views, one table over `visibleRows`): added `title={row.payee ?? ''}` native fallback, `onMouseEnter` (getBoundingClientRect; positions above, or below with `rect.bottom + 4` when `rect.top < 56`), `onMouseLeave` and `onFocus` clear it.
+  - Table scroll wrapper (~line 1467): `onScroll` clears the tooltip.
+  - Floating box rendered inside the existing `createPortal(..., document.body)` dialog overlay (~line 1853): `fixed z-[80] pointer-events-none`, dark surface styling per spec; `-translate-y-full` anchors it fully above the input.
+- Checks: `npx tsc --noEmit` clean. `npm run lint` = 23 problems (17 errors / 6 warnings) — exactly baseline; CsvImport.tsx:272 `set-state-in-effect` is pre-existing (loadMeta effect, not a changed line). `npm run build` succeeds.
+- `git diff --stat`: components/CsvImport.tsx, +37/−1.
+- Status: `[~] BUILT (unverified)`. HARD STOP: awaiting owner browser check before commit.
+
+## 2026-XX — Opening/Closing Balance Cross-Check (frontend-only)
+- Implemented bidirectional cross-check in components/CsvImport.tsx: cases A–D classification, ledger-context fetch (loadLedgerCtx, degrades to null), Calibrate defaults from defaultCalibrateFor, pre-commit confirmation gate (Cancel / Review File vs Yes, Commit Rows), Older Data Notice + overlap pill + green/amber banners, Case C opening date = stmtStart − 1.
+- tsc clean; lint back to baseline 23 problems (fixed one new no-unescaped-entities); build succeeds.
+- Calibration "last import" finding: client-side gating (skippedRows / alreadyAtClosing), RPC itself fine — reported, not fixed.
+- Status: [x] DONE — browser-verified by owner (cross-check caught the missing ₹93,602.00 row; opening balance protected; committed cleanly).
+- Commit hash: `33b88d6` — `Import: Add bidirectional balance cross-check and backfill confirmation guard` (staged `components/CsvImport.tsx` + `ROADMAP.md`; planning docs gitignored per .gitignore:43-45).
+
+## 2026-XX — Previously Deleted Record Memory (frontend-only)
+- Schema check first (read-only): `uq_transactions_active_dedupe` is partial (database/database_schema.sql:1416), the RPC duplicate lookup filters `voided_at IS NULL` (:676), and voiding nulls `dedupe_hash` (:955) ⇒ re-importing a voided row is allowed. Reported to owner.
+- Implemented in components/CsvImport.tsx: fingerprint mirror of `v_seq_key`, `classifyRowStatuses` (new/overlap/deleted), `csv_deleted:<accountId>` localStorage memory, `loadLedgerCtx` now reads voided rows, hide-overlaps toggle, rose deleted styling + Restore toggles, separate deleted banner/pill, deletion-aware balance cross-check, transfer validation excludes overlaps.
+- Checks: `npx tsc --noEmit` clean. `npm run lint` = 24 problems (17 errors / 7 warnings) — no new issues on changed lines (only pre-existing `set-state-in-effect` at CsvImport.tsx:490). `npm run build` succeeds.
+- `git diff --stat`: components/CsvImport.tsx, +380/−15.
+- Status: `[~] BUILT (unverified)`. HARD STOP: awaiting owner browser check before commit.
+
+## Browser-test feedback round 2 (frontend-only, all three fixed)
+- [VERIFIED] Deleted memory deduped by fingerprint: `deletedTxns` now carries `fp`
+  (`txn_date|amount_minor|ref_or_narr`, mirroring SQL `v_seq_key`); `deletionCheck`
+  dedupes on `fp` and reports `{N} unique deleted record(s)` instead of raw voided rows.
+  Wording fixed to "before this statement" vs "within the statement range" using
+  `deletedBeforeStmt` / `deletedWithinStmt` split at `stmtStart`. Removed the duplicate
+  inline explained banner inside the crossCheck block.
+- [VERIFIED] Summary strip now shows `Effective Opening: ₹X` and `New Net: ₹Y` (new rows
+  only) when `crossCheck.overlapCount > 0`; full-statement `Closing Bal` still shown, so
+  Opening + New Net reconciles to the visible rows rather than all staged rows.
+- [VERIFIED] Commit button counts real inserts: new `commitRowCount` memo (=
+  `transferValidationRows.length`, i.e. `activeRows` minus `overlap`); label is
+  `Commit N New Row(s)`, or `All rows already imported` at 0; `commitImport` guard and the
+  disabled condition now use `commitRowCount === 0` too. Deleted the unused `statusOf`
+  callback.
+- Gates: `npx tsc --noEmit` clean; `npm run lint` = 23 problems (17 errors, 6 warnings) —
+  better than the 24/18/6 baseline (removed the unused `statusOf` warning); only
+  CsvImport.tsx issues are pre-existing `set-state-in-effect` at 492 and the pre-existing
+  unused-destructuring warnings at 1591. `npm run build` succeeds.
+- [x] Owner browser re-check PASSED: Effective Opening, New Net, overlap hiding,
+  deleted-record highlighting and `Commit 3 New Row(s)` all verified.
+- [x] Marked `[x] DONE` in task_plan.md and ROADMAP.md; committed
+  `Import: Add overlap hiding, deleted-record memory, and effective opening balance`
+  (components/CsvImport.tsx + ROADMAP.md; task_plan.md/progress.md/findings.md are gitignored).
+- Hash: `2b582ad` (marked `[x] DONE (2b582ad)` in task_plan.md).
+
+## Refactor audit (Phase 1, read-only)
+- Audit complete: bundle (xlsx/pdfjs already lazy), reports waterfalls (none — all parallel),
+  CsvImport structure mapped, lint baseline 23. Findings logged. Plan presented; awaiting approval.
+
+## Session: React perf refactor — Items 5 + 6 (BUILT, unverified)
+- Confirmed pre-state: branch `refactor-react-perf`, Items 1–4 present in the working tree
+  (`components/csv-import/*`, `lib/csvImport{Match,Memory,RowStatus,Types}.ts`, `components/CsvImport.tsx` −1241 lines,
+  `app/reports/page.tsx`). Items 1–4 NOT redone.
+- Baseline re-confirmed before edits: `npm run lint` = 19 problems (13 errors, 6 warnings).
+- Item 5 (`app/page.tsx`): static `CsvImport` import → `next/dynamic(() => import('@/components/CsvImport'), { ssr: false })`;
+  added `importOpened` state and `<details onToggle>` that latches true on first open (never resets) so the chunk is only
+  requested when the collapsed "Import bank CSV" section is opened and staged rows survive a close/reopen.
+  `<summary>` label, `<details>` classes and the `mt-3` wrapper left byte-identical → no layout shift.
+- Item 6 (`package.json`): grep VERIFIED zero `papaparse`/`Papa` usage in `app/`, `components/`, `lib/`
+  (only AGENTS.md prose + generated repomix-output.xml); `npm uninstall papaparse @types/papaparse` →
+  package.json −2 lines, package-lock.json −18 lines.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 errors, 6 warnings) — exactly baseline, 0 new.
+- `npm run build` succeeded. Initial chunk impact on `/` (from `.next/build-manifest.json` `pagesChunkGroupBootstrapParams["/page"]`):
+  `3y705tc4v-41-.js` 16K, `2rv5jvl35qh22.js` 32K, `39_j1bdzreq0m.js` 224K, `34dnacv0-3khd.js` 160K + polyfill 112K.
+  The CSV/xlsx chunk `1ideu8qzf8zrs.js` (472K, contains the `dateNF: 'yyyy-mm-dd'` code) is NOT in that group → deferred.
+- No SQL/RPC changes; `/dad` and `/lite` untouched. `git diff --stat`: 5 files (app/page.tsx, app/reports/page.tsx,
+  components/CsvImport.tsx, package.json, package-lock.json) + 162 / −1264, plus 6 new untracked files from Items 1–4.
+- HARD STOP: awaiting owner browser regression check before marking `[x] DONE` and committing.
+- 2026-07-17 (cont.) React perf Pass 1 VERIFIED & committed:
+  - Owner browser regression check PASSED on `/` (lazy CsvImport, overlap/deleted banners, payee hover tooltip) and `/reports`.
+  - task_plan.md: Pass 1 items 5 + 6 → `[x] DONE` (overall status `[x] DONE`).
+  - Staged all tracked changes + new `components/csv-import/` and `lib/csvImport{Match,Memory,RowStatus,Types}.ts`.
+  - Commit message: `Refactor: Split CsvImport, lazy-load importer, fix report effect lint, remove papaparse`.
+  - No SQL/RPC changes; `/dad` and `/lite` untouched.
+
+## Phase D — Reports dark-mode UI polish (design pass)
+- Audited all /reports components + globals.css; charts = Recharts; scope excludes
+  WealthTrajectory/FutureSimulator (only /investments imports them).
+- Ran ui-ux-pro-max design-system search (Dark Mode OLED + chart/ux guideline checks).
+- Saved `docs/DESIGN_MASTER.md`; appended proposal. STOPPED for owner approval — no code edited.
+
+## Phase D — Reports dark-mode UI polish (implementation)
+- Implemented all 6 approved items (styling/layout only; no query/RPC/calc/SQL changes):
+  - Contrast: gray-500 captions → slate-400 (3.35:1 → 6.33:1 on #151d2e) across reports page,
+    SpendingPace, SpendingBreakdown, ReportFilters, SnapshotStrip.
+  - Charts: cursors unified #475569; tooltip containers unified slate-600/slate-800;
+    SpendingBreakdown tooltipStyle #0f172a bg / #475569 border. All amounts keep tabular-nums.
+  - KPI: value spacing tightened (mt-1 → mt-0.5); structure untouched.
+  - Filter bar: select-all/Clear min-h-9 → min-h-10; Chip remove button h-7 → h-8.
+  - Transaction controls: kind toggle / search / sort select / sort dir min-h-8 → min-h-10;
+    search placeholder → placeholder:text-gray-400.
+  - Empty/loading states normalized to slate-400 one-liners.
+- Scope: FutureSimulator + WealthTrajectory untouched (/investments follow-up later).
+- Verified: tsc clean; lint 19 problems (13E/6W) = baseline, 0 new; npm run build OK.
+- HARD STOP: awaiting owner desktop + mobile browser review before commit.
+
+## Phase E — SpendingBreakdown segmented strip + ranked bars + drill-down
+- Created `components/reports/SpendingDonutBackup.tsx` (old PieChart/donut preserved, exported,
+  not imported); added backup note comment in SpendingBreakdown.tsx.
+- Rewrote SpendingBreakdown.tsx: Categories|Payees toggle, scoped total + count over segmented
+  100% strip (hover→row highlight + tooltip, click=row action), full-width ranked bars, drill-down
+  (1-category select → Payees mode; back button clears filter → Categories; payee click toggles
+  searchQuery filter), amber uncategorised callout kept, bottom Top-payees strip hidden in Payees mode.
+- app/reports/page.tsx: +2 props (`activePayee`, `onPayeeClick`) wiring searchQuery only.
+- Verified: tsc clean; lint 19 problems (13E/6W) = baseline, 0 new; npm run build OK.
+- HARD STOP: awaiting owner desktop + mobile browser review on /reports before commit.
+
+## Phase E polish — txn count, min bar floor, CashflowCombo single-sided
+- SpendingBreakdown: `scopedTxnCount` prop wired from page (`txns.length`); Payees label shows
+  exact `N top payees + Other · K txns`, falls back to no-count claim when Other hides txns.
+- SpendingBreakdown: min-w-[4px] floor on all non-zero horizontal bar fills.
+- CashflowCombo: expenseOnly/incomeOnly detection → positive-only axis, Net/zero-series hidden,
+  legend trimmed, `Expense trend`/`Income trend` badge, tooltip adapted; `Avg ₹X` label on the
+  avg reference line; direct compact value labels when buckets <= 6 (top margin 24).
+- Verified: tsc clean; lint 19 problems (13E/6W) = baseline (fixed transient react/display-name
+  via named inner function); npm run build OK.
+- HARD STOP: awaiting owner desktop + mobile review on /reports (unfiltered + Medicine filter).
+
+## Phase E polish — CashflowCombo inverted series visibility (browser bug on Medicine)
+- VERIFIED bug: Income/Expense conditions were inverted (`side !== 'income'` showed Income in
+  expenseOnly, hiding Expense) → zero-only Income bars, collapsed ₹0–₹4 axis, Avg line off-chart.
+- Fixed: Income bar/legend/tooltip row now `side !== 'expense'`; Expense bar/legend/tooltip row
+  `side !== 'income'`. ReferenceLine `Avg expense` (`side !== 'income'`) was already correct.
+- Verified: tsc clean; lint 19 problems (13E/6W) = baseline, 0 new; npm run build OK.
+- HARD STOP: awaiting owner browser re-check on /reports (unfiltered + Medicine) before commit.
+
+## Owner approval — all /reports phases DONE
+- Browser re-check PASSED: Medicine Expense trend, full-height bars, Avg ₹X label, direct bar
+  labels, unfiltered combo chart, SpendingBreakdown segmented bars + payee drill-down.
+- task_plan.md: Phase D, Phase E, Phase E polish marked [x] DONE.
+- Staged: 7 modified report files + docs/DESIGN_MASTER.md + components/reports/SpendingDonutBackup.tsx.
+- Commit: `Reports: Segmented breakdown, payee drill-down, adaptive cashflow, and dark-mode polish`.
+- Committed as e802710 (branch ui-reports-segmented-bars); phase headings annotated with the hash.
+
+## Session: Dashboard (`/`) dark-mode polish — BUILT (unverified)
+- Implemented items 1–4 in `app/page.tsx` + `components/AccountCards.tsx` only (styling/layout).
+- Item 1 contrast: `qaFieldCls` placeholder → `placeholder:text-gray-400`; "for the selected
+  period and account" caption → `text-slate-400`; `PostingAmounts` system tone → `text-slate-400`;
+  AccountCards column note, tile subtitle, "owed" label, `CardInfo` body → `text-slate-400`;
+  usage-bar track `bg-gray-700` → `bg-slate-600`. Shared `inputCls` untouched (no /lite, /dad edits).
+- Item 2 tap targets: kind/search/sort/sort-dir `min-h-8` → `min-h-10`; quick-entry type toggle and
+  header range pills + prev/next/Today `min-h-9`/`min-w-9` → `min-h-10`/`min-w-10`; pill wrappers →
+  `border-gray-700 bg-gray-900 p-0.5` (parity with `app/reports/page.tsx:841-878`).
+- Item 3 (owner's tweak): per-column container → `grid grid-cols-1 gap-3` (rows share one height) and
+  tile → `flex h-full min-w-0 flex-col justify-between …` instead of a global min-height; `p-4`,
+  `tabular`, `text-xl font-bold` amounts unchanged.
+- Item 4: three empty/loading states → `text-slate-400` (Reports convention); `View previous period →`
+  button kept; search `placeholder-gray-500` → `placeholder:text-gray-400`.
+- Checks: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 errors, 6 warnings) = exact
+  baseline, 0 new, none on changed lines; `npm run build` succeeded (8 static routes).
+- `git diff --stat`: 2 files, +27/−24.
+- Status `[~] BUILT (unverified)`. HARD STOP: awaiting owner desktop + mobile browser review
+  before committing `UI: Dashboard dark-mode polish`. No SQL/schema changes; `/dad`, `/lite` untouched.
+
+## Session: Dashboard (`/`) dark-mode polish — VERIFIED & committed
+- Owner browser check PASSED on `/` (desktop 1280/1440 + mobile 375px): account tile alignment,
+  40px toolbar/header parity with `/reports`, contrast, and tabular ₹ amounts all confirmed good.
+- `task_plan.md`: phase `[~] BUILT (unverified)` → `[x] DONE`; items 1–4 and Done-when updated.
+- Staged `app/page.tsx`, `components/AccountCards.tsx` (+ planning docs force-added, they are
+  listed in `.gitignore`) and committed `Dashboard: Dark-mode contrast, tile alignment, and toolbar parity`.
+- No SQL/schema/RLS changes; `/dad`, `/lite`, `lib/money.ts` untouched.

@@ -98,10 +98,10 @@ function CardInfo({ owed, acc, card, today }: {
   const tone = days === null ? 'text-gray-300' : days < 0 ? 'text-red-400' : days <= 5 ? 'text-amber-300' : 'text-emerald-300';
 
   return (
-    <div className="mt-3 space-y-1.5 text-xs text-gray-400">
+    <div className="mt-3 space-y-1.5 text-xs text-slate-400">
       {pct !== null && limit ? (
         <div>
-          <div className="h-1.5 overflow-hidden rounded-full bg-gray-700" role="progressbar"
+          <div className="h-1.5 overflow-hidden rounded-full bg-slate-600" role="progressbar"
                aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label="Credit limit used">
             <div className={`h-full ${barTone}`} style={{ width: `${pct}%` }} />
           </div>
@@ -181,9 +181,12 @@ export default function AccountCards({
             <section key={col.title} aria-label={col.title} className="min-w-0">
               <h2 className="mb-2 text-sm font-semibold text-gray-300">
                 {col.title}
-                {col.note ? <span className="ml-2 text-xs font-normal text-gray-500">{col.note}</span> : null}
+                {col.note ? <span className="ml-2 text-xs font-normal text-slate-400">{col.note}</span> : null}
               </h2>
-              <div className="flex flex-col gap-3">
+              {/* Grid rows stretch so tiles in a row share one height; the tile itself
+                  is a justify-between flex column, so a shorter tile spreads its content
+                  instead of leaving a blank gap in the middle. */}
+              <div className="grid grid-cols-1 gap-3">
                 {rows.map(({ b, g }) => {
                   const m = META[g];
                   const shown = b.type === 'liability' ? -b.balance_minor : b.balance_minor;
@@ -200,7 +203,7 @@ export default function AccountCards({
                       onKeyDown={clickable ? (e => {
                         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectAccountId!(b.id); }
                       }) : undefined}
-                      className={`min-w-0 rounded-xl border border-l-4 border-gray-800 text-left ${m.border} ${m.tile} ${
+                      className={`flex h-full min-w-0 flex-col justify-between rounded-xl border border-l-4 border-gray-800 text-left ${m.border} ${m.tile} ${
                         clickable
                           ? 'cursor-pointer transition hover:border-gray-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500'
                           : ''
@@ -210,7 +213,7 @@ export default function AccountCards({
                         <GroupIcon g={g} subtype={b.subtype} />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-sm font-medium text-gray-100">{b.name}</div>
-                          <div className="text-[11px] text-gray-400">
+                          <div className="text-[11px] text-slate-400">
                             {subtypeLabel(b, g)}
                             {isSelected ? <span className="ml-2 font-semibold text-blue-300">· filtering</span> : null}
                           </div>
@@ -218,7 +221,7 @@ export default function AccountCards({
                       </div>
                       <div className="tabular mt-3 truncate text-xl font-bold text-white">
                         {formatINR(shown)}
-                        {g === 'card' ? <span className="ml-2 text-xs font-normal text-gray-400">owed</span> : null}
+                        {g === 'card' ? <span className="ml-2 text-xs font-normal text-slate-400">owed</span> : null}
                       </div>
                       {g === 'card' ? (
                         <CardInfo owed={shown} acc={accById.get(b.id)} card={cardById.get(b.id)} today={today} />
