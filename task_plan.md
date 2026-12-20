@@ -138,3 +138,34 @@ Owner browser check PASSED after hard refresh (hang cleared; pagination + expens
 look clean). Temp test user `repro-temp@myfinance.com` + seeded rows deleted;
 `/tmp/hangtest/` removed.
 Status: `[x] DONE` — committed together with Phase 7 (owner authorized).
+
+## Active phase (new): Clubbed Holdings — Parts 1 + 2 of 2
+Status: [x] DONE (owner browser-verified on /investments/holdings AND /investments/transactions)
+
+Create ONLY `lib/investments/groupHoldings.ts`. Zero SQL/API changes, zero new npm packages.
+1. [~] Export `groupHoldings(rows, totalTabMarketValue, options?)`: groups repeated holdings by
+      `isin.trim().toUpperCase()` → `symbol.trim().toUpperCase()` → `name.trim().toLowerCase()`.
+      `isin` slot also accepts `instrument_key` because `InvestmentHoldingRow` has no `isin`
+      column (VERIFIED: types.ts; vrExcelParser.ts:362).
+2. [~] Per group returns `GroupedHolding` with `groupKey`, `isGrouped`, `children` sorted by
+      current value desc, and rolled-up totals (`units`, `investedMinor`, `avgCostMinor`,
+      `currentValueMinor`, `pnlMinor`, `pnlPct`, `portfolioPct`, `ltpMinor`/`priceAsOf` from the
+      freshest priced child, `ownerCount`, `xirr`).
+3. [~] XIRR: single child passes through its own `xirr`; grouped uses optional
+      `computeGroupXirr` callback, else `null` (never averaged).
+4. [x] Part 2: wire `components/investments/HoldingsDetailTable.tsx` — grouping wired,
+      all groups collapsed by default, chevron/row toggle, indented child rows with
+      account labels, family-view owner pills, combined group XIRR (`computeGroupXirr`
+      wired in `HoldingsBrowser.tsx`), sortable "% of portfolio" column, top-level-only
+      sorting and totals.
+5. [x] Simplified Card-Scoped Header Part 2 of 2 — `TransactionsBrowser.tsx`: removed the
+      owner button row; InvestmentsSubNav gets owners/onOwnerChange/activeAsset (header:
+      `← Overview | Owner ▾` + `[ Holdings (N) | Transactions (N) ]`); owner-scoped
+      txnCount; `setAsset` URL sync (`?asset=` rewritten, `?owner=` kept, `scroll: false`);
+      asset tab row auto-hidden when the owner has a single class; pagination reset via
+      the `${owner}:${activeAsset}` table key. 50/100/250 pagination + NPS expense
+      badges untouched.
+
+Verification gates (both parts): `npx tsc --noEmit` clean; `npm run lint` = 19 problems
+(13 err / 6 warn) = baseline, 0 on touched files; `npm run build` OK (14 routes).
+Owner browser check PASSED on both pages. COMMITTED (hash logged in progress.md).

@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
-import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import TransactionsTable from '@/components/investments/TransactionsTable';
 import type { InvestmentHoldingRow, InvestmentTransactionRow, VrAssetClass } from '@/lib/investments/types';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
@@ -25,11 +24,12 @@ const TAB_CLS = {
 /**
  * Dedicated transactions browse (mounted at /investments/transactions).
  * Owner discovery mirrors PortfolioSection (union of holdings + transactions
- * owners) so the switcher matches the Investments page. Top-level asset tabs
- * (Mutual Funds / Stocks & ETFs, plus SGBs only when SGB rows exist) split
- * MF and Stock transactions cleanly; ?owner= and ?asset= search params set
- * the initial selection. Renders TransactionsTable with the externally
- * controlled asset prop (no redundant "All assets" dropdown). Must be mounted
+ * owners). Owners switch via the quiet dropdown in InvestmentsSubNav; the
+ * top-level asset tabs list only classes with transactions for the active
+ * owner and the row is hidden when there is just one class. ?owner= and
+ * ?asset= set the initial selection and stay in sync on both controls.
+ * Renders TransactionsTable with the externally controlled asset prop (no
+ * redundant "All assets" dropdown). Must be mounted
  * inside a <Suspense> boundary (useSearchParams + static prerendering).
  */
 export default function TransactionsBrowser() {
@@ -57,6 +57,17 @@ export default function TransactionsBrowser() {
       else qs.set('owner', next);
       const s = qs.toString();
       router.replace(s ? `?${s}` : '/investments/transactions', { scroll: false });
+    },
+    [router, params],
+  );
+  // URL sync: switching the asset tab rewrites ?asset= (owner kept), so the
+  // InvestmentsSubNav segment links carry the same owner + asset scope.
+  const setAsset = useCallback(
+    (next: VrAssetClass) => {
+      setAssetChoice(next);
+      const qs = new URLSearchParams(params);
+      qs.set('asset', next);
+      router.replace(`?${qs.toString()}`, { scroll: false });
     },
     [router, params],
   );
@@ -116,9 +127,17 @@ export default function TransactionsBrowser() {
                 ? Object.values(holdingsCountByOwner).reduce((a, c) => a + c, 0)
                 : (holdingsCountByOwner[owner] ?? 0)
           }
-          txnCount={rows?.length}
+          activeAsset={activeAsset}
+          txnCount={
+            rows === null
+              ? undefined
+              : owner === 'all'
+                ? rows.length
+                : rows.filter((r) => r.portfolio_owner === owner).length
+          }
+          owners={owners}
+          onOwnerChange={setOwner}
         />
-        <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
 
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>
@@ -131,21 +150,23 @@ export default function TransactionsBrowser() {
           </p>
         ) : (
           <>
-            <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
-              {available.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-pressed={activeAsset === c}
-                  onClick={() => setAssetChoice(c)}
-                  className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
-                    activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
-                  }`}
-                >
-                  {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
-                </button>
-              ))}
-            </div>
+            {available.length > 1 ? (
+              <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
+                {available.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-pressed={activeAsset === c}
+                    onClick={() => setAsset(c)}
+                    className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                      activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
+                    }`}
+                  >
+                    {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
+                  </button>
+                ))}
+              </div>
+            ) : null}
             <TransactionsTable
               key={`${owner}:${activeAsset}`}
               rows={scopedRows}

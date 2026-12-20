@@ -1779,3 +1779,78 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   `/tmp/hangtest/` removed.
 - task_plan.md: Phase 7 items + pagination follow-up marked [x] VERIFIED/[x] DONE
   (owner authorized). Committed Phase 7 + pagination changes; STOP before push per owner.
+
+## Session: Clubbed Holdings Part 1 (pure grouping helper)
+- Created `lib/investments/groupHoldings.ts` only. No UI edits (Part 2 pending).
+- VERIFIED: `InvestmentHoldingRow` (lib/investments/types.ts) has NO `isin` column; the VR
+  parser writes the ISIN into `instrument_key` (vrExcelParser.ts:362). The helper therefore
+  accepts `isin ?? instrument_key` for the ISIN slot so it can take real rows unchanged.
+- VERIFIED: `HoldingsDetailTable.tsx` types rows as `InvestmentHoldingRow` (line 6/152) and has
+  no `currentValueMinor`/`xirr` field — `xirrBy?: Map<string, number|null>` (line 159) supplies
+  XIRR externally via `holdingXirrKey`. Helper input is therefore a structural subset with all
+  extra fields optional.
+- VERIFIED: `npx tsc --noEmit` exit 0; `npx eslint lib/investments/groupHoldings.ts` clean.
+- HARD STOP: Part 2 (`HoldingsDetailTable.tsx`) not touched.
+
+## Session: Clubbed Holdings Part 2 (table wiring)
+- VERIFIED gates: `npx tsc --noEmit` exit 0; `npm run lint` = 19 problems (13 errors, 6
+  warnings) — identical to the documented baseline, 0 on the touched files;
+  `npm run build` succeeded (14 routes).
+- `components/investments/HoldingsDetailTable.tsx`: rows are now folded by
+  `groupHoldings()` into top-level groups. `expandedKeys` starts empty (all
+  collapsed); parent row click / chevron button (or Enter/Space on the focused row)
+  toggles; children render indented (`pl-7`), `bg-slate-900/60` +
+  `border-l-2 border-l-blue-500/40`, labelled by account/folio instead of repeating
+  the holding name (family view: prominent owner pill; single-owner: folio label +
+  muted owner name). Flat rows keep the subtle owner pill.
+- Added sortable "% of portfolio" column (share of the ACTIVE TAB total market value,
+  `tabTotalMarket` = sum of priced market values) and 4 more sortable headers; sorting
+  applies to TOP-LEVEL groups only, children stay sorted by current value desc.
+- Sticky Total row: sums TOP-LEVEL groups (walks each group once) — strict P&L math
+  unchanged, no double-counting of expanded children.
+- `components/investments/HoldingsBrowser.tsx`: added `computeGroupXirr` (merged cash
+  flows from `investment_transactions` + one terminal inflow of the group's rolled-up
+  value via `xirrOf`, dated at the group's freshest `price_as_of`); child XIRRs are
+  never averaged — unwired/ungroupable groups render "—".
+- HARD STOP: no commit; owner browser verification of the expanded/collapsed UI is
+  still required before marking [x] DONE.
+
+## Simplified Card-Scoped Header (Part 1 of 2) — BUILT (unverified)
+- InvestmentsSubNav.tsx rewritten: single compact bar — left `← Overview` ghost link +
+  optional quiet owner dropdown (Family + owners via ownerLabel, dark slate, min-h-10);
+  right 2-option segment switch Holdings (N) | Transactions (N) preserving ?owner= and
+  optional ?asset=. New props owners/onOwnerChange/activeAsset are OPTIONAL (Part 2 pending).
+- HoldingsBrowser.tsx: removed PortfolioSwitcher pill row (wired owners/onOwnerChange into
+  SubNav dropdown); added setAsset URL sync writing ?asset= (owner preserved); asset tab
+  row auto-hidden when owner has only 1 non-empty asset class; passes activeAsset to SubNav.
+- Gate: npx tsc --noEmit clean (exit 0); eslint on both changed files clean. STOPPED —
+  TransactionsBrowser.tsx NOT edited (Part 2). No commit yet.
+
+## Session: Simplified Card-Scoped Header — Part 2 of 2 (TransactionsBrowser)
+- Edited ONLY `components/investments/TransactionsBrowser.tsx` (5 targeted edits):
+  1. Removed the `PortfolioSwitcher` owner-button row; InvestmentsSubNav now gets
+     `owners`, `onOwnerChange={setOwner}`, and `activeAsset` → header shows
+     `← Overview | Owner ▾` left, `[ Holdings (N) | Transactions (N) ]` right.
+  2. `txnCount` now scoped per owner (was unscoped `rows.length`).
+  3. Added `setAsset` URL sync: asset tab click rewrites `?asset=` keeping `?owner=`
+     (`router.replace`, `scroll: false`); existing `setOwner` already preserves `?asset=`.
+     `?asset=` initial read unchanged (valid non-empty classes only; falls back to
+     available[0] when the class has no rows for the owner).
+  4. Asset tab row auto-hidden (`available.length > 1`); `available` only contains
+     classes with >0 scoped transactions (0-count tabs already excluded).
+- Pagination untouched: TransactionsTable `key={`${owner}:${activeAsset}`}` remount
+  resets to Page 1 on owner/asset change; type-filter/search resets are in-table.
+- Gates: `npx tsc --noEmit` clean. `npm run lint` = 19 problems (13 err / 6 warn) —
+  baseline, 0 hits on TransactionsBrowser.tsx. `npm run build` OK (14 routes).
+- Status: `[~] BUILT (unverified)` — HARD STOP awaiting owner browser verification
+  before commit. No SQL/API changes, no new packages; /dad and /lite untouched.
+
+## Session: Clubbed Holdings Parts 1+2 + Card-Scoped Header Part 2 — VERIFIED & COMMITTED
+- Owner browser check PASSED on both /investments/holdings and /investments/transactions:
+  header layout, owner dropdown, ?owner/?asset sync, hidden single-asset tabs,
+  pagination reset all clean.
+- task_plan.md: Clubbed Holdings Part 1 + Part 2 (groupHoldings.ts, HoldingsDetailTable
+  wiring, TransactionsBrowser card-scoped header) marked [x] DONE.
+- Commit: staged lib/investments/groupHoldings.ts, components/investments/{HoldingsBrowser,
+  HoldingsDetailTable, InvestmentsSubNav, TransactionsBrowser}.tsx, task_plan.md, progress.md.
+  `tmp/` left untracked (scratch, untouched).

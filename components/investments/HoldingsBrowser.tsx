@@ -5,10 +5,10 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card } from '@/components/ui';
 import HoldingsDetailTable, { shortDate } from '@/components/investments/HoldingsDetailTable';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
-import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import { getSupabase } from '@/lib/supabase';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 import { useToday } from '@/lib/use-today';
+import type { GroupableHoldingInput } from '@/lib/investments/groupHoldings';
 import { holdingsXirrBy, xirrOf, formatXirr, xirrTone, type XirrFlow } from '@/lib/investments/xirr';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import type {
@@ -83,9 +83,9 @@ function pnlOf(r: InvestmentHoldingRow): number | null {
  * Top-level asset tabs (Mutual Funds / Stocks & ETFs / SGBs — SGBs only when
  * SGB holdings exist) plus name/ISIN search and sorting. ?owner= and ?asset=
  * set the initial selection. Owner discovery mirrors PortfolioSection (union of
- * holdings + transaction owners) and the Portfolio Switcher is HIDDEN while
- * only one owner exists, so it reappears automatically when a second family
- * member is saved.
+ * holdings + transaction owners); owners switch via the quiet owner dropdown
+ * in InvestmentsSubNav. Asset tabs auto-hide classes with 0 holdings, and the
+ * tab row is hidden when only one asset class exists (auto-selected).
  *
  * Read-only apart from the inline NSE ticker editor on stock rows with no
  * resolved symbol — that writes investment_holdings.symbol only.
@@ -120,6 +120,17 @@ export default function HoldingsBrowser() {
       else qs.set('owner', next);
       const s = qs.toString();
       router.replace(s ? `?${s}` : '/investments/holdings', { scroll: false });
+    },
+    [router, params],
+  );
+  // URL sync: switching the asset tab rewrites ?asset= (owner kept), so the
+  // InvestmentsSubNav segment links carry the same card + asset class.
+  const setAsset = useCallback(
+    (next: VrAssetClass) => {
+      setAssetChoice(next);
+      const qs = new URLSearchParams(params);
+      qs.set('asset', next);
+      router.replace(`?${qs.toString()}`, { scroll: false });
     },
     [router, params],
   );
@@ -211,6 +222,34 @@ export default function HoldingsBrowser() {
       ? holdingsXirrBy(txnRows, rows, today)
       : null;
 
+  // XIRR for a clubbed holding: its MERGED cash flows — every child row's
+  // transactions plus ONE terminal inflow of the group's rolled-up value. Child
+  // XIRRs are never averaged; nothing computable ⇒ null, which the table shows
+  // as an em dash.
+  const computeGroupXirr = useCallback(
+    (children: GroupableHoldingInput[]): number | null => {
+      if (txnRows === null || today === null || children.length === 0) return null;
+      const keys = new Set(children.map((c) => c.instrument_key ?? '').filter(Boolean));
+      if (keys.size === 0) return null;
+      const flows: XirrFlow[] = txnRows
+        .filter((t) => (owner === 'all' || t.portfolio_owner === owner) && keys.has(t.instrument_key))
+        .map((t) => ({ date: t.txn_date, amountMinor: t.amount_minor }));
+      let value = 0;
+      let priceIso = '';
+      for (const c of children) {
+        const price = typeof c.price_minor === 'number' && Number.isFinite(c.price_minor) ? c.price_minor : 0;
+        const units = typeof c.units === 'number' && Number.isFinite(c.units) ? c.units : 0;
+        if (price > 0 && units > 0) value += Math.round(price * units);
+        const asOf = c.price_as_of ?? null;
+        if (asOf !== null && asOf > priceIso) priceIso = asOf;
+      }
+      if (flows.length === 0 || value <= 0) return null;
+      flows.push({ date: priceIso || today, amountMinor: value });
+      return xirrOf(flows);
+    },
+    [txnRows, today, owner],
+  );
+
   // Kite-style KPI strip for the active tab: Invested | Current Value |
   // Unrealised P&L (with % pill) | XIRR. Strict P&L math unchanged.
   let kInvested = 0;
@@ -261,10 +300,12 @@ export default function HoldingsBrowser() {
         <InvestmentsSubNav
           active="holdings"
           owner={owner}
+          activeAsset={activeAsset}
           holdingsCount={scopedRows.length}
           txnCount={txnRows?.filter((t) => owner === 'all' || t.portfolio_owner === owner).length}
+          owners={owners}
+          onOwnerChange={setOwner}
         />
-        <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
 
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>
@@ -278,23 +319,27 @@ export default function HoldingsBrowser() {
         ) : (
           <>
             {symbolError ? <Banner kind="error">{symbolError}</Banner> : null}
-            <div className="flex flex-wrap items-center gap-3">
-              <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
-                {available.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-pressed={activeAsset === c}
-                    onClick={() => setAssetChoice(c)}
-                    className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
-                      activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
-                    }`}
-                  >
-                    {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
-                  </button>
-                ))}
+            {/* Asset tabs: only classes with count > 0; hide the row entirely
+                when the active owner has just one asset class (auto-selected). */}
+            {available.length > 1 ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
+                  {available.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-pressed={activeAsset === c}
+                      onClick={() => setAsset(c)}
+                      className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                        activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
+                      }`}
+                    >
+                      {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            ) : null}
 
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-blue-400 bg-slate-900/80 px-4 py-3">
@@ -372,6 +417,7 @@ export default function HoldingsBrowser() {
               ownersCount={owners.length}
               onSymbolSave={saveSymbol}
               xirrBy={xirrBy ?? undefined}
+              computeGroupXirr={computeGroupXirr}
             />
           </>
         )}
