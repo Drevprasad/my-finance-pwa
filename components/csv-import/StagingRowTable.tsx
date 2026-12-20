@@ -79,11 +79,11 @@ export function StagingRowTable({
             <th className="w-28 p-2.5">
               {viewMode === 'grouped' ? 'Count / Date' : 'Date'}
             </th>
-            <th className="w-56 p-2.5">Payee (Auto-Extracted)</th>
+            <th className="w-64 p-2.5">Payee (Auto-Extracted)</th>
             <th className="p-2.5">Sample Transaction Remarks</th>
             <th className="w-28 p-2.5">Type</th>
             <th className="w-52 p-2.5">Category / Transfer To</th>
-            <th className="w-32 p-2.5 text-right">
+            <th className="w-32 border-l border-gray-800/60 p-2.5 text-right">
               {viewMode === 'grouped' ? 'Total Amount' : 'Amount'}
             </th>
             {viewMode === 'all' && (
@@ -182,7 +182,7 @@ export function StagingRowTable({
                     />
                   </td>
                   <td className="p-2 font-mono text-[11px] text-gray-400">
-                    <div className="max-w-md truncate leading-relaxed" title={row.narration}>
+                    <div className="truncate leading-relaxed" title={row.narration}>
                       {row.narration}
                     </div>
                     {row._status === 'overlap' ? (
@@ -294,7 +294,7 @@ export function StagingRowTable({
                     ) : null}
                   </td>
                   <td
-                    className={`tabular whitespace-nowrap p-2 text-right font-mono font-semibold ${
+                    className={`tabular whitespace-nowrap border-l border-gray-800/60 p-2 text-right font-mono font-semibold ${
                       displayAmount < 0 ? 'text-red-400' : 'text-emerald-400'
                     }`}
                   >
@@ -319,7 +319,7 @@ export function StagingRowTable({
                             ? 'Undo the restore — exclude this previously deleted row'
                             : 'Restore this previously deleted row into the import'
                         }
-                        className={`rounded px-2 py-1 text-xs transition ${
+                        className={`min-h-8 rounded px-2 text-xs transition ${
                           restoredDeleted[row._uid]
                             ? 'bg-rose-900/50 text-rose-100 hover:bg-rose-900/70'
                             : 'text-rose-300 hover:bg-rose-950/60'
@@ -332,7 +332,7 @@ export function StagingRowTable({
                       type="button"
                       onClick={() => onToggleNoteEditor(row._uid)}
                       title={hasNote ? 'Edit note' : 'Add note'}
-                      className={`relative rounded px-2 py-1 hover:bg-gray-800 ${
+                      className={`relative min-h-8 rounded px-2 hover:bg-gray-800 ${
                         hasNote ? 'text-amber-300' : 'text-gray-500 hover:text-amber-300'
                       }`}
                     >
@@ -366,7 +366,7 @@ export function StagingRowTable({
                           ? `Skip all ${row._groupCount} row(s) for this merchant`
                           : 'Skip this row'
                       }
-                      className="rounded px-2 py-1 text-gray-500 hover:bg-gray-800 hover:text-red-400"
+                      className="min-h-8 rounded px-2 text-gray-500 hover:bg-gray-800 hover:text-red-400"
                     >
                       ✕
                     </button>

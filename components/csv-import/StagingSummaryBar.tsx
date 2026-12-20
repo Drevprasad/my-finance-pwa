@@ -28,11 +28,11 @@ export function StagingSummaryBar({
   onSyncOpeningBalanceChange,
 }: StagingSummaryBarProps) {
   return (
-    <div className="flex flex-wrap items-center gap-4">
+    <div className="flex flex-wrap items-end gap-x-5 gap-y-2">
       {stagingMetrics.csvOpeningMinor != null && (
         <div>
-          <span className="text-gray-400">Opening: </span>
-          <strong className="font-mono text-gray-200">
+          <div className="text-[11px] text-gray-400">Opening</div>
+          <strong className="tabular text-sm text-gray-200">
             {formatINR(stagingMetrics.csvOpeningMinor)}
           </strong>
         </div>
@@ -40,18 +40,18 @@ export function StagingSummaryBar({
       {crossCheck && crossCheck.overlapCount > 0 && deletionCheck ? (
         <>
           <div>
-            <span className="text-gray-400">Effective Opening: </span>
+            <div className="text-[11px] text-gray-400">Effective Opening</div>
             <strong
-              className="font-mono text-slate-300"
+              className="tabular text-sm text-slate-300"
               title="Statement closing balance minus the net of the new (non-overlapping) rows — matches the rows that will actually be committed"
             >
               {formatINR(deletionCheck.effectiveOpeningMinor)}
             </strong>
           </div>
           <div>
-            <span className="text-gray-400">New Net: </span>
+            <div className="text-[11px] text-gray-400">New Net</div>
             <strong
-              className={`font-mono ${
+              className={`tabular text-sm ${
                 deletionCheck.newOnlyNetMinor < 0 ? 'text-red-400' : 'text-emerald-400'
               }`}
               title="Net of the rows that will be committed (overlaps and un-restored deleted rows excluded)"
@@ -62,9 +62,9 @@ export function StagingSummaryBar({
         </>
       ) : null}
       <div>
-        <span className="text-gray-400">Net: </span>
+        <div className="text-[11px] text-gray-400">Net</div>
         <strong
-          className={`font-mono ${
+          className={`tabular text-sm ${
             stagingMetrics.netChangeMinor < 0 ? 'text-red-400' : 'text-emerald-400'
           }`}
         >
@@ -73,15 +73,15 @@ export function StagingSummaryBar({
       </div>
       {stagingMetrics.csvClosingMinor != null && (
         <div>
-          <span className="text-gray-400">Closing Bal: </span>
-          <strong className="font-mono text-emerald-400">
+          <div className="text-[11px] text-gray-400">Closing Bal</div>
+          <strong className="tabular text-sm text-emerald-400">
             {formatINR(stagingMetrics.csvClosingMinor)}
           </strong>
         </div>
       )}
       {stagingMetrics.csvOpeningMinor != null && (
         <label
-          className={`flex items-center gap-1.5 rounded border border-gray-700 bg-gray-900 px-2.5 py-1 text-[11px] text-gray-300 ${
+          className={`flex min-h-10 items-center gap-1.5 rounded border border-gray-700 bg-gray-900 px-2.5 text-[11px] text-gray-300 ${
             hasSkippedRows ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
           }`}
           title={

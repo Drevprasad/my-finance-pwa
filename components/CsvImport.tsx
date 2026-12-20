@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { btn } from '@/components/ui';
+import { Banner, btn } from '@/components/ui';
 import {
   buildCleanedTemplateCsv,
   parseBankCsv,
@@ -38,7 +38,7 @@ import {
   saveDeletedMemory,
   saveRowOverride,
 } from '@/lib/csvImportMemory';
-import { ImportSummaryCard } from '@/components/csv-import/ImportSummaryCard';
+import { ImportReferencePanel } from '@/components/csv-import/ImportReferencePanel';
 import { HealthPill } from '@/components/csv-import/HealthPill';
 import {
   StagingNoticeBanners,
@@ -672,6 +672,10 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   }, [stagedRows, rowStatuses]);
 
   /** Reset the workspace back to the upload state ("Reset" / "Import another file"). */
+  // Single hidden file input — every idle-state picker feeds it via onChooseFile.
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onChooseFile = useCallback(() => fileInputRef.current?.click(), []);
+
   const resetWorkspace = useCallback(() => {
     setShowStaging(false);
     setStagedRows([]);
@@ -1458,9 +1462,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
   return (
     <div className="flex w-full flex-col gap-3">
-      {/* ── Empty state: centered upload card (+ post-import success banner) ── */}
+      {/* ── Idle: account-first master-detail flow (reference grid + hidden picker) ── */}
       {!showStaging ? (
-        <div className="mx-auto flex w-full max-w-xl flex-col gap-4 py-4">
+        <div className="flex w-full flex-col gap-4 py-4">
           {result ? (
             <div className="rounded-xl border border-emerald-700/60 bg-emerald-950/40 p-4 text-sm">
               <p className="font-semibold text-emerald-300">
@@ -1485,26 +1489,48 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               </div>
             </div>
           ) : null}
-          <div className="rounded-2xl border border-gray-700 bg-gray-900/70 p-6 shadow-lg">
-            <ImportSummaryCard
-              accounts={accounts}
-              accountId={accountId}
-              busy={busy}
-              error={error}
-              report={report}
-              result={result}
-              onAccountIdChange={setAccountId}
-              onFileChange={onFile}
-            />
-          </div>
+          {error ? <Banner kind="error">{error}</Banner> : null}
+          {report && report.failed.length > 0 ? (
+            <div className="rounded border border-amber-800/60 bg-amber-950/30 p-2.5 text-xs text-amber-300">
+              <div className="font-semibold">
+                Skipped {report.failed.length} non-transaction row(s):
+              </div>
+              <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto">
+                {report.failed.slice(0, 8).map(f => (
+                  <li key={f.row}>
+                    Row {f.row}: {f.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <ImportReferencePanel
+            accounts={accounts}
+            categories={categories}
+            accountId={accountId}
+            onAccountIdChange={setAccountId}
+            onChooseFile={onChooseFile}
+            onFileSelect={onFile}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="sr-only"
+            onChange={e => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void onFile(f);
+            }}
+          />
         </div>
       ) : (
         <div className="flex w-full flex-col rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
           {/* Sticky top bar: target context + clickable reconciliation health pill */}
-          <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 bg-gray-900/95 px-4 py-2 backdrop-blur">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
-              <strong className="text-sm text-white">Review & Categorize</strong>
-              <span>
+          <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 bg-gray-900/95 px-4 py-2.5 shadow-sm backdrop-blur">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+              <strong className="text-sm font-semibold text-white">Review & Categorize</strong>
+              <span className="min-w-0 truncate">
                 Target account:{' '}
                 <strong className="text-blue-400">
                   {selectedAccount?.name ?? 'Selected Account'}
@@ -1666,9 +1692,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
 
           {/* Sticky bottom bar: live summary + Reset + Import */}
           <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 border-t border-gray-800 bg-gray-900/95 px-4 py-2 backdrop-blur">
-            <div className="tabular text-xs text-gray-300">
-              <strong className="text-white">{commitRowCount}</strong> transaction(s) to
-              import ·{' '}
+            <div className="min-w-0">
+              <div className="tabular text-sm font-semibold text-white">
+                {commitRowCount} transaction(s) to import
+              </div>
+              <div className="tabular text-xs text-gray-400">
               {overlapRowCount > 0 && deletionCheck ? (
                 // Overlaps present: report the same numbers as the top summary
                 // strip — effective opening (excludes re-imported rows) and the
@@ -1714,6 +1742,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   ) : null}
                 </>
               )}
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button

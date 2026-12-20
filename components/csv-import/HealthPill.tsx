@@ -28,7 +28,7 @@ export function HealthPill({ status, label, expanded, onToggle }: HealthPillProp
       onClick={onToggle}
       aria-expanded={expanded}
       title="Opening balance, effective opening, new net and closing check — click to review"
-      className={`tabular flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${TONE[status]}`}
+      className={`tabular flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${TONE[status]}`}
     >
       <span className="max-w-[24rem] truncate">{label}</span>
       <span aria-hidden className="text-[10px]">

@@ -43,9 +43,16 @@ export default function AppShell({
   }, []);
 
   const TABS = showDad ? [...BASE_TABS, DAD_TAB] : BASE_TABS;
-  // Owner wide-shell nav only: adds Import + Investments; the compact shell
-  // (/dad, /, /lite) keeps BASE_TABS unchanged.
-  const WIDE_TABS = [...BASE_TABS, IMPORT_TAB, INVESTMENTS_TAB, ...(showDad ? [DAD_TAB] : [])];
+  // Owner wide-shell nav only: Home → Import → Reports → Investments → Dad →
+  // Settings; the compact shell (/dad, /, /lite) keeps BASE_TABS unchanged.
+  const WIDE_TABS = [
+    BASE_TABS[0], // Home
+    IMPORT_TAB,
+    BASE_TABS[1], // Reports
+    INVESTMENTS_TAB,
+    ...(showDad ? [DAD_TAB] : []),
+    BASE_TABS[2], // Settings
+  ];
 
   useEffect(() => {
     if (process.env.NODE_ENV !== 'production') return;
@@ -114,11 +121,11 @@ export default function AppShell({
             {WIDE_TABS.map(t => {
               const active = pathname === t.href;
               return (
-                <li key={t.href} className="flex-1">
+                <li key={t.href} className="min-w-0 flex-1">
                   <Link
                     href={t.href}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
+                    className={`flex min-h-14 flex-col items-center justify-center gap-0.5 whitespace-nowrap text-[10px] font-medium sm:text-[11px] ${
                       active ? 'text-blue-400' : 'text-gray-400'
                     }`}
                   >

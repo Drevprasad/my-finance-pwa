@@ -769,3 +769,77 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   types}.tsx/ts, new app/import/page.tsx + components/csv-import/HealthPill.tsx,
   planning docs force-added. Commit: `Import: Dedicated full-width /import
   workspace and triage fixes`.
+
+## Session: Nav reorder + /import visual uplift — BUILT (unverified)
+- components/AppShell.tsx: WIDE_TABS reordered Home → Import → Reports →
+  Investments → Dad → Settings (BASE_TABS/TABS untouched); bottom nav keeps
+  all 6 items with compact labels (text-[10px] sm:text-[11px], nowrap).
+- /import UI uplift (styling only): ImportSummaryCard dropzone p-8 + dragging
+  label + min-h-10 button + consolidated tips; StagingToolbar all controls
+  min-h-10 + focus:ring-2 ring-blue-400/60 + truncating long pills;
+  StagingSummaryBar KPI layout (label over tabular values); StagingBanners
+  cross-check + deleted merged into one Reconciliation strip (conditions/copy
+  unchanged); StagingRowTable Payee w-64, remarks cap removed, Amount
+  hairline, action buttons min-h-8; HealthPill min-h-8 + focus ring; CsvImport
+  sticky top/bottom bars tightened, bottom bar split into prominent count +
+  muted balance caption.
+- VERIFIED: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 err /
+  6 warn), ≤ 19 baseline, 0 new issues on changed lines; `npm run build`
+  succeeded (9 static routes).
+- task_plan.md: new active phase `[~] BUILT (unverified)`.
+- HARD STOP: owner desktop + mobile browser review before committing.
+
+## Session: Import Reference Panel — Phase 1 read-only audit (no app-code edits)
+- Audit of `supabase/migrations/`, `database/database_schema.sql`, `components/CsvImport.tsx`, `components/csv-import/ImportSummaryCard.tsx` complete; findings F51-F53 appended to findings.md.
+- Key result: `import_batches` exists with the needed columns (file_name, account_id, rows_committed, status, created_at) but NO function in the repo ever inserts into it → data-check query handed to user.
+- Proposal: new `components/csv-import/ImportReferencePanel.tsx` + ~10-line wiring in CsvImport.tsx idle branch only. Staging branch untouched.
+- HARD STOP: awaiting user approval + import_batches count result. No files under app/, components/, lib/, database/, supabase/ edited.
+
+## Session: Import Reference Panel — BUILT (unverified), HARD STOP
+- NEW `components/csv-import/ImportReferencePanel.tsx` (~200 lines, read-only):
+  Account Freshness (per-account latest non-voided non-opening txn date via aliased
+  `lp:postings!inner(account_id)` limit-1 queries, `formatINR` + `.tabular` balances,
+  amber >14d stale, `aria-pressed` + blue focus ring, `min-h-11` buttons, click sets
+  target `accountId`) + Last Imported Records (7 rows, `txn_date desc, created_at desc`,
+  full `postings` embed for the category leg per reports/page.tsx:329/424-429 pattern,
+  `Transfer` fallback, Category `hidden sm:table-cell`). `useToday()` for relative age.
+  `animate-pulse` skeletons; slate-400 empty states. `.then()` in effects → no
+  set-state-in-effect. Recent Imports (import_batches) block DROPPED per user decision 1.
+- EDIT `components/CsvImport.tsx`: +1 import; idle branch wrapped (centered max-w-xl
+  upload card preserved) + `<ImportReferencePanel accounts/categories/accountId/
+  onAccountIdChange={setAccountId}/>` below. Staging branch byte-identical.
+- Fixed during build: supabase `.order(..., { ascending: false })` (not `descending`);
+  `CategoryRow` imported from `@/lib/types` (not csvImportTypes).
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems (13 err / 6 warn) =
+  baseline, 0 new; `npm run build` succeeded (9 routes).
+- task_plan.md: new active phase `[~] BUILT (unverified)`; nav phase demoted to prior.
+- HARD STOP: awaiting owner desktop + mobile browser review before commit.
+
+## Session: account-first idle flow — BUILT (unverified), HARD STOP
+- ImportReferencePanel.tsx: added `onChooseFile`/`onFileSelect` props; active card now
+  a wrapper div with the select `<button>` + inline "Import CSV / Excel" action row
+  (non-nested buttons, drag-and-drop on the active card, emerald drag highlight);
+  right panel gained a compact dashed dropzone strip ("Import statement into <name>"
+  + Choose File + drag-over + 1-line auto-extract/GPay-PDF tip) above Last imported
+  records. No target dropdown anywhere.
+- CsvImport.tsx: removed centered max-w-xl upload card + ImportSummaryCard usage;
+  idle branch = result banner + error Banner + failed-rows amber panel + panel grid
+  at top + ONE hidden `<input ref={fileInputRef}>` feeding `onFile`; `onChooseFile`
+  callback added; staging branch byte-identical; added `Banner` to ui import.
+- Deleted components/csv-import/ImportSummaryCard.tsx (grep: 0 remaining refs).
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems (13 err / 6 warn) =
+  baseline, 0 new; `npm run build` succeeded (9 static routes).
+- task_plan.md: active phase rewritten (decision 4 recorded), ImportSummaryCard
+  deletion `[x]`, phase `[~] BUILT (unverified)`.
+- HARD STOP: owner desktop + mobile review; will commit together with the pending
+  nav-reorder + /import polish once verified.
+
+## Session: phases marked DONE + committed
+- Owner browser review PASSED: desktop + mobile idle `/import` account-first flow,
+  drag-and-drop, staging mode, sidebar nav order — all good.
+- task_plan.md: active phase (ImportReferencePanel + account-first idle flow) →
+  `[x] DONE`, checklist items flipped `[~]`→`[x]`; prior phase (nav reorder +
+  /import visual uplift) → `[x] DONE`.
+- Staged all modified files, new ImportReferencePanel.tsx, ImportSummaryCard.tsx
+  deletion, and planning docs.
+- Commit: `Import: Reorder nav, polish workspace, and add account-first reference flow`.
