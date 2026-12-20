@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
@@ -32,18 +32,33 @@ const TAB_CLS = {
  * inside a <Suspense> boundary (useSearchParams + static prerendering).
  */
 export default function TransactionsBrowser() {
+  const router = useRouter();
   const params = useSearchParams();
   const [owners, setOwners] = useState<string[]>([]);
   const [rows, setRows] = useState<InvestmentTransactionRow[] | null>(null);
   // Per-owner holdings counts (one holdings row = one holding) for the sub-nav.
   const [holdingsCountByOwner, setHoldingsCountByOwner] = useState<Record<string, number>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [owner, setOwner] = useState(() => params.get('owner') ?? 'all');
+  const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
     const a = params.get('asset');
     return a === 'stock' || a === 'sgb' ? (a as VrAssetClass) : 'mf';
   });
   const req = useRef(0);
+  // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family),
+  // preserving ?asset=, so InvestmentsSubNav links keep the same scope on the
+  // other two routes. `scroll: false` never jumps the page.
+  const setOwner = useCallback(
+    (next: string) => {
+      setOwnerState(next);
+      const qs = new URLSearchParams(params);
+      if (next === 'all') qs.delete('owner');
+      else qs.set('owner', next);
+      const s = qs.toString();
+      router.replace(s ? `?${s}` : '/investments/transactions', { scroll: false });
+    },
+    [router, params],
+  );
 
   const load = useCallback(async () => {
     const my = ++req.current;

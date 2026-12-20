@@ -2,9 +2,16 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatINR, formatINRSigned } from '@/lib/money';
-import { brokerAccounts, type BrokerAccount } from '@/lib/investments/broker';
+import { brokerOwnersForAccount, hasMappedBroker, ownerLabel } from '@/lib/investments/owners';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow } from '@/lib/investments/types';
+
+interface BrokerAccountLite {
+  id: number;
+  name: string;
+  subtype: string | null;
+  is_active: boolean | null;
+}
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -26,24 +33,35 @@ interface PendingRow {
   txnId: number;
   txnDate: string;
   label: string;
+  /** Owner slugs of the broker account(s) this transfer touched (labels only). */
+  ownerSlugs: string[];
   /** Signed paise on the broker leg: deposit positive, withdrawal back to bank negative. */
   amountMinor: number;
 }
 
 /**
- * Pending Zerodha Sync bridge on /investments.
+ * Pending broker Sync bridge on /investments, driven entirely by
+ * lib/investments/owners.ts (no hard-coded broker names here).
  *
  * The broker account already holds every fund injected into it, but purchases
  * made AFTER the uploaded Holdings Statement date are not yet reflected in the
  * stored holdings, so their value is missing from the live number.
  *
- *   Total Investment Value = Live Holdings (market value) + Pending Zerodha Sync
+ *   Total Investment Value = Live Holdings (market value) + Pending Sync
  *
- * Cutoff = the selected owner's latest `holdings_as_of_date` (for 'all', the
- * latest across every owner). The pending amount sums SIGNED broker-leg
- * postings (deposits +, withdrawals back to bank −) for non-voided transactions
- * after that date, so the net is accurate. All matching broker account ids count
- * (never LIMIT 1) per owner decision 4.
+ * Scoping (owner-driven):
+ *  - an owner whose `brokerPattern` is null -> the whole bridge is HIDDEN
+ *    (zero leaked transfers from other owners' brokers).
+ *  - a mapped individual -> only ITS broker account(s), with the cutoff at
+ *    that owner's latest `holdings_as_of_date`.
+ *  - Family ('all') -> every mapped broker account summed together, with the
+ *    owner label of each matched account shown in the breakdown.
+ *
+ * Cutoff = the selected scope's latest holdings `holdings_as_of_date` (for
+ * Family, the latest across every owner). The pending amount sums SIGNED
+ * broker-leg postings (deposits +, withdrawals back to bank −) for non-voided
+ * transactions after that date, so the net is accurate. All matching broker
+ * account ids count (never LIMIT 1).
  *
  * Pending Sync is deliberately NOT fed into Unrealised P&L or XIRR — it is an
  * uncovered cash amount, not an investment with a cost basis.
@@ -63,6 +81,7 @@ export default function PendingSyncBridge({
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const req = useRef(0);
+  const scopeMapped = hasMappedBroker(owner);
 
   // Latest holdings as-of date for the selected scope.
   let asOf: string | null = null;
@@ -72,7 +91,7 @@ export default function PendingSyncBridge({
   }
 
   const load = useCallback(async () => {
-    if (asOf === null) {
+    if (!scopeMapped || asOf === null) {
       setPending(null);
       return;
     }
@@ -86,13 +105,20 @@ export default function PendingSyncBridge({
       setError(accError.message);
       return;
     }
-    const brokers = brokerAccounts((accData ?? []) as BrokerAccount[]);
+    // Matching comes from lib/investments/owners.ts, not lib/investments/broker.ts:
+    // active investment accounts whose name matches the selected scope's pattern.
+    const brokers = ((accData ?? []) as BrokerAccountLite[]).filter(
+      (a) => a.is_active !== false && brokerOwnersForAccount(a).length > 0,
+    );
     if (brokers.length === 0) {
       setPending([]);
       setBrokerNames([]);
       return;
     }
     setBrokerNames(brokers.map((b) => b.name));
+    const ownersByAccount = new Map<number, string[]>(
+      brokers.map((b) => [b.id, brokerOwnersForAccount(b)]),
+    );
 
     // Aliased postings embed (app/ledger-query.ts convention) so only
     // transactions that actually touch a broker account are fetched.
@@ -128,17 +154,22 @@ export default function PendingSyncBridge({
         const legs = (txn.broker_postings ?? []).filter((p) => brokerIds.has(p.account_id));
         if (legs.length === 0) continue;
         seen.add(txn.id);
+        const ownerSlugs = new Set<string>();
+        for (const p of legs) {
+          for (const o of ownersByAccount.get(p.account_id) ?? []) ownerSlugs.add(o);
+        }
         rows.push({
           txnId: txn.id,
           txnDate: txn.txn_date,
           label: txn.payee?.trim() || txn.narration?.trim() || 'Transfer',
+          ownerSlugs: Array.from(ownerSlugs),
           amountMinor: legs.reduce((a, p) => a + p.amount_minor, 0),
         });
       }
     }
     rows.sort((a, b) => (a.txnDate < b.txnDate ? 1 : a.txnDate > b.txnDate ? -1 : 0));
     setPending(rows);
-  }, [asOf]);
+  }, [asOf, scopeMapped]);
 
   useEffect(() => {
     void (async () => {
@@ -150,6 +181,9 @@ export default function PendingSyncBridge({
   const pendingMinor = (pending ?? []).reduce((a, r) => a + r.amountMinor, 0);
   const total = liveMarket + pendingMinor;
   const hasPriced = holdings.some((r) => pricedMarketOf(r) !== null);
+  // Selected scope has no mapped broker: hide the whole bridge (no leaked
+  // transfers from another owner's broker).
+  if (!scopeMapped) return null;
 
   return (
     <div className="surface-panel rounded-2xl p-4">
@@ -169,7 +203,7 @@ export default function PendingSyncBridge({
               )}
             </div>
             <div>
-              <p className="text-xs text-slate-400">Pending Zerodha Sync</p>
+              <p className="text-xs text-slate-400">Pending Broker Sync</p>
               <p
                 className={`text-lg font-bold tabular ${
                   pendingMinor > 0 ? 'text-amber-400' : pendingMinor < 0 ? 'text-red-400' : 'text-gray-100'
@@ -181,7 +215,7 @@ export default function PendingSyncBridge({
                 {pending === null
                   ? 'Checking…'
                   : `${pending.length} transfer${pending.length === 1 ? '' : 's'} after ${fmtAsOf(asOf)}${
-                      owner !== 'all' ? ` · ${owner}` : ''
+                      owner !== 'all' ? ` · ${ownerLabel(owner)}` : ' · Family'
                     }`}
               </p>
             </div>
@@ -217,6 +251,7 @@ export default function PendingSyncBridge({
                     <tr className="text-left text-xs text-slate-400">
                       <th className="pb-2 pr-3">Date</th>
                       <th className="pb-2 pr-3">Transfer</th>
+                      {owner === 'all' ? <th className="pb-2 pr-3">Owner</th> : null}
                       <th className="pb-2 text-right">Amount</th>
                     </tr>
                   </thead>
@@ -225,6 +260,13 @@ export default function PendingSyncBridge({
                       <tr key={r.txnId} className="border-t border-gray-800">
                         <td className="py-2 pr-3 tabular">{fmtAsOf(r.txnDate)}</td>
                         <td className="py-2 pr-3">{r.label}</td>
+                        {owner === 'all' ? (
+                          <td className="py-2 pr-3 text-slate-400">
+                            {r.ownerSlugs.length > 0
+                              ? r.ownerSlugs.map((o) => ownerLabel(o)).join(', ')
+                              : '—'}
+                          </td>
+                        ) : null}
                         <td
                           className={`py-2 text-right tabular ${
                             r.amountMinor >= 0 ? 'text-amber-400' : 'text-red-400'

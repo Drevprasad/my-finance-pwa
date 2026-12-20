@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card } from '@/components/ui';
 import HoldingsDetailTable, { shortDate } from '@/components/investments/HoldingsDetailTable';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
@@ -91,12 +91,13 @@ function pnlOf(r: InvestmentHoldingRow): number | null {
  * static prerendering).
  */
 export default function HoldingsBrowser() {
+  const router = useRouter();
   const params = useSearchParams();
   const [owners, setOwners] = useState<string[]>([]);
   const [rows, setRows] = useState<InvestmentHoldingRow[] | null>(null);
   const [txnRows, setTxnRows] = useState<TxnLite[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [owner, setOwner] = useState(() => params.get('owner') ?? 'all');
+  const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
     const a = params.get('asset');
     return a === 'stock' || a === 'sgb' ? (a as VrAssetClass) : 'mf';
@@ -106,6 +107,20 @@ export default function HoldingsBrowser() {
   const [perf, setPerf] = useState<PerfFilter>('all');
   const [symbolError, setSymbolError] = useState<string | null>(null);
   const req = useRef(0);
+  // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family),
+  // preserving ?asset=, so InvestmentsSubNav links keep the same scope on the
+  // other two routes. `scroll: false` never jumps the page.
+  const setOwner = useCallback(
+    (next: string) => {
+      setOwnerState(next);
+      const qs = new URLSearchParams(params);
+      if (next === 'all') qs.delete('owner');
+      else qs.set('owner', next);
+      const s = qs.toString();
+      router.replace(s ? `?${s}` : '/investments/holdings', { scroll: false });
+    },
+    [router, params],
+  );
 
   const load = useCallback(async () => {
     const my = ++req.current;
@@ -248,9 +263,7 @@ export default function HoldingsBrowser() {
           holdingsCount={scopedRows.length}
           txnCount={txnRows?.filter((t) => owner === 'all' || t.portfolio_owner === owner).length}
         />
-        {owners.length > 1 ? (
-          <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
-        ) : null}
+        <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
 
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>

@@ -1310,3 +1310,214 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   /investments before commit.
 - VERIFIED by owner (browser): both Wealth Anatomy and Scenario Cone modes,
   milestone ETAs, and mobile layout pass on /investments. Owner authorized commit.
+
+## Phase 5 — investigation (read-only)
+- Reset task_plan.md to Phase 5 (Symmetric Family Aggregation + Home Cash
+  Isolation Option A); FutureSimulator overhaul phase marked DONE in git (e94a6a3).
+- Read: PortfolioSection, PortfolioSwitcher, InvestmentsSubNav, PendingSyncBridge,
+  broker.ts, types.ts, app/investments/* pages; grepped HoldingsBrowser/
+  TransactionsBrowser owner plumbing + FutureSimulator/WealthTrajectory baseline
+  inputs. Recorded F70–F78 + O1–O4 in findings.md / task_plan.md.
+- HARD STOP: awaiting owner re-supply of truncated items 3-4 and answers to
+  O1–O4 before any app-code edit.
+
+## Phase 5 Part 5A — owner scoping URL sync + owner-driven broker matching
+- Built lib/investments/owners.ts: added `brokerOwnersForAccount(a)` (owner slugs
+  matching an account's name, registry order) on top of the pre-existing file.
+- components/investments/PortfolioSwitcher.tsx: `'all'` labelled via
+  `ownerLabel` (Family); hidden when `owners.length <= 1`; kept min-h-10 +
+  focus:ring-2 focus:ring-blue-400/60.
+- URL sync `?owner=` (default 'all'): PortfolioSection (initial state from
+  searchParams, `router.replace(..., { scroll: false })` preserving other params,
+  `?owner=` dropped for 'all') + HoldingsBrowser + TransactionsBrowser.
+  app/investments/page.tsx now mounts `<PortfolioSection />` inside `<Suspense>`
+  (useSearchParams vs Next 16 static prerendering).
+- Family XIRR: VERIFIED unchanged — `aggregateXirrMinor` builds ONE combined flow
+  set (all scoped txns + single summed terminal live MV); never averaged per owner.
+  Documented in PortfolioSection docblock.
+- components/investments/PendingSyncBridge.tsx: matching now driven by owners.ts
+  (`hasMappedBroker` / `brokerOwnersForAccount`) instead of broker.ts — hidden when
+  the selected owner has `brokerPattern: null`; mapped individuals scope to their own
+  broker accounts + own latest `holdings_as_of_date`; Family sums all mapped brokers
+  with an added per-row Owner column. Title copy: "Pending Zerodha Sync" →
+  "Pending Broker Sync". Zero SQL changes (accounts query unchanged).
+- app/api/holdings/refresh/route.ts: SGB rows now counted explicitly as `unchanged`
+  (bucket disjoint even if an SGB shares an instrument_key with an unresolved stock),
+  never `unresolved` — removes the false amber banner path. Invariant
+  updated + unchanged + unresolved.length === total still holds.
+- Untouched as required: WealthTrajectory.tsx, FutureSimulator.tsx, app/page.tsx
+  (Part 5B), /dad, /lite, CSV import.
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 err/6 warn —
+  baseline, 0 on any touched file); `npm run build` OK, 14 routes.
+- Status: [~] BUILT (unverified) — HARD STOP pending owner browser check on
+  /investments, /investments/holdings, /investments/transactions before commit.
+
+## Phase 5 Part 5B — chart owner-scoping + Home cash isolation (Option A)
+- components/reports/WealthTrajectory.tsx: now takes `{ owner = 'all' }: {
+  owner?: ScopeOwner }`; effect deps `[owner]`. Family ('all'): all owners'
+  live holdings + mapped-broker pending sync + main-ledger liquid cash &
+  non-broker accounts (minus mapped broker sinks), back-anchored from all
+  family investment_transactions (unchanged behaviour). Ledger-linked individual
+  (hasMainLedger: true): that owner's holdings + their mapped broker pending
+  sync + ledger liquid cash & non-broker accounts minus their broker sink,
+  back-anchored from their own investment_transactions. Standalone
+  (hasMainLedger: false): synthetic trajectory from the owner's OWN investment
+  cash-flow months only (zero main-ledger cash), liveInputs = null, baseline
+  'live'; Ledger Only toggle hidden (`BASELINES.filter(hasMainLedger || live)`);
+  slate-400 caption "Portfolio trajectory for <Owner> — investment holdings &
+  cash flows"; footer caption branches on hasMainLedger. Broker matching via
+  owners.ts `matchesOwnerBroker` (never broker.ts brokerAccounts; /bhishi/i
+  ignored; all matches, no LIMIT 1). Zero SQL.
+- components/reports/FutureSimulator.tsx: same `{ owner }` prop + `[today,
+  owner]` deps. ledgerStart from net_worth_trajectory(1) only when ledger-linked;
+  family seed (dashboard_summary trailing-3-mo net cash flow, ₹500 rounding,
+  ₹25,000 fallback) preserved verbatim for owner === 'all'. Individuals seed the
+  monthly SIP from their OWN buy inflows over the trailing-3-complete-months
+  window (fallback ₹25,000 ledger-linked / ₹10,000 standalone — new
+  STANDALONE_FALLBACK_SEED_MINOR). liveStart = ledger-linked ? ledgerStart −
+  brokerCash + liveMarket + pending : 0 + liveMarket + pending (standalone =
+  ZERO main-ledger cash); standalone with no holdings rows starts at ₹0.
+  Ledger Only toggle hidden for standalone; owner caption + dynamic seed
+  fallback caption (`formatINR(seededMonthly)`) added. ALL existing features
+  preserved: Wealth Anatomy stacked area, Scenario Cone, 1Y–15Y horizons,
+  milestone ETAs, inflection pill, Nominal/Real toggle.
+- app/investments/page.tsx: owner (`?owner=`, default 'all') read in
+  `InvestmentsBody` (inside the existing Suspense) and threaded into
+  `<WealthTrajectory owner>` and `<FutureSimulator owner>`; PortfolioSection
+  unchanged (still reads/rewrites the same param); trend fetch unchanged.
+- components/AccountCards.tsx (Home Option A): headline strip totals
+  (Net worth / Assets / Cash & Bank / Investments (cost)) now EXCLUDE mapped
+  broker transfer sinks (`matchesOwnerBroker(b, 'all')` — subtype 'investment'
+  matching any owner's brokerPattern, /bhishi/i ignored). Per-account tiles and
+  ledger reconciliation untouched. Added a subtle slate-400 caption below the
+  strip: "Home shows cash & cashflow only. Live market portfolios … Investments"
+  (link to /investments, blue-300, focus:ring-2 focus:ring-blue-400/60).
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 err/6 warn —
+  identical to baseline, 0 new); `npm run build` OK, 14 routes.
+- Status: [~] BUILT (unverified) — HARD STOP pending owner browser check on
+  /investments (Family + each individual owner) and Home before commit.
+
+## Phase 6 — Part 6A of 2: Heading-Detected Upload Confirmation & Mismatch Guard
+- Status: [~] BUILT (unverified) — HARD STOP; Part 6B NOT started.
+- components/investments/HoldingsUpload.tsx (ONLY file changed; zero SQL, zero
+  new packages):
+  - Backward-compatible props: uncontrolled trigger button unchanged; added
+    optional `existingOwners`, `externalOpen` (false→true edge opens the hidden
+    picker via a prev-value ref, no setState in effect),
+    `externalTargetOwner`, `onExternalClose`, `onImportSuccess(confirmedOwner)`.
+  - New helpers: `ownerKey()` mirrors the parser's normalization (lowercase,
+    alnum-only) so "Ashokrao" vs "ashokrao" never split; local `AmberBanner`
+    (role=alert, amber-600/50 border, amber-950/40 bg, amber-200 text) because
+    `components/ui` Banner has no amber kind and ui.tsx was left untouched.
+  - `seedOwnerConfirmation()` runs inside `onPick` (NOT in an effect, so no new
+    set-state-in-effect lint): prefers the clicked owner key, else the detected
+    heading; case-insensitive match against `existingOwners` → "existing" mode,
+    otherwise "new" mode with the text pre-filled from the detected owner.
+  - Confirmation UI inside the review panel: `Detected "<Owner>" from file
+    heading` caption (slate-400, gray-100 bold owner), radio group
+    (role=group, aria-label "Target portfolio") — "Add to an existing
+    portfolio" + `<select>` of `existingOwners`, or "Create a new portfolio" +
+    editable input pre-filled with detectedOwner and a caption showing the
+    normalized key (`.tabular`). min-h-10 rows, `inputCls` +
+    `focus:ring-2 focus:ring-blue-400/60`, "Importing into <Owner>" caption.
+  - Mismatch Guard: amber banner "File heading says '<DetectedOwner>', but you
+    clicked Upload on '<TargetOwner>'." + 1-click "Switch target to
+    <DetectedOwner>" (`switchTargetToDetected` → existing pick if known, else
+    new-mode prefilled), with "Keep the manual choice below if this is
+    intentional." Second amber banner when a Holdings + Transactions pair has
+    disagreeing headings (lists each file's heading); import blocked until an
+    explicit confirm (`needsExplicitConfirm` = disagreeing headings or unknown
+    heading; `canSave` gates the Save button, label becomes "Confirm portfolio
+    to save" when no owner is chosen).
+  - Write path: each parsed statement is re-keyed to the CONFIRMED owner
+    (`portfolio_owner: confirmedOwner`) and re-diffed against that owner before
+    writing, so `dedup_hash` and the `user_id,portfolio_owner,...` conflict keys
+    land in the confirmed portfolio; removed-position deletes also use it.
+    Success banner names the target; `onSaved()` + `onImportSuccess?.(owner)` +
+    `onExternalClose?.()`; `cancel()` also resets confirmation and closes.
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 err / 6 warn
+  — identical to baseline, 0 new, no HoldingsUpload entries); `npm run build`
+  OK, 14 routes. `git status`: only HoldingsUpload.tsx + task_plan.md +
+  progress.md changed this session (Phase 5 edits remain uncommitted from the
+  prior HARD STOP).
+- Pending: owner browser verification → `[x] DONE` → commit on authorize.
+
+## Session — Phase 6, Part 6B of 2: Family Portfolio Cards on /investments Overview
+- Zero SQL/schema changes, zero new npm packages; nothing in `/dad`, `/lite`,
+  `WealthTrajectory.tsx`, `FutureSimulator.tsx` or bank CSV import touched.
+- NEW `components/investments/FamilyAccountCards.tsx`:
+  - Responsive grid (`grid-cols-1 md:grid-cols-2 lg:grid-cols-3`).
+  - `Family` card rendered only when `owners.length > 1`: combined Market
+    Value, Unrealised P&L % pill, combined XIRR (one `aggregateXirrMinor` over
+    all rows), holdings count, compact sync line. Selects scope `'all'`.
+  - One card per `portfolio_owner` (slug order from the parent): `ownerLabel`
+    name, active highlight `border-blue-500/70 bg-blue-500/5` + a text
+    "Selected" chip (never colour-alone), Market Value `.tabular`, Unrealised
+    P&L % pill, XIRR p.a., compact sync line
+    `Holdings · 20 Dec · History · 612 txns` (amber "Missing" text, not colour
+    alone), and a dedicated `Upload .xls` button that calls
+    `e.stopPropagation()` + `onUploadForOwner(owner)`.
+  - Dashed `+ Add Portfolio` card (`border-dashed border-slate-700
+    hover:border-slate-500`) → `onAddPortfolio()` (opens with
+    `externalTargetOwner = null`, zero empty DB records).
+  - Metric convention mirrors `AssetClassCards`: Market Value = priced when both
+    price+units exist else cost; Unrealised P&L % strictly from holdings with
+    BOTH cost and a priced value; per-scope XIRR via `aggregateXirrMinor`
+    (never an average). `useToday()` null on first render → XIRR shows "—".
+  - Cards are keyboard-operable (`role="button"`, `tabIndex={0}`, Enter/Space,
+    `aria-pressed`), `min-h-10` touch targets, `focus:ring-2 focus:ring-blue-400/60`;
+    card chrome uses the DESIGN_MASTER §4 card pattern (`rounded-2xl border
+    border-slate-700/80 bg-slate-900/80`) because `.surface-panel` is an
+    UNLAYERED CSS rule whose `border`/`background-color` shorthand outranks
+    Tailwind utility border/bg classes, so the required `border-blue-500/70
+    bg-blue-500/5` active state would not render on it.
+- `components/investments/PortfolioSection.tsx`:
+  - Renders `FamilyAccountCards` right below `InvestmentsSubNav`; the plain
+    `PortfolioSwitcher` row was removed from Overview and its import dropped
+    (PortfolioSwitcher is untouched and still used on /holdings + /transactions).
+  - The single existing `HoldingsUpload` instance now receives `existingOwners`,
+    `externalOpen`, `externalTargetOwner`, `onExternalClose`, `onImportSuccess`
+    (its uncontrolled toolbar trigger keeps working via `registerOpen`).
+  - `openUpload(target)`: sets `fromAddRef` (target === null = "+ Add Portfolio"),
+    sets `uploadTarget`, then false → true edge via `setTimeout(..., 0)` in the
+    click handler (NOT an effect, so no new set-state-in-effect lint) so repeated
+    clicks always reopen the picker.
+  - `handleImportSuccess(confirmedOwner)`: refreshes via `loadAll()` and, when
+    the flow came from "+ Add Portfolio", auto-selects the new owner
+    (`setOwner`, which also rewrites `?owner=`); `closeUpload` resets target/open.
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 err / 6 warn —
+  identical to the 19 baseline, 0 new, no FamilyAccountCards/PortfolioSection
+  entries); `npm run build` OK, 14 routes.
+- HARD STOP: awaiting the owner's browser verification before committing Phase 6.
+
+## Session — parser fix: non-cash corporate actions with no Amount
+- File: `lib/investments/vrExcelParser.ts` (the repo has no `vrParser.ts`; the
+  Transaction History parser lives here). Zero SQL changes, zero UI changes.
+- In `parseTxnHistory`, rows whose `txnType` is `bonus` or `split` (the two
+  non-cash corporate-action types the parser emits) no longer get skipped when
+  the Amount cell is blank/`'--'`: `nonCash = txnType === 'bonus' || txnType === 'split'`,
+  the `Missing amount for: ...` warning only fires for cash types, and
+  `amount_minor = amountRaw === null ? 0 : -amountRaw`.
+- Non-empty amounts are preserved unchanged (e.g. `City Union Bank Ltd. 12-Jun-26`
+  Bonus at `-64.2` still becomes `-(-64.2)` = `+64.2` under the existing sign rule).
+- `txnTypeOf` left untouched: a bare "Merger" text still maps to `null` and is
+  skipped as "Unmapped transaction type" — unchanged behaviour, flagged not changed.
+- Gates: `npx tsc --noEmit` exit 0 (first attempt failed with TS18047 'amountRaw'
+  possibly null at the sign-normalisation line, fixed in the same edit);
+  `npm run lint` 19 problems (13 err / 6 warn = baseline, no vrExcelParser hits);
+  `npm run build` OK, 14 routes.
+
+## Session — Phase 6 browser verification + commit
+- User reported the browser check PASSED for: Family Portfolio Cards (Part 6B),
+  heading-detected upload confirmation (Part 6A), the mismatch guard (amber +
+  Switch, import blocked), and the zero-cash Bonus/Split parser fix.
+- `task_plan.md`: Phase 6 (Parts 6A + 6B + parser fix) → `[x] DONE`.
+- Commit: `Investments: Phase 6 — family portfolio cards, heading-verified
+  upload & zero-cash corporate actions` — staged `components/investments/*`
+  (HoldingsUpload, PortfolioSection, new FamilyAccountCards, PortfolioSwitcher,
+  HoldingsBrowser, TransactionsBrowser, PendingSyncBridge), `lib/investments/*`
+  (new owners.ts + vrExcelParser.ts parser fix), `task_plan.md`, `progress.md`.
+- Left uncommitted on purpose (Phase 5 scope, not in the requested file list):
+  `app/investments/page.tsx`, `components/AccountCards.tsx`,
+  `app/api/holdings/refresh/route.ts`, `components/reports/WealthTrajectory.tsx`,
+  `components/reports/FutureSimulator.tsx` — pending an explicit authorization.

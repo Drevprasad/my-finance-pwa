@@ -534,13 +534,18 @@ function parseTxnHistory(
       }
 
       const amountRaw = money(cells, col.amount);
-      if (amountRaw === null) {
+      // Non-cash corporate actions (Bonus / Stock Split) legitimately carry no
+      // cash amount ('--' or blank): default amount_minor to 0 and keep the row
+      // instead of skipping it with a "Missing amount" warning. A non-empty
+      // amount (e.g. fractional cash-in-lieu on a Bonus) is still preserved.
+      const nonCash = txnType === 'bonus' || txnType === 'split';
+      if (amountRaw === null && !nonCash) {
         warnings.push(`Missing amount for: ${name} ${txn_date}`);
         continue;
       }
       // Sign normalisation: VR stores buys as +, sells/dividends as -.
       // DB convention: outflow (buy) negative, inflow (sell/dividend) positive.
-      const amount_minor = -amountRaw;
+      const amount_minor = amountRaw === null ? 0 : -amountRaw;
 
       const units = unitsOf(cells, col.units); // '--' → null
       const price = money(cells, col.price); // '--' → null

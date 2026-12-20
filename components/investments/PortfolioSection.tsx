@@ -1,13 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import AssetClassCards from '@/components/investments/AssetClassCards';
+import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import LivePricesButton from '@/components/investments/LivePricesButton';
 import PendingSyncBridge from '@/components/investments/PendingSyncBridge';
-import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
@@ -39,14 +40,41 @@ interface OwnerSyncStats {
  *
  * The Portfolio Switcher is HIDDEN (not removed) while only one owner exists,
  * so it reappears automatically once a second family member is saved.
+ *
+ * The selected scope is URL-synced through `?owner=` (default 'all' = Family)
+ * so Overview, Holdings and Transactions stay in sync; the component is mounted
+ * inside a <Suspense> boundary on the page (useSearchParams + Next 16
+ * static prerendering).
+ *
+ * Owner scoping is symmetric: 'all' (Family) aggregates every owner, an
+ * individual shows only that owner. Family XIRR is one XIRR over the COMBINED
+ * cash flows (all owners' transactions + one combined terminal live market
+ * value from all owners' priced holdings) — never an average of per-owner
+ * XIRRs; lib/investments/xirr.ts aggregateXirrMinor already builds exactly
+ * that single combined flow set.
  */
 export default function PortfolioSection() {
+  const router = useRouter();
+  const params = useSearchParams();
   const [owners, setOwners] = useState<string[]>([]);
   const [holdings, setHoldings] = useState<InvestmentHoldingRow[] | null>(null);
   const [txns, setTxns] = useState<InvestmentTransactionRow[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [owner, setOwner] = useState('all');
+  const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
   const req = useRef(0);
+  // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family) so
+  // InvestmentsSubNav links carry the same scope on the other two routes.
+  const setOwner = useCallback(
+    (next: string) => {
+      setOwnerState(next);
+      const qs = new URLSearchParams(params);
+      if (next === 'all') qs.delete('owner');
+      else qs.set('owner', next);
+      const s = qs.toString();
+      router.replace(s ? `?${s}` : '/investments', { scroll: false });
+    },
+    [router, params],
+  );
   // Held so the amber "Missing (click to upload)" status pills can trigger
   // the hidden file picker inside HoldingsUpload.
   const openPickerRef = useRef<(() => void) | null>(null);
@@ -77,6 +105,40 @@ export default function PortfolioSection() {
     }
     setOwners(Array.from(ownerSet).sort());
   }, []);
+
+  // Part 6B: the family portfolio cards drive the SAME HoldingsUpload instance
+  // in a controlled way. `uploadTarget` is the owner slug the upload was opened
+  // from (null = "+ Add Portfolio", which pre-selects nothing), `uploadOpen`
+  // toggles the hidden picker on the false -> true edge, and `fromAddRef`
+  // remembers whether the flow came from "+ Add Portfolio" so a newly created
+  // portfolio can be auto-selected on success.
+  const [uploadTarget, setUploadTarget] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const fromAddRef = useRef(false);
+
+  const openUpload = useCallback((target: string | null) => {
+    fromAddRef.current = target === null;
+    setUploadTarget(target);
+    // Reset then re-open so every click produces a false -> true edge.
+    setUploadOpen(false);
+    window.setTimeout(() => setUploadOpen(true), 0);
+  }, []);
+
+  const closeUpload = useCallback(() => {
+    setUploadOpen(false);
+    setUploadTarget(null);
+    fromAddRef.current = false;
+  }, []);
+
+  const handleImportSuccess = useCallback(
+    (confirmedOwner: string) => {
+      const openedFromAdd = fromAddRef.current;
+      closeUpload();
+      if (openedFromAdd) setOwner(confirmedOwner);
+      void loadAll();
+    },
+    [closeUpload, loadAll, setOwner],
+  );
 
   useEffect(() => {
     void (async () => {
@@ -141,6 +203,11 @@ export default function PortfolioSection() {
         right={
           <HoldingsUpload
             registerOpen={registerOpen}
+            existingOwners={owners}
+            externalOpen={uploadOpen}
+            externalTargetOwner={uploadTarget}
+            onExternalClose={closeUpload}
+            onImportSuccess={handleImportSuccess}
             onSaved={() => {
               void loadAll();
             }}
@@ -156,11 +223,20 @@ export default function PortfolioSection() {
           holdingsCount={scopedHoldings.length}
           txnCount={scopedTxns.length}
         />
-        {/* Compact toolbar: owner switcher + live-price refresh + sync pills, one row. */}
+        {/* Family portfolio cards replace the plain owner switcher on Overview
+            (the switcher still drives /investments/holdings and /transactions). */}
+        <FamilyAccountCards
+          owners={owners}
+          value={owner}
+          holdings={holdings ?? []}
+          txns={txns ?? []}
+          onSelect={setOwner}
+          onUploadForOwner={(o) => openUpload(o)}
+          onAddPortfolio={() => openUpload(null)}
+          hidden={loading || loadError !== null}
+        />
+        {/* Compact toolbar: live-price refresh + sync pills, one row. */}
         <div className="flex flex-wrap items-center gap-3">
-          {owners.length > 1 ? (
-            <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
-          ) : null}
           {!loading && !loadError ? (
             <LivePricesButton
               owner={owner}

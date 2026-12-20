@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { Banner, btn } from '@/components/ui';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Banner, btn, inputCls } from '@/components/ui';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import { parseVrFile } from '@/lib/investments/vrExcelParser';
 import type {
@@ -219,23 +219,86 @@ async function diffHoldings(
  *    positions are deleted. "X new · Y updated · Z unchanged · W removed".
  * `registerOpen` lets the parent trigger this hidden file picker from an
  * external button (per-owner sync status strip).
+ *
+ * Phase 6A — heading-detected confirmation & mismatch guard. The trigger stays
+ * uncontrolled (works exactly as before), and optional props let Part 6B owner
+ * cards drive it: `externalOpen` opens the picker programmatically,
+ * `externalTargetOwner` names the portfolio the upload was opened from, and the
+ * review panel asks the user to confirm the target portfolio (existing pick or
+ * new name pre-filled from the detected file heading) before importing.
  */
 export default function HoldingsUpload({
   onSaved,
   registerOpen,
+  existingOwners,
+  externalOpen,
+  externalTargetOwner,
+  onExternalClose,
+  onImportSuccess,
 }: {
   onSaved: () => void;
   registerOpen?: (open: () => void) => void;
+  /** Existing `portfolio_owner` values, so a known portfolio can be chosen
+   *  instead of creating a case-variant duplicate. */
+  existingOwners?: string[];
+  /** Controlled open: flipping this to true opens the hidden file picker. */
+  externalOpen?: boolean;
+  /** Portfolio the upload was opened from (`null` = "+ Add Portfolio"). */
+  externalTargetOwner?: string | null;
+  /** Called when the controlled flow ends (saved or cancelled). */
+  onExternalClose?: () => void;
+  /** Called with the user-confirmed owner key after a successful import. */
+  onImportSuccess?: (confirmedOwner: string) => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [parsedList, setParsedList] = useState<ParsedEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  // Owner confirmation state (Phase 6A). Seeded in onPick, never in an effect.
+  const [ownerMode, setOwnerMode] = useState<'existing' | 'new'>('existing');
+  const [existingPick, setExistingPick] = useState('');
+  const [newOwnerText, setNewOwnerText] = useState('');
+  const [ownerConfirmed, setOwnerConfirmed] = useState(false);
+  const prevExternalOpen = useRef(false);
+
+  const knownOwners = existingOwners ?? [];
 
   useEffect(() => {
     registerOpen?.(() => fileRef.current?.click());
   }, [registerOpen]);
+
+  // Controlled open (Part 6B): open the picker on the false → true edge only.
+  useEffect(() => {
+    const open = externalOpen === true;
+    if (open && !prevExternalOpen.current) fileRef.current?.click();
+    prevExternalOpen.current = open;
+  }, [externalOpen]);
+
+  /** Seed the target portfolio from the detected heading + existing owners. */
+  function seedOwnerConfirmation(entries: ParsedEntry[]) {
+    const keys = Array.from(
+      new Set(entries.map((e) => ownerKey(e.parsed.statement.portfolio_owner))),
+    );
+    const detected = keys.length === 1 && keys[0] !== 'unknown' ? keys[0] : null;
+    const clicked =
+      externalTargetOwner != null && externalTargetOwner.trim() !== ''
+        ? ownerKey(externalTargetOwner)
+        : null;
+    const wanted = clicked ?? detected;
+    const match = wanted !== null ? knownOwners.find((o) => ownerKey(o) === wanted) : undefined;
+    if (match !== undefined) {
+      setOwnerMode('existing');
+      setExistingPick(match);
+    } else if (wanted !== null) {
+      setOwnerMode('new');
+      setNewOwnerText(wanted);
+    } else {
+      setOwnerMode('new');
+      setNewOwnerText('');
+    }
+    setOwnerConfirmed(false);
+  }
 
   async function onPick(files: File[]) {
     setBusy(true);
@@ -262,6 +325,7 @@ export default function HoldingsUpload({
       }
     }
     setParsedList(entries);
+    if (entries.length > 0) seedOwnerConfirmation(entries);
     if (failures.length > 0) setError(failures.join(' · '));
     setBusy(false);
     if (fileRef.current) fileRef.current.value = '';
@@ -269,6 +333,10 @@ export default function HoldingsUpload({
 
   async function save() {
     if (parsedList.length === 0) return;
+    if (confirmedOwner === '') {
+      setError('Choose the portfolio to save into (or type a new one).');
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -277,6 +345,11 @@ export default function HoldingsUpload({
       const userId = data.user?.id;
       if (!userId) throw new Error('Please sign in to save.');
 
+      // Write with the user-CONFIRMED portfolio owner, not the file heading:
+      // the statement is re-keyed first, then re-diffed against that owner so
+      // `dedup_hash` / conflict keys all land in the confirmed portfolio.
+      const owner = confirmedOwner;
+
       let hNew = 0;
       let hUpdated = 0;
       let hRemoved = 0;
@@ -284,26 +357,20 @@ export default function HoldingsUpload({
       let tDup = 0;
       for (const entry of parsedList) {
         if (entry.parsed.kind === 'txn') {
-          const diff: TxnDiff = entry.txnDiff ?? {
-            newRows: entry.parsed.statement.rows,
-            duplicateCount: 0,
-          };
+          const st: VrTxnStatement = { ...entry.parsed.statement, portfolio_owner: owner };
+          const diff = await diffTxns(db, st);
           // Insert ONLY new rows; duplicates are skipped, never re-saved.
           if (diff.newRows.length > 0) {
-            await saveTxns(db, userId, entry.parsed.statement, diff.newRows);
+            await saveTxns(db, userId, st, diff.newRows);
           }
           tNew += diff.newRows.length;
           tDup += diff.duplicateCount;
         } else {
-          const diff: HoldDiff = entry.holdDiff ?? {
-            newRows: entry.parsed.statement.rows,
-            updatedRows: [],
-            unchangedCount: 0,
-            removedKeys: [],
-          };
+          const st: VrHoldingsStatement = { ...entry.parsed.statement, portfolio_owner: owner };
+          const diff = await diffHoldings(db, st);
           // Upsert only new + updated; delete only removed positions.
           if (diff.newRows.length + diff.updatedRows.length > 0 || diff.removedKeys.length > 0) {
-            await saveHoldings(db, userId, entry.parsed.statement, diff);
+            await saveHoldings(db, userId, st, diff);
           }
           hNew += diff.newRows.length;
           hUpdated += diff.updatedRows.length;
@@ -320,11 +387,13 @@ export default function HoldingsUpload({
       }
       setDone(
         parts.length > 0
-          ? parts.join(' · ') + (parsedList.length > 1 ? ` (${parsedList.length} files)` : '')
-          : 'Already up to date — nothing to save.',
+          ? `${parts.join(' · ')} → ${labelOf(owner)}${parsedList.length > 1 ? ` (${parsedList.length} files)` : ''}`
+          : `Already up to date — nothing to save (${labelOf(owner)}).`,
       );
       setParsedList([]);
       onSaved();
+      onImportSuccess?.(owner);
+      onExternalClose?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Save failed.');
     } finally {
@@ -409,10 +478,47 @@ export default function HoldingsUpload({
   const allUpToDate =
     parsedList.length > 0 && parsedList.every((entry) => entryUpToDate(entry));
 
+  // --- Phase 6A: detected heading, mismatch guard, confirmed owner ---------
+  const parsedOwnerKeys = parsedList.map((e) => ownerKey(e.parsed.statement.portfolio_owner));
+  const headingsDisagree = parsedOwnerKeys.length > 1 && new Set(parsedOwnerKeys).size > 1;
+  const detectedKey =
+    parsedOwnerKeys.length > 0 && new Set(parsedOwnerKeys).size === 1 && parsedOwnerKeys[0] !== 'unknown'
+      ? parsedOwnerKeys[0]
+      : null;
+  const detectedLabel = detectedKey !== null ? labelOf(detectedKey) : null;
+  const clickedKey =
+    externalTargetOwner != null && externalTargetOwner.trim() !== ''
+      ? ownerKey(externalTargetOwner)
+      : null;
+  const clickedLabel = clickedKey !== null ? labelOf(clickedKey) : null;
+  const confirmedOwner = ownerMode === 'existing' ? ownerKey(existingPick) : ownerKey(newOwnerText);
+  // Amber guard: the clicked owner card differs from the file's own heading.
+  const targetMismatch =
+    clickedKey !== null && detectedKey !== null && clickedKey !== confirmedOwner;
+  // Unknown heading, or files disagreeing: the user must confirm explicitly.
+  const needsExplicitConfirm = parsedList.length > 0 && (headingsDisagree || detectedKey === null);
+  const canSave = !busy && confirmedOwner !== '' && (!needsExplicitConfirm || ownerConfirmed);
+
+  /** 1-click "Switch target to <DetectedOwner>" (manual override stays free). */
+  function switchTargetToDetected() {
+    if (detectedKey === null) return;
+    const match = knownOwners.find((o) => ownerKey(o) === detectedKey);
+    if (match !== undefined) {
+      setOwnerMode('existing');
+      setExistingPick(match);
+    } else {
+      setOwnerMode('new');
+      setNewOwnerText(detectedKey);
+    }
+    setOwnerConfirmed(true);
+  }
+
   function cancel() {
     setParsedList([]);
     setError(null);
     setDone(null);
+    setOwnerConfirmed(false);
+    onExternalClose?.();
     if (fileRef.current) fileRef.current.value = '';
   }
 
@@ -471,14 +577,17 @@ export default function HoldingsUpload({
               <button
                 type="button"
                 className={`${btn('primary')} focus:ring-2 focus:ring-blue-400/60 focus:outline-none`}
-                disabled={busy}
+                disabled={!canSave}
+                title={confirmedOwner === '' ? 'Confirm the portfolio first' : undefined}
                 onClick={() => void save()}
               >
                 {busy
                   ? 'Saving…'
-                  : parsedList.length > 1
-                    ? `Save All (${parsedList.length} files)`
-                    : 'Save'}
+                  : confirmedOwner === ''
+                    ? 'Confirm portfolio to save'
+                    : parsedList.length > 1
+                      ? `Save All into ${labelOf(confirmedOwner)} (${parsedList.length} files)`
+                      : `Save into ${labelOf(confirmedOwner)}`}
               </button>
             )}
             <button
@@ -500,6 +609,142 @@ export default function HoldingsUpload({
               })}
             </Banner>
           ) : null}
+
+          {targetMismatch && detectedLabel !== null ? (
+            <div className="mb-3">
+              <AmberBanner>
+                <p>
+                  File heading says &quot;{detectedLabel}&quot;, but you clicked Upload on
+                  &quot;{clickedLabel}&quot;.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={`${btn('neutral')} focus:ring-2 focus:ring-blue-400/60 focus:outline-none`}
+                    disabled={busy}
+                    onClick={switchTargetToDetected}
+                  >
+                    Switch target to {detectedLabel}
+                  </button>
+                  <span className="text-xs text-amber-300">
+                    Keep the manual choice below if this is intentional.
+                  </span>
+                </div>
+              </AmberBanner>
+            </div>
+          ) : null}
+
+          {headingsDisagree ? (
+            <div className="mb-3">
+              <AmberBanner>
+                <p>The selected files disagree on the portfolio owner:</p>
+                <ul className="mt-1 space-y-0.5 text-xs">
+                  {parsedList.map((entry, idx) => (
+                    <li key={`${entry.fileName}-${idx}`}>
+                      • {entry.fileName} — heading &quot;
+                      {labelOf(ownerKey(entry.parsed.statement.portfolio_owner))}&quot;
+                    </li>
+                  ))}
+                </ul>
+                <p className="mt-2 text-xs">Confirm one portfolio below to import all files into it.</p>
+              </AmberBanner>
+            </div>
+          ) : null}
+
+          <fieldset className="mb-3 rounded-xl border border-slate-700/80 p-3">
+            <legend className="px-1 text-xs font-semibold text-gray-100">Confirm the portfolio</legend>
+            <p className="text-xs text-slate-400">
+              {detectedLabel !== null ? (
+                <>
+                  Detected{' '}
+                  <span className="font-semibold text-gray-100">&quot;{detectedLabel}&quot;</span>
+                  {' '}from file heading.
+                </>
+              ) : (
+                <>No owner heading found in these files — choose the portfolio manually.</>
+              )}
+            </p>
+            <div role="group" aria-label="Target portfolio" className="mt-2 space-y-1">
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-gray-200">
+                <input
+                  type="radio"
+                  name="holdings-upload-target"
+                  className="accent-blue-500 focus:ring-2 focus:ring-blue-400/60 focus:outline-none"
+                  checked={ownerMode === 'existing'}
+                  onChange={() => {
+                    setOwnerMode('existing');
+                    setOwnerConfirmed(true);
+                  }}
+                />
+                Add to an existing portfolio
+              </label>
+              {ownerMode === 'existing' ? (
+                <div className="pb-2 pl-6">
+                  <select
+                    aria-label="Existing portfolio"
+                    className={`${inputCls} min-h-10 focus:ring-2 focus:ring-blue-400/60`}
+                    value={existingPick}
+                    disabled={knownOwners.length === 0 || busy}
+                    onChange={(e) => {
+                      setExistingPick(e.target.value);
+                      setOwnerConfirmed(true);
+                    }}
+                  >
+                    <option value="">Choose an existing portfolio…</option>
+                    {knownOwners.map((o) => (
+                      <option key={o} value={o}>
+                        {labelOf(ownerKey(o))}
+                      </option>
+                    ))}
+                  </select>
+                  {knownOwners.length === 0 ? (
+                    <p className="mt-1 text-xs text-slate-400">No saved portfolios found yet.</p>
+                  ) : null}
+                </div>
+              ) : null}
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-gray-200">
+                <input
+                  type="radio"
+                  name="holdings-upload-target"
+                  className="accent-blue-500 focus:ring-2 focus:ring-blue-400/60 focus:outline-none"
+                  checked={ownerMode === 'new'}
+                  onChange={() => {
+                    setOwnerMode('new');
+                    setOwnerConfirmed(true);
+                  }}
+                />
+                Create a new portfolio
+              </label>
+              {ownerMode === 'new' ? (
+                <div className="pb-2 pl-6">
+                  <input
+                    type="text"
+                    aria-label="New portfolio name"
+                    className={`${inputCls} min-h-10 focus:ring-2 focus:ring-blue-400/60`}
+                    value={newOwnerText}
+                    placeholder="Portfolio owner name"
+                    onChange={(e) => {
+                      setNewOwnerText(e.target.value);
+                      setOwnerConfirmed(true);
+                    }}
+                  />
+                  <p className="mt-1 text-xs text-slate-400">
+                    Saved as the portfolio key{' '}
+                    <span className="tabular text-gray-200">{ownerKey(newOwnerText) || '—'}</span>
+                    {' '}— matched case-insensitively so &quot;Ashokrao&quot; and
+                    &quot;ashokrao&quot; never split.
+                  </p>
+                </div>
+              ) : null}
+            </div>
+            {confirmedOwner !== '' ? (
+              <p className="mt-2 text-xs text-slate-400">
+                Importing into{' '}
+                <span className="font-semibold text-gray-100">{labelOf(confirmedOwner)}</span>
+                {' '}— holdings and transactions.
+              </p>
+            ) : null}
+          </fieldset>
           <ul className="space-y-2">
             {parsedList.map((entry, idx) => (
               <li key={`${entry.fileName}-${idx}`} className="flex items-center gap-2 text-xs text-gray-200">
@@ -703,4 +948,28 @@ function Warnings({ warnings }: { warnings: string[] }) {
 
 function labelOf(owner: string): string {
   return owner === 'unknown' ? owner : owner.charAt(0).toUpperCase() + owner.slice(1);
+}
+
+/**
+ * Canonical portfolio-owner key. Mirrors the parser's normalization exactly
+ * (lowercase, alphanumerics only) so "Ashokrao" and "ashokrao" can never split
+ * into two portfolios. Used for every case-insensitive comparison.
+ */
+function ownerKey(owner: string | null | undefined): string {
+  return String(owner ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+/** Amber notice — `components/ui`'s Banner has no amber kind and stays untouched. */
+function AmberBanner({ children }: { children: ReactNode }) {
+  return (
+    <div
+      role="alert"
+      className="min-w-0 rounded-lg border border-amber-600/50 bg-amber-950/40 p-3 text-sm text-amber-200"
+    >
+      {children}
+    </div>
+  );
 }
