@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 import { formatINR, formatINRSigned } from '@/lib/money';
+import { useToday } from '@/lib/use-today';
+import { aggregateXirrMinor, formatXirr, xirrTone } from '@/lib/investments/xirr';
 import type {
   InvestmentHoldingRow,
   InvestmentTransactionRow,
@@ -39,6 +41,22 @@ function pricedMarketOf(r: InvestmentHoldingRow): number | null {
   return Math.round(r.price_minor * r.units);
 }
 
+function XirrRow({ rate }: { rate: number | null }) {
+  const tone = xirrTone(rate);
+  return (
+    <div>
+      <p className="text-xs text-slate-400">XIRR (p.a.)</p>
+      <p
+        className={`text-base font-bold tabular ${
+          tone === 'pos' ? 'text-emerald-400' : tone === 'neg' ? 'text-red-400' : 'text-slate-400'
+        }`}
+      >
+        {formatXirr(rate)}
+      </p>
+    </div>
+  );
+}
+
 function Kpi({ label, value, tone, muted = false }: { label: string; value: string; tone?: 'pos' | 'neg'; muted?: boolean }) {
   return (
     <div>
@@ -68,6 +86,8 @@ interface ClassCardData {
   netInvested?: number;
   /** shared */
   dividends: number;
+  /** XIRR rate (fraction) or null when not computable. */
+  xirr: number | null;
 }
 
 /**
@@ -96,6 +116,7 @@ export default function AssetClassCards({
   /** Selected portfolio owner — preserved on the per-card transaction links. */
   owner?: string;
 }) {
+  const today = useToday(); // null until mounted; XIRR stays null then
   const cards: ClassCardData[] = [];
   for (const c of CLASSES) {
     const h = holdings.filter((r) => r.asset_class === c);
@@ -103,18 +124,19 @@ export default function AssetClassCards({
     const dividends = t
       .filter((r) => r.txn_type === 'dividend')
       .reduce((a, r) => a + r.amount_minor, 0);
+    const xirr = today === null ? null : aggregateXirrMinor(t, h, today);
 
     if (h.length > 0) {
       const invested = h.reduce((a, r) => a + (r.purchase_cost_minor ?? 0), 0);
       const market = h.reduce((a, r) => a + marketOf(r), 0);
-      cards.push({ asset_class: c, kind: 'holdings', count: h.length, invested, market, pnl: market - invested, dividends });
+      cards.push({ asset_class: c, kind: 'holdings', count: h.length, invested, market, pnl: market - invested, dividends, xirr });
       continue;
     }
     if (t.length === 0) continue;
     const buys = t.filter((r) => r.txn_type === 'buy');
     const sells = t.filter((r) => r.txn_type === 'sell');
     const netInvested = buys.concat(sells).reduce((a, r) => a - r.amount_minor, 0);
-    cards.push({ asset_class: c, kind: 'txns', bought: buys.length, sold: sells.length, netInvested, dividends });
+    cards.push({ asset_class: c, kind: 'txns', bought: buys.length, sold: sells.length, netInvested, dividends, xirr });
   }
 
   if (cards.length === 0) return null;
@@ -147,6 +169,10 @@ export default function AssetClassCards({
   const totalDividends = txns
     .filter((r) => r.txn_type === 'dividend')
     .reduce((a, r) => a + r.amount_minor, 0);
+  // Overall XIRR: every transaction of this owner + one terminal flow of the
+  // summed priced market value (needs at least one priced holding + one txn).
+  const overallXirr = today === null ? null : aggregateXirrMinor(txns, holdings, today);
+  const overallTone = xirrTone(overallXirr);
 
   // 2-column grid for 2 cards; widen to 3 columns only when SGBs exist,
   // so an empty third column never appears.
@@ -162,7 +188,7 @@ export default function AssetClassCards({
     <div className="space-y-3">
       <div className="surface-panel rounded-2xl p-4">
         <p className="mb-2 text-xs font-semibold text-slate-400">Portfolio summary</p>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
           <Kpi label={hasHoldings ? 'Invested' : 'Net Invested'} value={formatINR(invInvested)} />
           <div>
             <Kpi label="Market Value" value={invMarket !== null ? formatINR(invMarket) : '—'} muted={invMarket === null} />
@@ -181,6 +207,12 @@ export default function AssetClassCards({
           {totalDividends > 0 ? (
             <Kpi label="Dividends Received" value={formatINR(totalDividends)} tone="pos" />
           ) : null}
+          <Kpi
+            label="XIRR (p.a.)"
+            value={formatXirr(overallXirr)}
+            tone={overallTone === 'muted' ? undefined : overallTone}
+            muted={overallTone === 'muted'}
+          />
         </div>
       </div>
 
@@ -221,6 +253,7 @@ export default function AssetClassCards({
                     </p>
                   </div>
                 ) : null}
+                <XirrRow rate={card.xirr} />
               </div>
             ) : (
               <div className="space-y-2">
@@ -246,6 +279,7 @@ export default function AssetClassCards({
                   <p className="text-base font-bold tabular text-gray-100">—</p>
                   <p className="mt-0.5 text-xs text-slate-400">{PAGE_CAPTION}</p>
                 </div>
+                <XirrRow rate={card.xirr} />
               </div>
             )}
             <div className="mt-2 flex flex-wrap items-center gap-x-4">

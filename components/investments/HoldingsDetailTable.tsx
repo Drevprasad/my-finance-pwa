@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { formatINR, formatINRSigned } from '@/lib/money';
+import { formatXirr, holdingXirrKey, xirrTone } from '@/lib/investments/xirr';
 import type { InvestmentHoldingRow } from '@/lib/investments/types';
 
 const EDIT_CLS =
@@ -78,16 +79,23 @@ function SymbolEditor({ name, onSave }: { name: string; onSave: (symbol: string)
  *
  * The only edit control is the optional inline NSE ticker editor for stock rows
  * whose symbol could not be auto-resolved (`onSymbolSave`).
+ *
+ * The optional XIRR column is a display-only lookup from `xirrBy` (per-holding
+ * rates precomputed by HoldingsBrowser via holdingsXirrBy); it renders a muted
+ * "—" when a rate is absent or out of the displayable range.
  */
 export default function HoldingsDetailTable({
   rows,
   owner,
   onSymbolSave,
+  xirrBy,
 }: {
   rows: InvestmentHoldingRow[];
   owner: string;
   /** Persist a manually supplied NSE ticker; omitted when editing is unavailable. */
   onSymbolSave?: (row: InvestmentHoldingRow, symbol: string) => Promise<void>;
+  /** Per-holding XIRR rates keyed by `${portfolio_owner}|${instrument_key}`. */
+  xirrBy?: Map<string, number | null>;
 }) {
   if (rows.length === 0) {
     return (
@@ -136,7 +144,8 @@ export default function HoldingsDetailTable({
               <th className="pb-2 pr-3 text-right">Units</th>
               <th className="pb-2 pr-3 text-right">Invested</th>
               <th className="pb-2 pr-3 text-right">Market Value</th>
-              <th className="pb-2 text-right">Unrealised P&L</th>
+              <th className="pb-2 pr-3 text-right">Unrealised P&L</th>
+              {xirrBy ? <th className="pb-2 text-right">XIRR</th> : null}
             </tr>
           </thead>
           <tbody className="text-gray-200">
@@ -148,6 +157,8 @@ export default function HoldingsDetailTable({
                 rowPnl !== null && inv !== null && inv > 0
                   ? ` (${((rowPnl / inv) * 100).toFixed(1)}%)`
                   : '';
+              const xirr = xirrBy?.get(holdingXirrKey(r)) ?? null;
+              const xirrToneVal = xirrTone(xirr);
               return (
                 <tr key={`${r.portfolio_owner}:${r.instrument_key}`} className="border-t border-gray-800">
                   <td className="py-2 pr-3">
@@ -176,12 +187,25 @@ export default function HoldingsDetailTable({
                   <td className="py-2 pr-3 text-right tabular">{inv !== null ? formatINR(inv) : '—'}</td>
                   <td className="py-2 pr-3 text-right tabular">{mv !== null ? formatINR(mv) : '—'}</td>
                   <td
-                    className={`py-2 text-right tabular ${
+                    className={`py-2 pr-3 text-right tabular ${
                       rowPnl !== null ? (rowPnl >= 0 ? 'text-emerald-400' : 'text-red-400') : 'text-slate-400'
                     }`}
                   >
                     {rowPnl !== null ? `${formatINRSigned(rowPnl)}${pct}` : '—'}
                   </td>
+                  {xirrBy ? (
+                    <td
+                      className={`py-2 text-right tabular hidden md:table-cell ${
+                        xirrToneVal === 'pos'
+                          ? 'text-emerald-400'
+                          : xirrToneVal === 'neg'
+                            ? 'text-red-400'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {formatXirr(xirr)}
+                    </td>
+                  ) : null}
                 </tr>
               );
             })}

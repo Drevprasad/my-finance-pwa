@@ -1167,3 +1167,76 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   (13 err / 6 warn) = baseline, 0 new · `npm run build` OK.
 - Docs: task_plan.md Phase 2 → `[x] DONE`; ROADMAP.md backlog entry records Phase 2.
 - Status: `[x] DONE` — commit `Investments: Phase 2 — live AMFI/NSE price refresh & pending Zerodha sync`.
+
+## 2026-12-20 — Investments Phase 3 built (unverified)
+- NEW `lib/investments/xirr.ts`: `xirrOf` (Newton-Raphson init 0.1, clamp
+  [-0.9999, 20], 100 iters + bracketed bisection fallback, never NaN/Infinity),
+  `xirrDisplayable`/`formatXirr` ('—' fallback)/`xirrTone` (pos/neg/muted),
+  `pricedMarketMinor` (strict, mirrors pricedMarketOf), `aggregateXirrMinor`
+  (all txns + one terminal flow of summed priced market value at latest
+  price_as_of), `holdingsXirrBy` (per `${owner}|${instrument_key}`, null when
+  unpriced / no txns / <7-day period), `holdingXirrKey`. No purchase_cost, no
+  pending-sync cash in any flow.
+- `components/investments/AssetClassCards.tsx`: Portfolio summary strip widened
+  to `lg:grid-cols-5` with an XIRR (p.a.) KPI; per-class cards carry an
+  `XirrRow` (holdings and txns variants); `useToday()` gates XIRR until mount.
+- `components/investments/HoldingsBrowser.tsx`: transactions select widened to
+  `portfolio_owner, instrument_key, txn_date, amount_minor, txn_type`; computes
+  `holdingsXirrBy(...)` and passes `xirrBy` to the detail table.
+- `components/investments/HoldingsDetailTable.tsx`: optional XIRR column
+  (`hidden md:table-cell`, muted '—' fallback, tone colours), doc-comment note.
+- `components/reports/FutureSimulator.tsx`: baseline state split into
+  ledger/live starts; option-(b) formula `ledger − broker cash + priced live
+  market + pending sync` via accounts + investment_holdings + account_balances
+  + broker-leg postings after latest holdings_as_of_date (all broker ids, never
+  LIMIT 1); segmented `Live Portfolio | Ledger Only` control (aria-pressed,
+  min-h-10, focus ring), defaults to Live when computable, Live disabled when
+  not; slate-400 caption in live mode. WealthTrajectory untouched.
+- Zero SQL/migration changes (task_plan.md:271 honoured).
+- Gates: `npx tsc --noEmit` clean · `npm run lint` 19 problems (13 err / 6 warn)
+  = baseline, 0 new · `npm run build` OK.
+- Status: `[~] BUILT (unverified)` — HARD STOP for owner browser check on
+  /investments and /investments/holdings before `[x] DONE` + commit.
+- Owner browser check PASSED: overall + per-class XIRR accurate; per-holding
+  XIRR on /investments/holdings accurate; FutureSimulator Live Portfolio vs
+  Ledger Only toggle accurate.
+- Status: `[x] DONE` — commit `Investments: Phase 3 — live XIRR & FutureSimulator live portfolio baseline`.
+  task_plan.md Phase 3 → `[x] DONE`; ROADMAP.md records Phase 3 + Investments
+  feature complete (Phases 1–3).
+
+## Session — WealthTrajectory coupled to Live Investments (frontend-only, zero SQL)
+- EDIT `components/reports/WealthTrajectory.tsx` (+189/−14):
+  1. Added `Live Portfolio | Ledger Only` segmented toggle in the header beside the
+     3M/6M/1Y/All range group — mirrors FutureSimulator (`aria-pressed`, `min-h-10`,
+     `focus:ring-2 ring-blue-400/60`); Live disabled + Ledger fallback when 0 priced
+     holdings; defaults to Live when priced rows exist.
+  2. Same effect (async-IIFE, `.then`-free) now also fetches `accounts`,
+     `investment_holdings` (`pricedMarketMinor` gate), `investment_transactions`
+     (buy/sell flows), broker-leg postings (all-time, for cumulative Zerodha balance
+     per month-end) and pending sync (postings after latest `holdings_as_of_date`) —
+     all FutureSimulator helpers (`brokerAccounts`, `pricedMarketMinor`).
+  3. `liveMonths` memo: `nonBroker = investments_minor − zerodhaCumulative_m`;
+     latest month `+ liveHoldingsMarketMinor + pendingSyncMinor`; prior months
+     `max(0, holdings − netInvestedAfter)` back-anchor; net worth recomputed
+     `(net_worth − investments) + liveInvestments`. Headline / delta / chart /
+     allocation all derive from `activeMonths` (toggle-aware).
+  4. Footer caption swaps: Live = "Current month uses live holdings + pending sync
+     (excl. Zerodha ledger sink); prior months back-anchored from investment cash
+     flows."; Ledger keeps the cost-basis caption.
+- Zero SQL/migration changes; `/dad`, `/lite`, bank CSV import untouched.
+- Gates: `npx tsc --noEmit` clean · `npm run lint` 19 problems (13 err / 6 warn)
+  = baseline, 0 in WealthTrajectory.tsx · `npm run build` OK (14 routes).
+- task_plan.md: new active phase `[~] BUILT (unverified)`.
+- HARD STOP: owner browser check on /reports (toggle, headline, chart smoothness,
+  allocation) before committing Phase 3.
+
+## Session — Phase 3 final verification & consolidated commit
+- Owner browser check PASSED: Live Investments XIRR, per-holding XIRR
+  (/investments/holdings), coupled WealthTrajectory, and FutureSimulator
+  `Live Portfolio | Ledger Only` toggles all accurate.
+- Marked task_plan.md `[x] DONE` (WealthTrajectory coupling phase + Phase 3);
+  ROADMAP.md milestone line updated → Investments live-tracking Phases 1–3 COMPLETE.
+- Consolidated Phase 3 into ONE commit (amend of `1802366`, branch local-only,
+  safe): WealthTrajectory.tsx + task_plan.md + progress.md added; message set to
+  `Investments: Phase 3 — live XIRR & coupled Live Portfolio trajectory/simulator`.
+- Working tree expected clean after commit.

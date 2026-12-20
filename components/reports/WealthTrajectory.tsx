@@ -6,7 +6,10 @@ import {
 } from 'recharts';
 import { getSupabase } from '@/lib/supabase';
 import { formatINR, formatINRCompact, formatINRSigned } from '@/lib/money';
-import { periodLabel } from '@/lib/dates';
+import { endOfMonthISO, periodLabel } from '@/lib/dates';
+import { brokerAccounts } from '@/lib/investments/broker';
+import { pricedMarketMinor } from '@/lib/investments/xirr';
+import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 import type { NetWorthPoint, NetWorthTrajectory } from '@/lib/types';
 
 type RangeKey = '3M' | '6M' | '1Y' | 'All';
@@ -23,6 +26,23 @@ const COLORS = {
   investments: '#34d399', // emerald-400
   netWorth: '#f1f5f9',    // slate-100
 };
+
+type Baseline = 'live' | 'ledger';
+const BASELINES: { key: Baseline; label: string }[] = [
+  { key: 'live', label: 'Live Portfolio' },
+  { key: 'ledger', label: 'Ledger Only' },
+];
+
+/** Client-side inputs for the coupled Live Portfolio trajectory (frontend-only,
+ *  zero SQL): current priced holdings market value, pending Zerodha sync cash,
+ *  all broker-leg postings (for per-month ledger balance), and buy/sell cash flows
+ *  (for back-anchoring prior months). */
+interface LiveInputs {
+  holdingsMarketMinor: number;
+  pendingSyncMinor: number;
+  brokerPostings: { txn_date: string; amount_minor: number }[];
+  investFlows: { txn_date: string; amount_minor: number }[];
+}
 
 /** Row shape handed to Recharts; `invStack` clamps negative cost-basis months to 0
  *  so they don't eat into the stacked gross-asset bands, `invRaw` keeps the exact value. */
@@ -84,25 +104,162 @@ export default function WealthTrajectory() {
   const [trajectory, setTrajectory] = useState<NetWorthTrajectory | null>(null);
   const [range, setRange] = useState<RangeKey | null>(null);
   const [failed, setFailed] = useState(false);
+  const [liveInputs, setLiveInputs] = useState<LiveInputs | null>(null); // null until loaded or uncomputable
+  const [baseline, setBaseline] = useState<Baseline | null>(null); // null until loaded
 
   useEffect(() => {
     let cancelled = false;
+    const db = getSupabase();
     void (async () => {
-      const { data, error } = await getSupabase().rpc('net_worth_trajectory', { p_months: 24 });
+      const { data, error } = await db.rpc('net_worth_trajectory', { p_months: 24 });
       if (cancelled) return;
       if (error) { setFailed(true); return; }
       const months = ((data as NetWorthTrajectory | null)?.months ?? []) as NetWorthPoint[];
       setTrajectory({ months });
       setRange(months.length <= 6 ? 'All' : '6M');
+
+      // Live-coupling inputs (same helpers as FutureSimulator's baseline):
+      // brokerAccounts + investment_holdings (priced rows gate) +
+      // investment_transactions buy/sell flows + broker-leg postings.
+      let live: LiveInputs | null = null;
+      try {
+        const [accRes, holdRes, txnRes] = await Promise.all([
+          db.from('accounts').select('id,name,subtype,is_active'),
+          db.from('investment_holdings').select('*'),
+          db.from('investment_transactions').select('txn_date,amount_minor,txn_type').limit(10000),
+        ]);
+        if (cancelled) return;
+        const hRows = ((holdRes.data as InvestmentHoldingRow[] | null) ?? []);
+        const pricedRows = hRows.filter(r => pricedMarketMinor(r) !== null);
+        if (!accRes.error && !holdRes.error && !txnRes.error && pricedRows.length > 0) {
+          const brokers = brokerAccounts(
+            (accRes.data ?? []) as {
+              id: number; name: string; subtype?: string | null; is_active?: boolean | null;
+            }[],
+          );
+          const holdingsMarket = hRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
+          let asOf: string | null = null;
+          for (const r of hRows) {
+            const d = r.holdings_as_of_date;
+            if (d !== null && (asOf === null || d > asOf)) asOf = d;
+          }
+          // Pending Zerodha Sync: signed broker-leg postings after the snapshot
+          // (FutureSimulator pattern — dedupe by transaction id).
+          let pending = 0;
+          if (asOf !== null && brokers.length > 0) {
+            const results = await Promise.all(brokers.map((b) =>
+              db.from('transactions')
+                .select('id, broker_postings:postings!inner(id, account_id, amount_minor)')
+                .is('voided_at', null)
+                .gt('txn_date', asOf as string)
+                .eq('broker_postings.account_id', b.id),
+            ));
+            if (cancelled) return;
+            const brokerIds = new Set(brokers.map((b) => b.id));
+            const seen = new Set<number>();
+            for (const res of results) {
+              for (const txn of (res.data ?? []) as {
+                id: number;
+                broker_postings: { id: number; account_id: number; amount_minor: number }[];
+              }[]) {
+                if (seen.has(txn.id)) continue;
+                seen.add(txn.id);
+                pending += (txn.broker_postings ?? [])
+                  .filter((p) => brokerIds.has(p.account_id))
+                  .reduce((a, p) => a + p.amount_minor, 0);
+              }
+            }
+          }
+          // ALL broker-leg postings (cumulative ledger balance per month-end).
+          const brokerPostings: { txn_date: string; amount_minor: number }[] = [];
+          if (brokers.length > 0) {
+            const results = await Promise.all(brokers.map((b) =>
+              db.from('transactions')
+                .select('id, txn_date, broker_postings:postings!inner(id, account_id, amount_minor)')
+                .is('voided_at', null)
+                .eq('broker_postings.account_id', b.id)
+                .limit(10000),
+            ));
+            if (cancelled) return;
+            const brokerIds = new Set(brokers.map((b) => b.id));
+            const seen = new Set<number>();
+            for (const res of results) {
+              for (const txn of (res.data ?? []) as {
+                id: number; txn_date: string;
+                broker_postings: { id: number; account_id: number; amount_minor: number }[];
+              }[]) {
+                if (seen.has(txn.id)) continue;
+                seen.add(txn.id);
+                for (const p of txn.broker_postings ?? []) {
+                  if (brokerIds.has(p.account_id)) {
+                    brokerPostings.push({ txn_date: txn.txn_date, amount_minor: p.amount_minor });
+                  }
+                }
+              }
+            }
+          }
+          const investFlows = ((txnRes.data ?? []) as InvestmentTransactionRow[])
+            .filter(t => t.txn_type === 'buy' || t.txn_type === 'sell')
+            .map(t => ({ txn_date: t.txn_date, amount_minor: t.amount_minor }));
+          live = {
+            holdingsMarketMinor: holdingsMarket,
+            pendingSyncMinor: pending,
+            brokerPostings,
+            investFlows,
+          };
+        }
+      } catch {
+        // Any failure keeps the ledger-only curve available.
+      }
+      if (cancelled) return;
+      setLiveInputs(live);
+      setBaseline(live !== null ? 'live' : 'ledger');
     })();
     return () => { cancelled = true; };
   }, []);
 
   const all = useMemo(() => trajectory?.months ?? [], [trajectory]);
+
+  // Coupled Live Portfolio points: strip the Zerodha ledger sink, replace the
+  // investment band with live holdings (latest month) or cash-flow-back-anchored
+  // estimates (prior months), and recompute net worth. Zero double-counting.
+  const liveMonths = useMemo<NetWorthPoint[] | null>(() => {
+    if (!liveInputs || all.length === 0) return null;
+    const latestPeriod = all[all.length - 1].period;
+    return all.map(p => {
+      const monthEnd = endOfMonthISO(`${p.period}-01`);
+      let zerodha = 0;
+      for (const b of liveInputs.brokerPostings) {
+        if (b.txn_date <= monthEnd) zerodha += b.amount_minor;
+      }
+      const nonBrokerInvestments = p.investments_minor - zerodha;
+      let liveInvestments: number;
+      if (p.period === latestPeriod) {
+        liveInvestments = nonBrokerInvestments + liveInputs.holdingsMarketMinor + liveInputs.pendingSyncMinor;
+      } else {
+        let investedAfter = 0;
+        for (const f of liveInputs.investFlows) {
+          if (f.txn_date > monthEnd) investedAfter += -f.amount_minor;
+        }
+        liveInvestments = nonBrokerInvestments + Math.max(0, liveInputs.holdingsMarketMinor - investedAfter);
+      }
+      const liveNetWorth = (p.net_worth_minor - p.investments_minor) + liveInvestments;
+      return {
+        period: p.period, as_of: p.as_of,
+        liquid_minor: p.liquid_minor, fd_minor: p.fd_minor,
+        investments_minor: liveInvestments,
+        liabilities_minor: p.liabilities_minor,
+        net_worth_minor: liveNetWorth,
+      };
+    });
+  }, [all, liveInputs]);
+
+  const activeMonths = baseline === 'live' && liveMonths ? liveMonths : all;
+
   const visible = useMemo(() => {
     const n = RANGES.find(r => r.key === (range ?? '6M'))?.months ?? 6;
-    return all.slice(-n);
-  }, [all, range]);
+    return activeMonths.slice(-n);
+  }, [activeMonths, range]);
 
   const chartData: ChartRow[] = visible.map(p => ({
     label: periodLabel(p.period),
@@ -172,15 +329,31 @@ export default function WealthTrajectory() {
             </span>
           </p>
         </div>
-        <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Range">
-          {RANGES.map(r => (
-            <button key={r.key} type="button" onClick={() => setRange(r.key)}
-                    aria-pressed={range === r.key}
-                    className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
-                      range === r.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
-              {r.key}
-            </button>
-          ))}
+        <div className="flex flex-col items-end gap-2">
+          {baseline !== null ? (
+            <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Baseline">
+              {BASELINES.map((b) => (
+                <button key={b.key} type="button" onClick={() => setBaseline(b.key)}
+                        aria-pressed={baseline === b.key}
+                        disabled={b.key === 'live' && liveInputs === null}
+                        className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
+                          baseline === b.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white disabled:text-gray-600 disabled:hover:text-gray-600'}`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Range">
+            {RANGES.map(r => (
+              <button key={r.key} type="button" onClick={() => setRange(r.key)}
+                      aria-pressed={range === r.key}
+                      className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
+                        range === r.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
+                {r.key}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -257,7 +430,9 @@ export default function WealthTrajectory() {
       ) : null}
 
       <p className="mt-3 text-[11px] text-slate-400">
-        Month-end balances (cost basis = running sum of postings, not market value).
+        {baseline === 'live'
+          ? 'Current month uses live holdings + pending sync (excl. Zerodha ledger sink); prior months back-anchored from investment cash flows.'
+          : 'Month-end balances (cost basis = running sum of postings, not market value).'}
       </p>
     </section>
   );

@@ -6,7 +6,18 @@ import { Banner, Card, CardTitle } from '@/components/ui';
 import HoldingsDetailTable from '@/components/investments/HoldingsDetailTable';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import { getSupabase } from '@/lib/supabase';
-import type { InvestmentHoldingRow, VrAssetClass } from '@/lib/investments/types';
+import { useToday } from '@/lib/use-today';
+import { holdingsXirrBy } from '@/lib/investments/xirr';
+import type {
+  InvestmentHoldingRow,
+  InvestmentTransactionRow,
+  VrAssetClass,
+} from '@/lib/investments/types';
+
+type TxnLite = Pick<
+  InvestmentTransactionRow,
+  'portfolio_owner' | 'instrument_key' | 'txn_date' | 'amount_minor' | 'txn_type'
+>;
 
 const TAB_LABEL: Record<VrAssetClass, string> = {
   mf: 'Mutual Funds',
@@ -69,6 +80,7 @@ export default function HoldingsBrowser() {
   const params = useSearchParams();
   const [owners, setOwners] = useState<string[]>([]);
   const [rows, setRows] = useState<InvestmentHoldingRow[] | null>(null);
+  const [txnRows, setTxnRows] = useState<TxnLite[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [owner, setOwner] = useState(() => params.get('owner') ?? 'all');
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
@@ -85,7 +97,9 @@ export default function HoldingsBrowser() {
     const db = getSupabase();
     const [holdingsRes, txnsRes] = await Promise.all([
       db.from('investment_holdings').select('*').order('name'),
-      db.from('investment_transactions').select('portfolio_owner'),
+      db
+        .from('investment_transactions')
+        .select('portfolio_owner, instrument_key, txn_date, amount_minor, txn_type'),
     ]);
     if (my !== req.current) return;
     setLoadError(holdingsRes.error?.message ?? txnsRes.error?.message ?? null);
@@ -94,11 +108,11 @@ export default function HoldingsBrowser() {
       units: Number(r.units),
     }));
     setRows(hRows);
+    const tRows = (txnsRes.data as TxnLite[]) ?? [];
+    setTxnRows(tRows);
     const ownerSet = new Set<string>();
     for (const r of hRows) ownerSet.add(r.portfolio_owner);
-    for (const r of ((txnsRes.data as Pick<InvestmentHoldingRow, 'portfolio_owner'>[]) ?? [])) {
-      ownerSet.add(r.portfolio_owner);
-    }
+    for (const r of tRows) ownerSet.add(r.portfolio_owner);
     setOwners(Array.from(ownerSet).sort());
   }, []);
 
@@ -150,6 +164,14 @@ export default function HoldingsBrowser() {
   });
 
   const loading = rows === null;
+
+  // Per-holding XIRR (null until mounted or when not computable); keyed by
+  // `${portfolio_owner}|${instrument_key}` and consumed by HoldingsDetailTable.
+  const today = useToday();
+  const xirrBy =
+    rows !== null && txnRows !== null && today !== null
+      ? holdingsXirrBy(txnRows, rows, today)
+      : null;
 
   return (
     <Card>
@@ -214,6 +236,7 @@ export default function HoldingsBrowser() {
               rows={sorted}
               owner={owner}
               onSymbolSave={saveSymbol}
+              xirrBy={xirrBy ?? undefined}
             />
           </>
         )}

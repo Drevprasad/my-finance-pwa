@@ -217,8 +217,38 @@ both mutual funds, Pending Zerodha Sync wired up.
 
 **Done when:** owner browser check passes; commit `Investments: Phase 2 (…)`.
 
+### Phase 3 (WealthTrajectory coupling) — Live Portfolio toggle on the wealth chart
+**Status:** `[x] DONE` — owner browser check PASSED (Live Investments XIRR, per-holding
+XIRR, coupled WealthTrajectory, and FutureSimulator Live/Ledger toggles all good);
+commit `Investments: Phase 3 — live XIRR & coupled Live Portfolio trajectory/simulator`.
+Frontend-only, zero SQL/migration changes; `/dad`, `/lite`, bank CSV import untouched.
+
+- [x] `components/reports/WealthTrajectory.tsx`:
+  - `Live Portfolio | Ledger Only` segmented toggle in the header (mirrors
+    FutureSimulator: `aria-pressed`, `min-h-10`, `focus:ring-2 ring-blue-400/60`;
+    Live disabled + Ledger fallback when 0 priced holdings). Defaults to Live when
+    priced rows exist.
+  - Coupled trajectory (zero double-counting, no fake cliff): strip the Zerodha
+    ledger sink (`nonBroker = investments_minor − zerodhaCumulative_m` via
+    `brokerAccounts` + broker-leg postings `voided_at is null`); latest month =
+    `nonBroker + liveHoldingsMarketMinor + pendingZerodhaSyncMinor`; prior months
+    back-anchored from buy/sell cash flows after month-end
+    (`estimatedPortfolio = max(0, holdings − netInvestedAfter)`); net worth
+    recomputed `(net_worth − investments) + liveInvestments`. Headline, period
+    delta, chart series, and Asset-allocation bar all follow the toggle.
+  - Footer caption: Live mode = "Current month uses live holdings + pending sync
+    (excl. Zerodha ledger sink); prior months back-anchored from investment cash
+    flows."; Ledger mode keeps the cost-basis caption.
+- Gates (already passed): `npx tsc --noEmit` clean · `npm run lint` 19 problems
+  (13 err / 6 warn) = baseline, 0 in WealthTrajectory.tsx · `npm run build` OK
+  (14 routes).
+
+**Done when:** DONE — owner browser check passed; committed with Phase 3.
+
 ### Phase 3 — Transaction History parser + live XIRR + chart wiring
-**Status:** `[ ] PLANNED` — read-only audit done; HARD STOP awaiting owner approval.
+**Status:** `[x] DONE` — owner browser check passed (overall/per-class XIRR,
+per-holding XIRR on /investments/holdings, FutureSimulator Live Portfolio vs
+Ledger Only toggle all accurate); commit `Investments: Phase 3 — live XIRR & coupled Live Portfolio trajectory/simulator` (consolidated Phase 3 commit).
 
 - [~] Transaction-History parsing already lives in
   `lib/investments/vrExcelParser.ts` (`parseTxnHistory`, auto-routed by
@@ -228,16 +258,19 @@ both mutual funds, Pending Zerodha Sync wired up.
   rows against saved `dedup_hash` values (paginated fetch) and upserts only NEW
   rows on `(user_id, portfolio_owner, dedup_hash)` with `ignoreDuplicates: true`.
   → Phase 3 needs NO upload work; only the XIRR engine + display wiring.
-- [ ] `lib/investments/xirr.ts` — pure TS, no network/SQL. `xirrOf(flows: {date, minor}[])`
-  with Newton-Raphson + bisection fallback, plus `xirrForHoldings(row, txns, todayISO)`
-  building one holding's cash-flow set (see 3.1).
-- [ ] Portfolio summary XIRR tile in `components/investments/AssetClassCards.tsx`
-  (Overall XIRR p.a.) + per-asset-class XIRR lines on the MF / Stocks & ETFs cards.
-- [ ] Optional per-holding XIRR column on `/investments/holdings`
-  (`HoldingsDetailTable` gated by a new optional `xirrBy?: Map<string, number|null>`;
+- [~] `lib/investments/xirr.ts` — pure TS, no network/SQL. `xirrOf(flows: {date, minor}[])`
+  with Newton-Raphson + bisection fallback, plus `holdingsXirrBy` per holding and
+  `aggregateXirrMinor` overall/per-class (see 3.1).
+- [~] Portfolio summary XIRR tile in `components/investments/AssetClassCards.tsx`
+  (XIRR p.a. KPI, `lg:grid-cols-5`) + per-asset-class XIRR lines on the
+  holdings/txns cards.
+- [~] Optional per-holding XIRR column on `/investments/holdings`
+  (`HoldingsDetailTable` optional `xirrBy?: Map<string, number|null>`;
   `HoldingsBrowser` widens its `investment_transactions` select).
-- [ ] `components/reports/FutureSimulator.tsx` baseline toggle: Ledger vs Live Portfolio
-  (see 3.3) — `components/reports/WealthTrajectory.tsx` stays UNTOUCHED (cost basis).
+- [~] `components/reports/FutureSimulator.tsx` baseline toggle: `Live Portfolio |
+  Ledger Only` segmented control, option (b) formula, defaults to Live Portfolio
+  when a live baseline is computable — `components/reports/WealthTrajectory.tsx`
+  stays UNTOUCHED (cost basis).
 
 **3.1 XIRR cash-flow construction (VERIFIED inputs)**
 - Cash flows come ONLY from `investment_transactions` for the same
