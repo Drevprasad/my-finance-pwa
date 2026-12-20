@@ -7,6 +7,7 @@ const CLASS_LABEL: Record<VrAssetClass, string> = {
   mf: 'Mutual Funds',
   stock: 'Stocks & ETFs',
   sgb: 'Sovereign Gold Bonds',
+  nps: 'NPS',
 };
 
 const CLASS_ORDER: VrAssetClass[] = ['mf', 'stock', 'sgb'];

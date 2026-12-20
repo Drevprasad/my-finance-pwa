@@ -8,9 +8,12 @@ import { getSupabase } from '@/lib/supabase';
 import { formatINR, formatINRCompact, MINOR_PER_RUPEE } from '@/lib/money';
 import { addDaysISO, startOfMonthISO } from '@/lib/dates';
 import { useToday } from '@/lib/use-today';
-import { brokerAccounts } from '@/lib/investments/broker';
 import { pricedMarketMinor } from '@/lib/investments/xirr';
-import type { InvestmentHoldingRow } from '@/lib/investments/types';
+import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
+import {
+  hasMainLedger, matchesOwnerBroker, ownerLabel, type ScopeOwner,
+} from '@/lib/investments/owners';
+import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 import type { DashboardSummary, NetWorthPoint, NetWorthTrajectory, SummaryPeriod } from '@/lib/types';
 
 type Horizon = 1 | 3 | 5 | 10 | 15;
@@ -39,7 +42,8 @@ const BASELINES: { key: Baseline; label: string }[] = [
 const SLIDER_MAX_RUPEES = 200000;   // ₹2,00,000 per month
 const SLIDER_STEP_RUPEES = 1000;    // ₹1,000
 const SEED_STEP_MINOR = 500 * MINOR_PER_RUPEE; // round to nearest ₹500
-const FALLBACK_SEED_MINOR = 25000 * MINOR_PER_RUPEE; // ₹25,000 default
+const FALLBACK_SEED_MINOR = 25000 * MINOR_PER_RUPEE; // ₹25,000 default (family / ledger-linked)
+const STANDALONE_FALLBACK_SEED_MINOR = 10000 * MINOR_PER_RUPEE; // ₹10,000 default (standalone owners)
 
 // Palette (docs/DESIGN_MASTER.md): slate corpus, blue SIPs, emerald gains.
 const COLORS = {
@@ -221,8 +225,15 @@ function SliderRow({ label, value, suffix, min, max, step, display, onChange }: 
  * Chart modes: "Wealth Anatomy" stacks corpus + SIPs + clamped gains;
  * "Scenario Cone" fans Bear (max(2, r−4)%) / Base (r%) / Bull (r+3%) trajectories.
  * Milestone ETAs and the compounding-inflection callout update live with the sliders.
+ *
+ * Phase 5 (owner scoping, zero SQL): `owner` is the active `?owner=` scope —
+ * 'all' (Family) keeps the family-wide ledger baseline, all owners' holdings and
+ * the dashboard_summary seed; a ledger-linked individual scopes holdings/broker
+ * sinks to that owner; a standalone owner (`hasMainLedger: false`) starts from
+ * its OWN live holdings only (zero main-ledger cash), seeds the monthly SIP
+ * from its own investment inflows, and hides the "Ledger Only" toggle.
  */
-export default function FutureSimulator() {
+export default function FutureSimulator({ owner = 'all' }: { owner?: ScopeOwner }) {
   const today = useToday();
   const [ledgerStartMinor, setLedgerStartMinor] = useState<number | null>(null); // null until loaded
   const [liveStartMinor, setLiveStartMinor] = useState<number | null>(null); // null until loaded or uncomputable
@@ -244,119 +255,174 @@ export default function FutureSimulator() {
     let cancelled = false;
     void (async () => {
       const db = getSupabase();
+      const ledgerLinked = hasMainLedger(owner);
       const range = trailing3Range(today);
-      const [trajRes, sumRes] = await Promise.all([
-        db.rpc('net_worth_trajectory', { p_months: 1 }),
-        range
-          ? db.rpc('dashboard_summary', { p_ranges: [range], p_account_ids: null, p_category_ids: null })
-          : Promise.resolve({ data: null, error: null }),
-      ]);
-      if (cancelled) return;
-      if (trajRes.error) { setFailed(true); return; }
-      const months = ((trajRes.data as NetWorthTrajectory | null)?.months ?? []) as NetWorthPoint[];
-      if (months.length === 0) { setFailed(true); return; }
-      const ledgerStart = months[months.length - 1].net_worth_minor;
-      setLedgerStartMinor(ledgerStart);
-
-      // Live-baseline inputs (owner decision 4: match ALL active `subtype =
-      // 'investment'` /zerodha/i accounts, ignore /bhishi/i, never LIMIT 1).
-      // Option (b), zero SQL:
-      //   liveStart = ledgerStart − broker cash + priced live-holdings market
-      //             + pending Zerodha Sync broker-leg postings after the latest
-      //             holdings snapshot date.
+      let ledgerStart: number | null = null;
       let liveStart: number | null = null;
-      try {
-        const [accRes, holdRes] = await Promise.all([
-          db.from('accounts').select('id,name,subtype,is_active'),
-          db.from('investment_holdings').select('*'),
+
+      if (ledgerLinked) {
+        // Ledger-linked scope: ledger baseline from net_worth_trajectory(1).
+        // Family additionally seeds from the trailing-3-complete-months average
+        // net cash flow via dashboard_summary; individuals seed from their own
+        // investment inflows below.
+        const [trajRes, sumRes] = await Promise.all([
+          db.rpc('net_worth_trajectory', { p_months: 1 }),
+          owner === 'all' && range
+            ? db.rpc('dashboard_summary', { p_ranges: [range], p_account_ids: null, p_category_ids: null })
+            : Promise.resolve({ data: null, error: null }),
         ]);
         if (cancelled) return;
-        const hRows = ((holdRes.data as InvestmentHoldingRow[]) ?? []).map((r) => ({
-          ...r,
-          units: Number(r.units),
-        }));
-        if (!accRes.error && !holdRes.error && hRows.length > 0) {
-          const brokers = brokerAccounts(
-            (accRes.data ?? []) as {
-              id: number; name: string; subtype?: string | null; is_active?: boolean | null;
-            }[],
-          );
-          const liveMarket = hRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
-          let asOf: string | null = null;
-          for (const r of hRows) {
-            const d = r.holdings_as_of_date;
-            if (d !== null && (asOf === null || d > asOf)) asOf = d;
+        if (trajRes.error) { setFailed(true); return; }
+        const months = ((trajRes.data as NetWorthTrajectory | null)?.months ?? []) as NetWorthPoint[];
+        if (months.length === 0) { setFailed(true); return; }
+        ledgerStart = months[months.length - 1].net_worth_minor;
+        setLedgerStartMinor(ledgerStart);
+
+        if (owner === 'all') {
+          // Trailing-3-month average net cash flow → round to nearest ₹500, clamp ≥ 0.
+          const byMonth = new Map<string, number>();
+          for (const p of ((sumRes.data as DashboardSummary | null)?.by_period ?? []) as SummaryPeriod[]) {
+            const key = p.period.slice(0, 7);
+            byMonth.set(key, (byMonth.get(key) ?? 0) + p.income_minor - p.expense_minor);
           }
-          // Pending Zerodha Sync: signed broker-leg postings after the snapshot.
-          let pending = 0;
-          if (asOf !== null && brokers.length > 0) {
-            const results = await Promise.all(brokers.map((b) =>
-              db.from('transactions')
-                .select('id, broker_postings:postings!inner(id, account_id, amount_minor)')
-                .is('voided_at', null)
-                .gt('txn_date', asOf as string)
-                .eq('broker_postings.account_id', b.id),
-            ));
-            if (cancelled) return;
-            const brokerIds = new Set(brokers.map((b) => b.id));
-            const seen = new Set<number>();
-            for (const res of results) {
-              for (const txn of (res.data ?? []) as {
-                id: number;
-                broker_postings: { id: number; account_id: number; amount_minor: number }[];
-              }[]) {
-                if (seen.has(txn.id)) continue;
-                seen.add(txn.id);
-                pending += (txn.broker_postings ?? [])
-                  .filter((p) => brokerIds.has(p.account_id))
-                  .reduce((a, p) => a + p.amount_minor, 0);
-              }
-            }
+          let n = 0;
+          let total = 0;
+          for (const v of byMonth.values()) { n += 1; total += v; }
+          if (n > 0 && total > 0) {
+            const rounded = Math.max(0, Math.round(total / n / SEED_STEP_MINOR) * SEED_STEP_MINOR);
+            const seed = rounded > 0 ? rounded : FALLBACK_SEED_MINOR;
+            setSeededMonthly(seed);
+            setMonthlyRupees(seed / MINOR_PER_RUPEE);
+            setSeedMonths(n);
+          } else {
+            setSeededMonthly(FALLBACK_SEED_MINOR);
+            setMonthlyRupees(FALLBACK_SEED_MINOR / MINOR_PER_RUPEE);
+            setSeedMonths(0);
           }
-          let brokerCash = 0;
-          if (brokers.length > 0) {
-            const balRes = await db
-              .from('account_balances')
-              .select('id,balance_minor')
-              .in('id', brokers.map((b) => b.id));
-            if (cancelled) return;
-            if (!balRes.error) {
-              brokerCash = ((balRes.data ?? []) as { id: number; balance_minor: number }[])
-                .reduce((a, r) => a + r.balance_minor, 0);
-            }
-          }
-          liveStart = ledgerStart - brokerCash + liveMarket + pending;
         }
-      } catch {
-        // Any failure keeps the ledger-only baseline available.
+      }
+
+      // Owner-scoped live inputs (client-side filtering, zero SQL): holdings and
+      // investment transactions filtered by `portfolio_owner`; broker accounts
+      // matched via owners.ts `matchesOwnerBroker` (owner decision 4: ALL active
+      // `subtype = 'investment'` matches, ignore /bhishi/i, never LIMIT 1).
+      const [accRes, holdRes, txnRes] = await Promise.all([
+        db.from('accounts').select('id,name,subtype,is_active'),
+        fetchAllInvestmentRows<InvestmentHoldingRow>('investment_holdings', '*'),
+        fetchAllInvestmentRows<InvestmentTransactionRow>(
+          'investment_transactions',
+          'txn_date,amount_minor,txn_type,portfolio_owner',
+        ),
+      ]);
+      if (cancelled) return;
+      let hRows = holdRes.rows.map((r) => ({
+        ...r,
+        units: Number(r.units),
+      }));
+      let tRows = txnRes.rows;
+      if (owner !== 'all') {
+        hRows = hRows.filter(r => r.portfolio_owner === owner);
+        tRows = tRows.filter(t => t.portfolio_owner === owner);
+      }
+      const brokers = ((accRes.data ?? []) as {
+        id: number; name: string; subtype?: string | null; is_active?: boolean | null;
+      }[]).filter(a => a.is_active !== false && matchesOwnerBroker(a, owner));
+
+      // Individual owners: seed the monthly SIP from their OWN investment
+      // inflows — mean monthly buy outflow across the trailing 3 complete months
+      // (round to nearest ₹500), with the scope-appropriate fallback.
+      if (owner !== 'all') {
+        const byMonth = new Map<string, number>();
+        if (range) {
+          for (const t of tRows) {
+            if (t.txn_type === 'buy' && t.txn_date >= range.from && t.txn_date <= range.to) {
+              const key = t.txn_date.slice(0, 7);
+              byMonth.set(key, (byMonth.get(key) ?? 0) + -t.amount_minor);
+            }
+          }
+        }
+        let n = 0;
+        let total = 0;
+        for (const v of byMonth.values()) { n += 1; total += v; }
+        const fallback = ledgerLinked ? FALLBACK_SEED_MINOR : STANDALONE_FALLBACK_SEED_MINOR;
+        if (n > 0 && total > 0) {
+          const rounded = Math.max(0, Math.round(total / n / SEED_STEP_MINOR) * SEED_STEP_MINOR);
+          const seed = rounded > 0 ? rounded : fallback;
+          setSeededMonthly(seed);
+          setMonthlyRupees(seed / MINOR_PER_RUPEE);
+          setSeedMonths(n);
+        } else {
+          setSeededMonthly(fallback);
+          setMonthlyRupees(fallback / MINOR_PER_RUPEE);
+          setSeedMonths(0);
+        }
+      }
+
+      if (!accRes.error && !holdRes.error && hRows.length > 0) {
+        // Option (b), zero SQL:
+        //   ledger-linked: liveStart = ledgerStart − broker cash + priced live
+        //                    holdings + pending broker sync after the latest
+        //                    holdings snapshot; standalone: live holdings only
+        //                    (ZERO main-ledger cash — no ledger subtraction).
+        const liveMarket = hRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
+        let asOf: string | null = null;
+        for (const r of hRows) {
+          const d = r.holdings_as_of_date;
+          if (d !== null && (asOf === null || d > asOf)) asOf = d;
+        }
+        // Pending broker sync: signed broker-leg postings after the snapshot.
+        let pending = 0;
+        if (asOf !== null && brokers.length > 0) {
+          const results = await Promise.all(brokers.map((b) =>
+            db.from('transactions')
+              .select('id, broker_postings:postings!inner(id, account_id, amount_minor)')
+              .is('voided_at', null)
+              .gt('txn_date', asOf as string)
+              .eq('broker_postings.account_id', b.id),
+          ));
+          if (cancelled) return;
+          const brokerIds = new Set(brokers.map((b) => b.id));
+          const seen = new Set<number>();
+          for (const res of results) {
+            for (const txn of (res.data ?? []) as {
+              id: number;
+              broker_postings: { id: number; account_id: number; amount_minor: number }[];
+            }[]) {
+              if (seen.has(txn.id)) continue;
+              seen.add(txn.id);
+              pending += (txn.broker_postings ?? [])
+                .filter((p) => brokerIds.has(p.account_id))
+                .reduce((a, p) => a + p.amount_minor, 0);
+            }
+          }
+        }
+        let brokerCash = 0;
+        if (ledgerLinked && brokers.length > 0) {
+          const balRes = await db
+            .from('account_balances')
+            .select('id,balance_minor')
+            .in('id', brokers.map((b) => b.id));
+          if (cancelled) return;
+          if (!balRes.error) {
+            brokerCash = ((balRes.data ?? []) as { id: number; balance_minor: number }[])
+              .reduce((a, r) => a + r.balance_minor, 0);
+          }
+        }
+        liveStart = (ledgerLinked && ledgerStart !== null ? ledgerStart - brokerCash : 0)
+          + liveMarket + pending;
       }
       if (cancelled) return;
-      setLiveStartMinor(liveStart);
-      setBaseline(liveStart !== null ? 'live' : 'ledger');
-
-      // Trailing-3-month average net cash flow → round to nearest ₹500, clamp ≥ 0.
-      const byMonth = new Map<string, number>();
-      for (const p of ((sumRes.data as DashboardSummary | null)?.by_period ?? []) as SummaryPeriod[]) {
-        const key = p.period.slice(0, 7);
-        byMonth.set(key, (byMonth.get(key) ?? 0) + p.income_minor - p.expense_minor);
-      }
-      let n = 0;
-      let total = 0;
-      for (const v of byMonth.values()) { n += 1; total += v; }
-      if (n > 0 && total > 0) {
-        const rounded = Math.max(0, Math.round(total / n / SEED_STEP_MINOR) * SEED_STEP_MINOR);
-        const seed = rounded > 0 ? rounded : FALLBACK_SEED_MINOR;
-        setSeededMonthly(seed);
-        setMonthlyRupees(seed / MINOR_PER_RUPEE);
-        setSeedMonths(n);
+      if (!ledgerLinked && liveStart === null) {
+        // Standalone owner with no holdings rows yet: start from ₹0 (SIP-only).
+        setLiveStartMinor(0);
+        setBaseline('live');
       } else {
-        setSeededMonthly(FALLBACK_SEED_MINOR);
-        setMonthlyRupees(FALLBACK_SEED_MINOR / MINOR_PER_RUPEE);
-        setSeedMonths(0);
+        setLiveStartMinor(liveStart);
+        setBaseline(liveStart !== null ? 'live' : 'ledger');
       }
     })();
     return () => { cancelled = true; };
-  }, [today]);
+  }, [today, owner]);
 
   const monthlyMinor = monthlyRupees * MINOR_PER_RUPEE;
 
@@ -471,11 +537,17 @@ export default function FutureSimulator() {
               sync included.
             </p>
           ) : null}
+          {owner !== 'all' && !hasMainLedger(owner) ? (
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Portfolio trajectory for {ownerLabel(owner)} — investment holdings &amp; cash
+              flows.
+            </p>
+          ) : null}
         </div>
         <div className="flex flex-col items-end gap-2">
           {baseline !== null ? (
             <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Baseline">
-              {BASELINES.map((b) => (
+              {BASELINES.filter(b => hasMainLedger(owner) || b.key === 'live').map((b) => (
                 <button key={b.key} type="button" onClick={() => setBaseline(b.key)}
                         aria-pressed={baseline === b.key}
                         disabled={b.key === 'live' && liveStartMinor === null}
@@ -529,7 +601,7 @@ export default function FutureSimulator() {
             <p className="mt-1 text-[11px] text-slate-400">
               {seedMonths > 0
                 ? `Seeded from your ${seedMonths}-mo avg net cash flow (editable)`
-                : 'Default ₹25,000 placeholder (editable)'}
+                : `Default ${formatINR(seededMonthly)} placeholder (editable)`}
             </p>
           </div>
 

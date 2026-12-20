@@ -6,8 +6,9 @@
  * as the signed-in user (no service-role key anywhere).
  *
  * Writes go ONLY to public.investment_holdings — never transactions/postings.
- * Zero schema changes: `price_source` already permits 'amfi' | 'yahoo'
- * (supabase/migrations/20261220_investment_holdings.sql:36-38).
+ * Zero schema changes: `price_source` permits 'vr_snapshot' | 'amfi' | 'yahoo'
+ * (supabase/migrations/20261220_investment_holdings.sql:36-38) plus 'npsnav'
+ * (supabase/migrations/20261227_add_nps_asset_class.sql).
  *
  * Sources (owner decisions 2 & 3):
  *   mf    -> AMFI NAV feed, matched on BOTH ISIN columns vs instrument_key.
@@ -16,7 +17,12 @@
  *            search on the ISIN, then the cleaned name, then the name with the
  *            legal suffix stripped. Every resolved ticker is persisted to
  *            `symbol` immediately, so later refreshes skip the lookup.
- *   sgb   -> untouched (snapshot fallback), reported in `skipped`.
+ *   nps   -> npsnav.in `/api/latest` (ONE request for the whole refresh),
+ *            matched on the PFRDA scheme code held in `symbol`, falling back
+ *            to a normalised scheme name. Recorded as price_source 'npsnav'.
+ *   sgb   -> untouched: left on their stored snapshot price, counted in
+ *            `unchanged` (NEVER in `unresolved`, so SGBs never trigger the
+ *            amber "some holdings unresolved" banner) and reported in `skipped`.
  * A miss never overwrites a valid snapshot price with 0/null — the row is left
  * alone and reported in `unresolved`. Upstream HTTP problems are pushed once,
  * concisely, into `errors`.
@@ -32,9 +38,11 @@ import {
 } from '@/lib/investments/nseSymbols';
 import {
   fetchAmfiNav,
+  fetchNpsLatestNav,
   fetchNseEquitySymbols,
   fetchYahooQuote,
   mapLimit,
+  normalizeSchemeName,
   searchNseSymbol,
 } from '@/lib/investments/livePrices';
 
@@ -51,7 +59,7 @@ export interface RefreshResult {
   unresolved: { instrument_key: string; name: string; asset_class: string; reason: string }[];
   resolvedSymbols: { instrument_key: string; symbol: string }[];
   skipped: number;
-  priceAsOf: { amfi: string | null; yahoo: string | null };
+  priceAsOf: { amfi: string | null; yahoo: string | null; nps: string | null };
   errors: string[];
 }
 
@@ -62,7 +70,7 @@ interface PendingWrite {
   symbol?: string;
   price_minor?: number;
   price_as_of?: string | null;
-  price_source?: 'amfi' | 'yahoo';
+  price_source?: 'amfi' | 'yahoo' | 'npsnav';
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -250,7 +258,61 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     patch.price_source = 'yahoo';
   }
 
+  // --- NPS: ONE npsnav.in request, matched on the PFRDA scheme code ---------
+  // `symbol` holds the PFRDA Scheme ID (e.g. SM008001) written by the NPS
+  // holdings parser; a name match is the fallback for rows uploaded before
+  // `symbol` existed. A miss leaves the stored snapshot alone (unresolved).
+  const npsRows = rows.filter((r) => r.asset_class === 'nps');
+  let npsAsOf: string | null = null;
+  if (npsRows.length > 0) {
+    try {
+      const index = await fetchNpsLatestNav();
+      npsAsOf = index.asOf;
+      for (const row of npsRows) {
+        const code = row.symbol ? String(row.symbol).trim().toUpperCase() : null;
+        const entry =
+          (code ? index.bySchemeId.get(code) ?? null : null) ??
+          index.byName.get(normalizeSchemeName(row.name)) ??
+          null;
+        if (!entry) {
+          unresolved.push({
+            instrument_key: row.instrument_key,
+            name: row.name,
+            asset_class: row.asset_class,
+            reason: 'scheme not in the NPS NAV feed',
+          });
+          continue;
+        }
+        const asOfDate = entry.date ?? row.price_as_of;
+        if (row.price_minor === entry.navMinor && row.price_as_of === asOfDate) {
+          continue;
+        }
+        // Same time guard as the other feeds: never downgrade a newer snapshot.
+        if (
+          row.price_as_of !== null &&
+          asOfDate !== null &&
+          row.price_as_of > asOfDate &&
+          row.price_minor !== null
+        ) {
+          continue;
+        }
+        const patch = touch(row);
+        patch.price_minor = entry.navMinor;
+        patch.price_as_of = asOfDate;
+        patch.price_source = 'npsnav';
+        if (entry.schemeId && entry.schemeId !== row.symbol) {
+          // Persist the scheme code so the next refresh takes the fast path.
+          patch.symbol = entry.schemeId;
+        }
+      }
+    } catch (err) {
+      errors.push(`NPS: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   // --- SGBs: untouched by design (owner decision 3) -------------------------
+  // Left on their stored snapshot price; counted as `unchanged` in the tally
+  // below and reported here as `skipped`.
   const skipped = rows.filter((r) => r.asset_class === 'sgb').length;
 
   const stampedAt = new Date().toISOString();
@@ -276,6 +338,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   let updated = 0;
   let unchanged = 0;
   for (const row of rows) {
+    // SGBs are priced from their stored snapshot, so they can never be
+    // `unresolved` — an amber warning banner must not be raised for them. This
+    // also keeps the buckets disjoint even when an SGB shares an instrument_key
+    // with an unresolved stock.
+    if (row.asset_class === 'sgb') {
+      unchanged += 1;
+      continue;
+    }
     if (unresolvedIds.has(String(row.instrument_key))) continue;
     if (writtenIds.has(row.id)) updated += 1;
     else unchanged += 1;
@@ -289,7 +359,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     unresolved,
     resolvedSymbols,
     skipped,
-    priceAsOf: { amfi: amfiAsOf, yahoo: yahooAsOf },
+    priceAsOf: { amfi: amfiAsOf, yahoo: yahooAsOf, nps: npsAsOf },
     errors,
   };
   return NextResponse.json(result);

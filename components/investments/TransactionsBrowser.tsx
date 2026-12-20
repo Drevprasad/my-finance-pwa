@@ -6,15 +6,16 @@ import { Banner, Card, CardTitle } from '@/components/ui';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import TransactionsTable from '@/components/investments/TransactionsTable';
-import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow, VrAssetClass } from '@/lib/investments/types';
+import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 
 const TAB_LABEL: Record<VrAssetClass, string> = {
   mf: 'Mutual Funds',
   stock: 'Stocks & ETFs',
   sgb: 'SGBs',
+  nps: 'NPS',
 };
-const TAB_ORDER: VrAssetClass[] = ['mf', 'stock', 'sgb'];
+const TAB_ORDER: VrAssetClass[] = ['mf', 'stock', 'sgb', 'nps'];
 
 const TAB_CLS = {
   active: 'bg-blue-600 text-white',
@@ -42,7 +43,7 @@ export default function TransactionsBrowser() {
   const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
     const a = params.get('asset');
-    return a === 'stock' || a === 'sgb' ? (a as VrAssetClass) : 'mf';
+    return a === 'stock' || a === 'sgb' || a === 'nps' ? (a as VrAssetClass) : 'mf';
   });
   const req = useRef(0);
   // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family),
@@ -62,19 +63,18 @@ export default function TransactionsBrowser() {
 
   const load = useCallback(async () => {
     const my = ++req.current;
-    const db = getSupabase();
+    // Paginated fetch (1000-row PostgREST cap; the table already has >1000 rows).
     const [rowsRes, holdingsRes] = await Promise.all([
-      db.from('investment_transactions').select('*').order('txn_date'),
-      db.from('investment_holdings').select('portfolio_owner'),
+      fetchAllInvestmentRows<InvestmentTransactionRow>('investment_transactions', '*', 'txn_date'),
+      fetchAllInvestmentRows<Pick<InvestmentHoldingRow, 'portfolio_owner'>>('investment_holdings', 'portfolio_owner'),
     ]);
     if (my !== req.current) return;
-    setLoadError(rowsRes.error?.message ?? holdingsRes.error?.message ?? null);
-    const tRows = ((rowsRes.data as InvestmentTransactionRow[]) ?? []);
-    setRows(tRows);
+    setLoadError(rowsRes.error ?? holdingsRes.error);
+    setRows(rowsRes.rows);
     const ownerSet = new Set<string>();
-    for (const r of tRows) ownerSet.add(r.portfolio_owner);
+    for (const r of rowsRes.rows) ownerSet.add(r.portfolio_owner);
     const countsByOwner: Record<string, number> = {};
-    for (const r of ((holdingsRes.data as Pick<InvestmentHoldingRow, 'portfolio_owner'>[]) ?? [])) {
+    for (const r of holdingsRes.rows) {
       ownerSet.add(r.portfolio_owner);
       countsByOwner[r.portfolio_owner] = (countsByOwner[r.portfolio_owner] ?? 0) + 1;
     }

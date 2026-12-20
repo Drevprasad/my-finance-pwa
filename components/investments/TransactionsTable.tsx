@@ -6,6 +6,7 @@ import { formatINR, formatINRSigned } from '@/lib/money';
 import type { InvestmentTransactionRow, VrAssetClass, VrTxnType } from '@/lib/investments/types';
 
 const PAGE_SIZE = 50;
+const PAGE_SIZES = [50, 100, 250] as const;
 
 const TYPE_LABEL: Record<VrTxnType, string> = {
   buy: 'Buy',
@@ -15,12 +16,14 @@ const TYPE_LABEL: Record<VrTxnType, string> = {
   dividend: 'Dividend',
   demerger_in: 'Demerger In',
   demerger_out: 'Demerger Out',
+  expense: 'Expense',
 };
 
 const CLASS_BADGE: Record<string, string> = {
   mf: 'MF',
   stock: 'Stock',
   sgb: 'SGB',
+  nps: 'NPS',
 };
 
 type TypeGroup = 'buy' | 'sell' | 'dividend' | 'other';
@@ -47,8 +50,8 @@ function labelOf(owner: string): string {
 /**
  * Read-only, owner-filtered browse of stored investment_transactions rows.
  * Compact filter bar (type + search by name or ISIN), date-desc table with
- * "Show 50 more" pagination so 600+ rows render smoothly. Units & Price
- * columns hide on narrow screens.
+ * page-based pagination (50/100/250 per page, Prev/Next) so 1,500+ rows
+ * render smoothly. Units & Price columns hide on narrow screens.
  *
  * Asset filtering is controlled externally by the page-level asset tabs
  * (`asset` prop — when given, the redundant "All assets" dropdown is hidden).
@@ -67,7 +70,8 @@ export default function TransactionsTable({
   const effectiveAsset = asset ?? internalAsset;
   const [type, setType] = useState('all');
   const [query, setQuery] = useState('');
-  const [shown, setShown] = useState(PAGE_SIZE);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [page, setPage] = useState(1);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -85,7 +89,11 @@ export default function TransactionsTable({
       );
   }, [rows, owner, effectiveAsset, type, query]);
 
-  const visible = filtered.slice(0, shown);
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const start = (safePage - 1) * pageSize;
+  const visible = filtered.slice(start, start + pageSize);
+  const end = Math.min(start + pageSize, filtered.length);
 
   return (
     <div className="space-y-3">
@@ -97,7 +105,7 @@ export default function TransactionsTable({
             value={internalAsset}
             onChange={(e) => {
               setInternalAsset(e.target.value);
-              setShown(PAGE_SIZE);
+              setPage(1);
             }}
           >
             <option value="all">All assets</option>
@@ -111,7 +119,7 @@ export default function TransactionsTable({
           value={type}
           onChange={(e) => {
             setType(e.target.value);
-            setShown(PAGE_SIZE);
+            setPage(1);
           }}
         >
           <option value="all">All types</option>
@@ -128,7 +136,7 @@ export default function TransactionsTable({
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
-            setShown(PAGE_SIZE);
+            setPage(1);
           }}
         />
         <span className="text-xs tabular text-slate-400">
@@ -189,10 +197,48 @@ export default function TransactionsTable({
         </div>
       )}
 
-      {shown < filtered.length ? (
-        <button type="button" className={btn('neutral')} onClick={() => setShown((n) => n + PAGE_SIZE)}>
-          Show 50 more
-        </button>
+      {filtered.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <span className="text-xs tabular text-slate-400">
+            Showing {start + 1}–{end} of {filtered.length}
+          </span>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label="Rows per page"
+              className={selectCls}
+              value={pageSize}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value));
+                setPage(1);
+              }}
+            >
+              {PAGE_SIZES.map((n) => (
+                <option key={n} value={n}>
+                  {n} / page
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={btn('neutral')}
+              disabled={safePage <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+            >
+              Prev
+            </button>
+            <span className="text-xs tabular text-slate-400">
+              Page {safePage} of {pageCount}
+            </span>
+            <button
+              type="button"
+              className={btn('neutral')}
+              disabled={safePage >= pageCount}
+              onClick={() => setPage((p) => Math.min(pageCount, p + 1))}
+            >
+              Next
+            </button>
+          </div>
+        </div>
       ) : null}
     </div>
   );

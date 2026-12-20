@@ -46,6 +46,11 @@ const norm = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim()
  * to the whole cell, so a data row whose instrument name merely contains
  * "ETF" (or "SIF") never re-keys the active section. The trailing "As of …"
  * part of the title cell is stripped before matching.
+ *
+ * Phase 7A adds the NPS section ("NPS", "National Pension Scheme", …), whose
+ * header row is Scheme Name / Permanent Retirement A/c No. / Units held /
+ * Invested Amount / Market Value / Portfolio Weight / Total Return* / XIRR /
+ * NAV / Scheme ID.
  */
 function sectionTitleOf(cells: string[]): VrAssetClass | null {
   const first = norm(cells[0] ?? '')
@@ -56,7 +61,28 @@ function sectionTitleOf(cells: string[]): VrAssetClass | null {
   if (/^(sovereign gold bonds?|sgbs?)$/.test(first)) return 'sgb';
   if (/^(stocks?|stocks\s*[&and]\s*etfs?|etfs?)$/.test(first)) return 'stock';
   if (/^(mutual funds?|mutual funds\s*\/\s*sifs?|sifs?)$/.test(first)) return 'mf';
+  if (/^(nps|nps\s+schemes?|national\s+pension\s+schemes?|pension\s+schemes?|nps\s+pension)$/.test(first)) {
+    return 'nps';
+  }
   return null;
+}
+
+/**
+ * PRAN -> clean digits-only string ("'123456789012", "123456789012.0",
+ * "123 456 789 012" all become "123456789012"). null when nothing numeric.
+ */
+export function pranOf(raw: unknown): string | null {
+  const digits = String(raw ?? '').replace(/[^0-9]/g, '');
+  return digits ? digits : null;
+}
+
+/** Section-level PRAN text, e.g. "Permanent Retirement A/c No. 123456789012". */
+function pranLineOf(text: string): string | null {
+  const labelled =
+    /permanent\s+retirement\s+(?:a\/c|account|ac)?\s*(?:no\.?\s*)?[:\-]?\s*([0-9][0-9 ]{6,20})/i.exec(text);
+  if (labelled) return pranOf(labelled[1]);
+  const short = /\bpran\s*[:\-]?\s*([0-9]{6,20})/i.exec(text);
+  return short ? pranOf(short[1]) : null;
 }
 
 /**
@@ -84,11 +110,16 @@ interface ColMap {
   folio: number;
   category: number;
   maturity: number;
+  /** Phase 7A (NPS): PFRDA "Scheme ID" / "Scheme Code" (e.g. SM008001). */
+  schemeId: number;
+  /** Phase 7A (NPS): "Permanent Retirement A/c No." column. */
+  pran: number;
 }
 
 const EMPTY_COL: ColMap = {
   name: -1, units: -1, nav: -1, invested: -1, value: -1, pnl: -1,
   isin: -1, symbol: -1, folio: -1, category: -1, maturity: -1,
+  schemeId: -1, pran: -1,
 };
 
 /**
@@ -111,6 +142,10 @@ function matchHeader(cells: string[]): ColMap | null {
     // Standalone "folio" only — Portfolio Weight (1.19%) never becomes a folio.
     else if (/\bfolio\b/i.test(h) && !/portfolio|weight|%/i.test(h)) m.folio = i;
     else if (key.startsWith('symbol') || key === 'ticker') m.symbol = i;
+    // Phase 7A (NPS) identifiers, checked before the generic name match.
+    else if (key === 'schemeid' || key === 'schemecode' || key === 'pfrdaschemeid') m.schemeId = i;
+    else if (key === 'pran' || key.startsWith('permanentretirement')) m.pran = i;
+    else if (key.startsWith('totalreturn')) m.pnl = i;
     else if (key === 'schemecategory' || key === 'subindustry' || key === 'category') m.category = i;
     else if (key.includes('maturity')) m.maturity = i;
     else if (
@@ -212,6 +247,8 @@ function parseHoldings(
   let dupCount = 0;
   let owner: string | null = null;
   let asOf: string | null = null;
+  // Phase 7A: PRAN (12 digits) from an NPS section, "Permanent Retirement A/c No.".
+  let pran: string | null = null;
   // Per-section "... Total" rows are collected so the statement total sums
   // every section (MF Total + Stocks & ETFs Total + SGBs Total) instead of
   // keeping only whichever section was scanned last.
@@ -258,6 +295,20 @@ function parseHoldings(
         }
       }
 
+      // Phase 7A: section-level PRAN text (not a table cell), e.g.
+      // "Permanent Retirement A/c No. 123456789012". Keep the first one seen.
+      if (!pran && /nps|permanent retirement/i.test(joined)) {
+        const pr = pranLineOf(joined);
+        if (pr) {
+          pran = pr;
+          // Also adopt it as the active section's PRAN column.
+          if (col && col.pran < 0) {
+            const idx = cells.findIndex((c) => c !== pr && pr === pranOf(c));
+            if (idx >= 0) col.pran = idx;
+          }
+        }
+      }
+
       const sec = sectionTitleOf(cells);
       if (sec) {
         section = sec;
@@ -299,8 +350,16 @@ function parseHoldings(
 
       const isin = col.isin >= 0 ? cells[col.isin] : '';
       const symbol = col.symbol >= 0 ? cells[col.symbol] : '';
+      // Phase 7A (NPS): PFRDA scheme id + per-row PRAN column.
+      const schemeId = col.schemeId >= 0 ? norm(cells[col.schemeId]) : '';
+      const rowPran = col.pran >= 0 ? pranOf(cells[col.pran]) : null;
+      if (section === 'nps' && rowPran && !pran) pran = rowPran;
       let instrument_key: string;
-      if (isin) instrument_key = norm(isin).toUpperCase();
+      if (section === 'nps') {
+        // The PFRDA Scheme ID (e.g. SM008001) is the stable NPS identity.
+        if (schemeId) instrument_key = schemeId.toUpperCase();
+        else instrument_key = `nps:${name.toUpperCase()}`;
+      } else if (isin) instrument_key = norm(isin).toUpperCase();
       else if (symbol) instrument_key = norm(symbol).toUpperCase();
       else instrument_key = `${section}:${name.toUpperCase()}`;
 
@@ -323,8 +382,11 @@ function parseHoldings(
         instrument_key,
         name,
         asset_class: section,
-        folio: folioOf(cells, col.folio),
-        symbol: symbol || null,
+        folio:
+          section === 'nps'
+            ? (rowPran ?? folioOf(cells, col.folio) ?? pran)
+            : folioOf(cells, col.folio),
+        symbol: section === 'nps' ? schemeId || null : symbol || null,
         category: col.category >= 0 && cells[col.category] ? cells[col.category] : null,
         units,
         avg_cost_minor: invested !== null && units > 0 ? Math.round(invested / units) : null,
@@ -333,6 +395,9 @@ function parseHoldings(
         market_value_minor:
           value ?? (nav !== null && units > 0 ? Math.round(nav * units) : null),
         unrealised_minor: pnl ?? (value !== null && invested !== null ? value - invested : null),
+        // The NPS section carries no per-scheme date; the statement's own
+        // "as on" date is the price date.
+        ...(section === 'nps' ? { price_as_of: asOf } : {}),
       });
     }
   }
@@ -379,6 +444,8 @@ function parseHoldings(
     totals,
     warnings,
     fileName,
+    // Phase 7A: PRAN when an NPS section exposed one, else null.
+    pran,
   };
 }
 
@@ -452,7 +519,8 @@ function txnTypeOf(raw: string): VrTxnType | null {
 }
 
 /** FNV-1a 32-bit → 8-hex-char string (deterministic dedup component). */
-function fnv1a(s: string): string {
+/** FNV-1a -> 8 hex chars. Exported so lib/investments/npsCsvParser.ts reuses it. */
+export function fnv1a(s: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
     h ^= s.charCodeAt(i);
@@ -469,7 +537,7 @@ function parseTxnHistory(
   const warnings: string[] = [];
   const rows: VrTxnRow[] = [];
   const counts: Record<VrTxnType, number> = {
-    buy: 0, sell: 0, bonus: 0, split: 0, dividend: 0, demerger_in: 0, demerger_out: 0,
+    buy: 0, sell: 0, bonus: 0, split: 0, dividend: 0, demerger_in: 0, demerger_out: 0, expense: 0,
   };
   const seenBase = new Map<string, number>();
   let owner: string | null = null;

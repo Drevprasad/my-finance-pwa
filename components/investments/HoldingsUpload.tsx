@@ -3,8 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Banner, btn, inputCls } from '@/components/ui';
 import { formatINR, formatINRSigned } from '@/lib/money';
+import { isNpsCraCsv, parseNpsCraCsvText } from '@/lib/investments/npsCsvParser';
+import { importNpsStatement } from '@/lib/investments/npsImport';
 import { parseVrFile } from '@/lib/investments/vrExcelParser';
 import type {
+  NpsCraStatement,
   VrAssetClass,
   VrHoldingsRow,
   VrHoldingsStatement,
@@ -19,6 +22,7 @@ const CLASS_LABEL: Record<VrAssetClass, string> = {
   mf: 'Mutual Funds',
   stock: 'Stocks & ETFs',
   sgb: 'Sovereign Gold Bonds',
+  nps: 'NPS',
 };
 
 const TXN_LABEL: Record<VrTxnType, string> = {
@@ -29,6 +33,7 @@ const TXN_LABEL: Record<VrTxnType, string> = {
   dividend: 'Dividend',
   demerger_in: 'Demerger In',
   demerger_out: 'Demerger Out',
+  expense: 'Expense',
 };
 
 function Kpi({ label, value, tone }: { label: string; value: string; tone?: 'pos' | 'neg' }) {
@@ -99,12 +104,38 @@ function upToDateNote(entry: ParsedEntry): string | null {
     : null;
 }
 
+/**
+ * Resolve a detected owner onto an existing portfolio owner. Exact key first,
+ * then a prefix match in either direction, because the CRA prints a full
+ * subscriber name ("DATTPRASAD ASHOKRAO SALUNKE") while the saved portfolio is
+ * a short slug ("dattprasad"). Matching avoids creating a duplicate card.
+ */
+function matchOwnerKey(known: string[], key: string): string | null {
+  if (key === '') return null;
+  const exact = known.find((o) => ownerKey(o) === key);
+  if (exact !== undefined) return exact;
+  let best: string | null = null;
+  for (const o of known) {
+    const k = ownerKey(o);
+    if (k.length < 4) continue;
+    if (!(key.startsWith(k) || k.startsWith(key))) continue;
+    if (best === null || ownerKey(best).length < k.length) best = o;
+  }
+  return best;
+}
+
 interface ParsedEntry {
   fileName: string;
   parsed: VrParsedUpload;
   /** Frontend dedup results computed at parse time (zero SQL changes). */
   txnDiff?: TxnDiff;
   holdDiff?: HoldDiff;
+}
+
+/** One parsed Protean/NSDL CRA "NPS Transaction Statement" .csv. */
+interface NpsEntry {
+  fileName: string;
+  parsed: NpsCraStatement;
 }
 
 /** Transactions partitioned against `dedup_hash` values already saved. */
@@ -252,6 +283,7 @@ export default function HoldingsUpload({
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [parsedList, setParsedList] = useState<ParsedEntry[]>([]);
+  const [npsList, setNpsList] = useState<NpsEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -276,18 +308,18 @@ export default function HoldingsUpload({
   }, [externalOpen]);
 
   /** Seed the target portfolio from the detected heading + existing owners. */
-  function seedOwnerConfirmation(entries: ParsedEntry[]) {
+  function seedOwnerConfirmation(names: string[]) {
     const keys = Array.from(
-      new Set(entries.map((e) => ownerKey(e.parsed.statement.portfolio_owner))),
+      new Set(names.map((n) => ownerKey(n)).filter((k) => k !== '' && k !== 'unknown')),
     );
-    const detected = keys.length === 1 && keys[0] !== 'unknown' ? keys[0] : null;
+    const detected = keys.length === 1 ? keys[0] : null;
     const clicked =
       externalTargetOwner != null && externalTargetOwner.trim() !== ''
         ? ownerKey(externalTargetOwner)
         : null;
     const wanted = clicked ?? detected;
-    const match = wanted !== null ? knownOwners.find((o) => ownerKey(o) === wanted) : undefined;
-    if (match !== undefined) {
+    const match = wanted !== null ? matchOwnerKey(knownOwners, wanted) : null;
+    if (match !== null) {
       setOwnerMode('existing');
       setExistingPick(match);
     } else if (wanted !== null) {
@@ -306,9 +338,19 @@ export default function HoldingsUpload({
     setDone(null);
     const db = getSupabase();
     const entries: ParsedEntry[] = [];
+    const npsEntries: NpsEntry[] = [];
     const failures: string[] = [];
     for (const f of files) {
       try {
+        if (/\.csv$/i.test(f.name)) {
+          // Protean/NSDL CRA "NPS Transaction Statement".
+          const text = await f.text();
+          if (!isNpsCraCsv(text)) {
+            throw new Error('This .csv is not an NPS Transaction Statement (no PRAN found).');
+          }
+          npsEntries.push({ fileName: f.name, parsed: parseNpsCraCsvText(text, f.name) });
+          continue;
+        }
         const parsed = await parseVrFile(f);
         const entry: ParsedEntry = { fileName: f.name, parsed };
         // Frontend dedup: compare against rows already saved for this owner.
@@ -325,14 +367,19 @@ export default function HoldingsUpload({
       }
     }
     setParsedList(entries);
-    if (entries.length > 0) seedOwnerConfirmation(entries);
+    setNpsList(npsEntries);
+    const names = [
+      ...entries.map((e) => e.parsed.statement.portfolio_owner),
+      ...npsEntries.map((e) => e.parsed.detectedOwner),
+    ].filter((n) => n !== null && n !== '');
+    if (names.length > 0) seedOwnerConfirmation(names);
     if (failures.length > 0) setError(failures.join(' · '));
     setBusy(false);
     if (fileRef.current) fileRef.current.value = '';
   }
 
   async function save() {
-    if (parsedList.length === 0) return;
+    if (parsedList.length === 0 && npsList.length === 0) return;
     if (confirmedOwner === '') {
       setError('Choose the portfolio to save into (or type a new one).');
       return;
@@ -355,6 +402,15 @@ export default function HoldingsUpload({
       let hRemoved = 0;
       let tNew = 0;
       let tDup = 0;
+      let npsHoldings = 0;
+      let npsTxnNew = 0;
+      let npsTxnDup = 0;
+      for (const entry of npsList) {
+        const sum = await importNpsStatement(db, entry.parsed, owner);
+        npsHoldings += sum.holdingsUpdated;
+        npsTxnNew += sum.txnsInserted;
+        npsTxnDup += sum.txnsSkipped;
+      }
       for (const entry of parsedList) {
         if (entry.parsed.kind === 'txn') {
           const st: VrTxnStatement = { ...entry.parsed.statement, portfolio_owner: owner };
@@ -385,12 +441,19 @@ export default function HoldingsUpload({
       if (tNew > 0 || tDup > 0) {
         parts.push(`Transactions: ${tNew} new, ${tDup} duplicates skipped`);
       }
+      if (npsHoldings > 0 || npsTxnNew > 0 || npsTxnDup > 0) {
+        parts.push(
+          `NPS: ${npsHoldings} holdings updated, ${npsTxnNew} new, ${npsTxnDup} duplicates skipped`,
+        );
+      }
+      const fileCount = parsedList.length + npsList.length;
       setDone(
         parts.length > 0
-          ? `${parts.join(' · ')} → ${labelOf(owner)}${parsedList.length > 1 ? ` (${parsedList.length} files)` : ''}`
+          ? `${parts.join(' · ')} → ${labelOf(owner)}${fileCount > 1 ? ` (${fileCount} files)` : ''}`
           : `Already up to date — nothing to save (${labelOf(owner)}).`,
       );
       setParsedList([]);
+      setNpsList([]);
       onSaved();
       onImportSuccess?.(owner);
       onExternalClose?.();
@@ -464,12 +527,16 @@ export default function HoldingsUpload({
       if (upErr) throw new Error(upErr.message);
     }
 
-    // Remove ONLY positions the diff found fully exited for this owner.
+    // Remove ONLY positions the diff found fully exited for this owner, and
+    // ONLY asset classes present in THIS uploaded file (Phase 7B-1): an NPS-only
+    // upload must never delete mf/stock/sgb rows, and vice versa.
     if (diff.removedKeys.length > 0) {
+      const uploadedAssetClasses = Array.from(new Set(st.rows.map((r) => r.asset_class)));
       const { error: delErr } = await db
         .from('investment_holdings')
         .delete()
         .eq('portfolio_owner', st.portfolio_owner)
+        .in('asset_class', uploadedAssetClasses)
         .in('instrument_key', diff.removedKeys);
       if (delErr) throw new Error(delErr.message);
     }
@@ -478,8 +545,21 @@ export default function HoldingsUpload({
   const allUpToDate =
     parsedList.length > 0 && parsedList.every((entry) => entryUpToDate(entry));
 
+  const hasFiles = parsedList.length > 0 || npsList.length > 0;
+  const fileCount = parsedList.length + npsList.length;
+
   // --- Phase 6A: detected heading, mismatch guard, confirmed owner ---------
-  const parsedOwnerKeys = parsedList.map((e) => ownerKey(e.parsed.statement.portfolio_owner));
+  // Phase 7B: a CRA subscriber name is a full printed name, so it is resolved
+  // onto the saved portfolio slug before any heading comparison.
+  const parsedOwnerKeys = [
+    ...parsedList.map((e) => ownerKey(e.parsed.statement.portfolio_owner)),
+    ...npsList.map((e) => ownerKey(e.parsed.detectedOwner)),
+  ]
+    .map((k) => {
+      const m = matchOwnerKey(knownOwners, k);
+      return m !== null ? ownerKey(m) : k;
+    })
+    .filter((k) => k !== '');
   const headingsDisagree = parsedOwnerKeys.length > 1 && new Set(parsedOwnerKeys).size > 1;
   const detectedKey =
     parsedOwnerKeys.length > 0 && new Set(parsedOwnerKeys).size === 1 && parsedOwnerKeys[0] !== 'unknown'
@@ -496,14 +576,14 @@ export default function HoldingsUpload({
   const targetMismatch =
     clickedKey !== null && detectedKey !== null && clickedKey !== confirmedOwner;
   // Unknown heading, or files disagreeing: the user must confirm explicitly.
-  const needsExplicitConfirm = parsedList.length > 0 && (headingsDisagree || detectedKey === null);
+  const needsExplicitConfirm = hasFiles && (headingsDisagree || detectedKey === null);
   const canSave = !busy && confirmedOwner !== '' && (!needsExplicitConfirm || ownerConfirmed);
 
   /** 1-click "Switch target to <DetectedOwner>" (manual override stays free). */
   function switchTargetToDetected() {
     if (detectedKey === null) return;
-    const match = knownOwners.find((o) => ownerKey(o) === detectedKey);
-    if (match !== undefined) {
+    const match = matchOwnerKey(knownOwners, detectedKey);
+    if (match !== null) {
       setOwnerMode('existing');
       setExistingPick(match);
     } else {
@@ -515,6 +595,7 @@ export default function HoldingsUpload({
 
   function cancel() {
     setParsedList([]);
+    setNpsList([]);
     setError(null);
     setDone(null);
     setOwnerConfirmed(false);
@@ -526,6 +607,10 @@ export default function HoldingsUpload({
     setParsedList((list) => list.filter((_, i) => i !== idx));
   }
 
+  function removeNpsAt(idx: number) {
+    setNpsList((list) => list.filter((_, i) => i !== idx));
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
@@ -535,15 +620,16 @@ export default function HoldingsUpload({
           disabled={busy}
           onClick={() => fileRef.current?.click()}
         >
-          {busy ? 'Working…' : 'Upload VR Statements (.xls)'}
+          {busy ? 'Working…' : 'Upload Statements (.xls, .csv)'}
         </button>
         <p className="text-xs text-slate-400">
-          Supports Holdings Statement &amp; Transaction History — select 1 or both
+          Value Research Holdings Statement &amp; Transaction History (.xls), or the
+          Protean CRA NPS Transaction Statement (.csv)
         </p>
         <input
           ref={fileRef}
           type="file"
-          accept=".xls,.xlsx"
+          accept=".xls,.xlsx,.csv"
           multiple
           className="sr-only"
           onChange={(e) => {
@@ -556,13 +642,13 @@ export default function HoldingsUpload({
       {error ? <Banner kind="error">{error}</Banner> : null}
       {done ? <Banner kind="success">{done}</Banner> : null}
 
-      {parsedList.length > 0 ? (
+      {hasFiles ? (
         <div className="surface-panel rounded-2xl p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-gray-100">Review before saving</h3>
               <p className="text-xs text-slate-400">
-                {parsedList.length} file{parsedList.length > 1 ? 's' : ''} ready
+                {fileCount} file{fileCount > 1 ? 's' : ''} ready
               </p>
             </div>
             {allUpToDate ? (
@@ -585,8 +671,8 @@ export default function HoldingsUpload({
                   ? 'Saving…'
                   : confirmedOwner === ''
                     ? 'Confirm portfolio to save'
-                    : parsedList.length > 1
-                      ? `Save All into ${labelOf(confirmedOwner)} (${parsedList.length} files)`
+                    : fileCount > 1
+                      ? `Save All into ${labelOf(confirmedOwner)} (${fileCount} files)`
                       : `Save into ${labelOf(confirmedOwner)}`}
               </button>
             )}
@@ -658,7 +744,10 @@ export default function HoldingsUpload({
                 <>
                   Detected{' '}
                   <span className="font-semibold text-gray-100">&quot;{detectedLabel}&quot;</span>
-                  {' '}from file heading.
+                  {' '}
+                  {parsedList.length === 0 && npsList.length > 0
+                    ? 'from the CRA statement Subscriber Name (matched to the saved portfolio).'
+                    : 'from file heading.'}
                 </>
               ) : (
                 <>No owner heading found in these files — choose the portfolio manually.</>
@@ -773,8 +862,35 @@ export default function HoldingsUpload({
               </li>
             ))}
           </ul>
+          {npsList.length > 0 ? (
+            <ul className="mt-2 space-y-2">
+              {npsList.map((entry, idx) => (
+                <li key={`${entry.fileName}-${idx}`} className="flex items-center gap-2 text-xs text-gray-200">
+                  <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                  <span className="min-w-0 flex-1">
+                    {`NPS (CRA) Statement — ${entryName(entry.parsed.detectedOwner)} · ${entry.parsed.schemeSummaries.length} schemes · ${entry.parsed.transactions.length} transactions · ${entry.fileName}`}
+                  </span>
+                  {npsList.length > 1 ? (
+                    <button
+                      type="button"
+                      className="min-h-10 shrink-0 rounded-lg px-2 text-xs text-slate-400 transition-colors hover:text-gray-200 focus:ring-2 focus:ring-blue-400/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                      aria-label={`Remove ${entry.fileName}`}
+                      disabled={busy}
+                      onClick={() => removeNpsAt(idx)}
+                    >
+                      ✕
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
+
+      {npsList.map((entry, idx) => (
+        <NpsPreview key={`${entry.fileName}-${idx}`} st={entry.parsed} />
+      ))}
 
       {parsedList.map((entry, idx) =>
         entry.parsed.kind === 'holdings' ? (
@@ -783,6 +899,34 @@ export default function HoldingsUpload({
           <TxnPreview key={`${entry.fileName}-${idx}`} st={entry.parsed.statement} diff={entry.txnDiff} />
         ),
       )}
+    </div>
+  );
+}
+
+/** CRA subscriber names carry middle initials; show the saved slug when matched. */
+function entryName(detected: string): string {
+  const key = ownerKey(detected);
+  return key === '' ? detected : labelOf(key);
+}
+
+function NpsPreview({ st }: { st: NpsCraStatement }) {
+  return (
+    <div className="surface-panel rounded-2xl p-4">
+      <div className="mb-3">
+        <h3 className="text-sm font-semibold text-gray-100">NPS (CRA) Statement details</h3>
+        <p className="text-xs text-gray-500">
+          {st.fileName} · Subscriber: {entryName(st.detectedOwner)} · As of: {st.as_of_date ?? 'unknown'}
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <Kpi label="Subscriber" value={st.detectedOwner || 'unknown'} />
+        <Kpi label="PRAN" value={st.pran ?? 'unknown'} />
+        <Kpi label="Schemes" value={String(st.schemeSummaries.length)} />
+        <Kpi label="Transactions" value={String(st.transactions.length)} />
+      </div>
+      {st.warnings.length > 0 ? (
+        <Warnings warnings={st.warnings} />
+      ) : null}
     </div>
   );
 }

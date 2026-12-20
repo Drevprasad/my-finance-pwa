@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 
 import { daysUntil, dueText, fmtDate, type CardSummary } from '@/lib/creditCard';
 import { formatINR } from '@/lib/money';
+import { matchesOwnerBroker } from '@/lib/investments/owners';
 import type { AccountRow, AccountSubtype, BalanceRow } from '@/lib/types';
 
 type Group = 'bank' | 'card' | 'invest' | 'fd' | 'loan';
@@ -153,7 +154,17 @@ export default function AccountCards({
   const groups: Record<Group, BalanceRow[]> = { bank: [], card: [], invest: [], fd: [], loan: [] };
   balances.forEach(b => groups[groupOf(b)].push(b));
 
-  const activeAssets = balances.filter(b => b.is_active && b.type === 'asset' && b.subtype !== 'system');
+  // Phase 5 — Home cash isolation (Option A): mapped broker transfer-sink
+  // balances (owner decision 4: `subtype = 'investment'` names matching any
+  // owner's brokerPattern via lib/investments/owners.ts, ignoring /bhishi/i)
+  // are cash parked at the broker pending sync — never spendable liquid cash.
+  // They stay OUT of the headline totals below; the per-account tiles and the
+  // ledger reconciliation are untouched.
+  const isSink = (b: BalanceRow) =>
+    matchesOwnerBroker({ id: b.id, name: b.name, subtype: b.subtype }, 'all');
+  const activeAssets = balances.filter(
+    b => b.is_active && b.type === 'asset' && b.subtype !== 'system' && !isSink(b),
+  );
   const sumBy = (pred: (b: BalanceRow) => boolean) =>
     activeAssets.filter(pred).reduce((s, b) => s + b.balance_minor, 0);
   const assets = sumBy(() => true);
@@ -172,6 +183,18 @@ export default function AccountCards({
         <Stat label="Investments (cost)" minor={investmentTotal} />
         <Stat label="Cash & Bank" minor={cashBankTotal} />
       </div>
+
+      <p className="text-[11px] text-slate-400">
+        Home shows cash &amp; cashflow only. Live market portfolios and wealth
+        trajectories live on{' '}
+        <a
+          href="/investments"
+          className="rounded font-medium text-blue-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+        >
+          Investments
+        </a>
+        .
+      </p>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {COLUMNS.map(col => {

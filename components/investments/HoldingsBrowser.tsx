@@ -7,6 +7,7 @@ import HoldingsDetailTable, { shortDate } from '@/components/investments/Holding
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import { getSupabase } from '@/lib/supabase';
+import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 import { useToday } from '@/lib/use-today';
 import { holdingsXirrBy, xirrOf, formatXirr, xirrTone, type XirrFlow } from '@/lib/investments/xirr';
 import { formatINR, formatINRSigned } from '@/lib/money';
@@ -25,8 +26,9 @@ const TAB_LABEL: Record<VrAssetClass, string> = {
   mf: 'Mutual Funds',
   stock: 'Stocks & ETFs',
   sgb: 'SGBs',
+  nps: 'NPS',
 };
-const TAB_ORDER: VrAssetClass[] = ['mf', 'stock', 'sgb'];
+const TAB_ORDER: VrAssetClass[] = ['mf', 'stock', 'sgb', 'nps'];
 
 const TAB_CLS = {
   active: 'bg-blue-600 text-white',
@@ -100,7 +102,7 @@ export default function HoldingsBrowser() {
   const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
     const a = params.get('asset');
-    return a === 'stock' || a === 'sgb' ? (a as VrAssetClass) : 'mf';
+    return a === 'stock' || a === 'sgb' || a === 'nps' ? (a as VrAssetClass) : 'mf';
   });
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('market');
@@ -124,25 +126,24 @@ export default function HoldingsBrowser() {
 
   const load = useCallback(async () => {
     const my = ++req.current;
-    const db = getSupabase();
+    // Paginated fetch (1000-row PostgREST cap; the table already has >1000 rows).
     const [holdingsRes, txnsRes] = await Promise.all([
-      db.from('investment_holdings').select('*').order('name'),
-      db
-        .from('investment_transactions')
-        .select('portfolio_owner, instrument_key, txn_date, amount_minor, txn_type'),
+      fetchAllInvestmentRows<InvestmentHoldingRow>('investment_holdings', '*', 'name'),
+      fetchAllInvestmentRows<TxnLite>(
+        'investment_transactions',
+        'portfolio_owner, instrument_key, txn_date, amount_minor, txn_type',
+      ),
     ]);
     if (my !== req.current) return;
-    setLoadError(holdingsRes.error?.message ?? txnsRes.error?.message ?? null);
-    const hRows = ((holdingsRes.data as InvestmentHoldingRow[]) ?? []).map((r) => ({
+    setLoadError(holdingsRes.error ?? txnsRes.error);
+    setRows(holdingsRes.rows.map((r) => ({
       ...r,
       units: Number(r.units),
-    }));
-    setRows(hRows);
-    const tRows = (txnsRes.data as TxnLite[]) ?? [];
-    setTxnRows(tRows);
+    })));
+    setTxnRows(txnsRes.rows);
     const ownerSet = new Set<string>();
-    for (const r of hRows) ownerSet.add(r.portfolio_owner);
-    for (const r of tRows) ownerSet.add(r.portfolio_owner);
+    for (const r of holdingsRes.rows) ownerSet.add(r.portfolio_owner);
+    for (const r of txnsRes.rows) ownerSet.add(r.portfolio_owner);
     setOwners(Array.from(ownerSet).sort());
   }, []);
 

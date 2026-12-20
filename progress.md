@@ -1521,3 +1521,261 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   `app/investments/page.tsx`, `components/AccountCards.tsx`,
   `app/api/holdings/refresh/route.ts`, `components/reports/WealthTrajectory.tsx`,
   `components/reports/FutureSimulator.tsx` — pending an explicit authorization.
+
+## Session — Phase 7, Part 7A: NPS Backend & Parsers (BUILT, unverified)
+- Migration `supabase/migrations/20261227_add_nps_asset_class.sql` (additive,
+  idempotent): constraint names resolved from `pg_catalog`
+  (`pg_get_constraintdef(oid) ilike '%asset_class%'` / `'%price_source%'`), then
+  re-added — `investment_holdings.asset_class in ('mf','stock','sgb','nps')`,
+  `investment_transactions.asset_class` likewise, `investment_holdings.price_source
+  in ('vr_snapshot','amfi','yahoo','npsnav')`. `txn_type` NOT widened (billing →
+  `'expense'`). NOT yet run against the deployed DB.
+- `lib/investments/types.ts`: `VrAssetClass` += `'nps'`; `NpsSchemeLetter`;
+  optional `price_as_of` on `VrHoldingsRow`; optional `pran` on
+  `VrHoldingsStatement`; CRA/plan types added (`NpsCraStatement`, `NpsCraTxnRow`,
+  `NpsCraSchemeSummary`, `NpsCraTxnType`, `NpsCraRowKind`, `NpsHoldingLike`,
+  `NpsSchemePlan`).
+- Kept `tsc` green without refactoring Part 7B UI: added `nps: 'NPS'` to
+  `CLASS_LABEL` (AssetClassCards, HoldingsTable, HoldingsUpload), `TAB_LABEL`
+  (HoldingsBrowser, TransactionsBrowser), `nps: 'bg-purple-400'` to
+  `SEGMENT_COLOR`. The `CLASSES`/`TAB_ORDER`/`CLASS_ORDER` lists still omit
+  `'nps'` — intentionally deferred to Part 7B.
+- `lib/investments/vrExcelParser.ts`: NPS section detection, exported `pranOf()`
+  + private `pranLineOf()`, `ColMap.schemeId`/`pran` (+ `EMPTY_COL = -1`),
+  `matchHeader` maps `schemeid|schemecode|pfrdaschemeid`, `pran|permanentretirement*`,
+  `totalreturn*` → pnl; NPS rows get `instrument_key` = Scheme ID uppercase else
+  `nps:<NAME>`, `symbol` = Scheme ID, `folio` = PRAN (digits only), and
+  `price_as_of` only for NPS. `fnv1a` exported. `HoldingsUpload.tsx:312`
+  (sole `parseVrFile` consumer) untouched and still compiles.
+- New `lib/investments/npsCsvParser.ts` (no new deps — hand-rolled RFC4180
+  `splitCsvLine`): detects `NPS Transaction Statement`, extracts raw
+  `detectedOwner`, digits-only `pran` (CRA apostrophe stripped), `as_of_date`
+  (NAV-as-on, fallback statement generation date), scheme-wise summaries and
+  transactions (`By Contribution` → `'buy'`, `Billing` → `'expense'`, balance rows
+  skipped, outflow = negative). Plus `matchNpsHolding` (scheme code → scheme letter
+  → normalized name), `pranMatches`, `planNpsUpdates` (dedup by `dedup_hash`),
+  `schemeMatchesTransaction`, `normScheme`.
+- `lib/investments/livePrices.ts`: `NPS_NAV_URL`, `NpsNav`, `NpsNavIndex`,
+  `normalizeSchemeName`, `parseNpsNavJson`, `fetchNpsLatestNav`.
+- `app/api/holdings/refresh/route.ts`: NPS block added — one `npsnav.in` fetch per
+  request, match on `symbol` then normalized name, writes `price_minor`
+  (decimal NAV → paise) + `price_as_of` + `price_source: 'npsnav'`, resolves and
+  persists the scheme code, keeps the "never downgrade a newer snapshot" guard,
+  pushes one concise `NPS: …` error on upstream failure; `priceAsOf` gained `nps`;
+  `PendingWrite.price_source` widened to `'npsnav'`. SGBs unchanged/skipped.
+- Verification: VERIFIED live feed `https://npsnav.in/api/latest` → HTTP 200,
+  303 entries, e.g. `SM008001 … NAV "56.6487" … "18-12-2026"`.
+  VERIFIED parser smoke run (temporary `tmp/` harness on synthetic CRA CSV + NAV
+  JSON, deleted afterwards): owner `Ramesh Kumar`, PRAN `987654321012`,
+  as-on `2026-12-18`, summaries E/`SM008001` (units 1234.5678, NAV 5664 minor,
+  MV 6989700) and C/`SM008002`; transactions `2026-01-10 buy −1000000`,
+  `2026-02-10 buy −2500000`, `2026-03-31 expense −12000`, 0 warnings; matching
+  hit `SM008001`/`SM008002` with `pran_matched: true`; dedup split
+  `new 2500000` vs `duplicate 1000000 (1)`; NAV index keyed by
+  `SM008001`/`SM008002` with `asOf 2026-12-18` and a bad-NAV row skipped.
+  Also VERIFIED: summary scheme names now come from the labelled column instead
+  of the whole row text (fixed during the smoke run).
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 errors / 6
+  warnings = the baseline, 0 new — one transient `prefer-const` on `npsAsOf`
+  was fixed by assigning `npsAsOf = index.asOf`); `npm run build` OK, 14 routes.
+- NOT browser-tested (no NPS holding exists in the DB yet). `task_plan.md`
+  Phase 7A → `[~] BUILT (unverified)`. HARD STOP before Part 7B.
+- User action required: run `supabase/migrations/20261227_add_nps_asset_class.sql`
+  in the Supabase SQL Editor, then the read-only `pg_constraint` check.
+
+## 2026-12-27 Phase 7A recovery session (fresh session, read-only check)
+- git status -s confirms all Phase 7A work from the prior session is intact:
+  migration `20261227_add_nps_asset_class.sql` (untracked), `types.ts`,
+  `vrExcelParser.ts` (NPS section parsing, asset_class:'nps', symbol=Scheme ID,
+  PRAN in folio), `npsCsvParser.ts` (untracked, complete). No edits made.
+- Gate: `npx tsc --noEmit` exit 0. DB migration still NOT run by user. STOP.
+
+## 2026-12-27 Phase 7A gate session (fresh session, Part 2 verification)
+- VERIFIED: `app/api/holdings/refresh/route.ts` already contains the complete NPS
+  block — single `fetchNpsLatestNav()` (one `https://npsnav.in/api/latest` request),
+  match on `symbol` PFRDA Scheme ID then `normalizeSchemeName(name)` fallback,
+  writes `price_minor`/`price_as_of`/`price_source: 'npsnav'`, persists resolved
+  scheme code, never-downgrade time guard, one concise `NPS: …` error on upstream
+  failure; SGBs counted `unchanged` + `skipped`. No edits were needed this session.
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 err / 6 warn =
+  baseline, 0 new, 0 in route.ts); `npm run build` OK, 13+ routes incl.
+  `/api/holdings/refresh`.
+- `task_plan.md` Phase 7A remains `[~] BUILT (unverified)` — DB migration
+  `20261227_add_nps_asset_class.sql` still NOT run by user. HARD STOP before
+  Part 7B (UI).
+
+## Session: Phase 7B-1 (Part A of 2) — NPS import logic + asset-class-scoped delete
+
+### Actions
+- Created `lib/investments/npsImport.ts` (216 lines): `importNpsStatement(db, parsedNps, confirmedOwner)`
+  — dedups by saved `dedup_hash` (paginated), inserts only new NPS txns
+  (upsert ignoreDuplicates safety net), then updates matched `nps` holdings
+  (units/price_minor/price_as_of/price_source 'vr_snapshot'; purchase_cost +=
+  only NEW attributed buy contributions via `planNpsUpdates`) or inserts
+  unmatched schemes from `schemeSummaries` with total new contribution
+  apportioned by market-value weight. Returns `{ holdingsUpdated,
+  txnsInserted, txnsSkipped }`.
+- `components/investments/HoldingsUpload.tsx` `saveHoldings` stale delete now
+  scoped with `.in('asset_class', uploadedAssetClasses)` (1 small edit), so
+  NPS-only uploads never delete mf/stock/sgb rows and vice versa.
+- Zero SQL/schema changes, zero new packages. `/dad`, `/lite`,
+  WealthTrajectory, FutureSimulator, bank CSV import untouched.
+- `.csv` UI wiring NOT done (Part 7B-1b).
+
+### Test Results
+| Test | Expected | Actual | Status |
+|------|----------|--------|--------|
+| npx tsc --noEmit | exit 0 | exit 0 (TSC_CLEAN) | PASS |
+
+### Next
+- HARD STOP. Part 7B-1b (wire `.csv` UI into HoldingsUpload) awaits user "go".
+
+## Session: Phase 7B-1 (Part B of 2) — .csv UI wiring in HoldingsUpload
+
+### Actions (components/investments/HoldingsUpload.tsx ONLY, 5 edit calls)
+- File input `accept=".xls,.xlsx,.csv"`; button label `Upload Statements (.xls, .csv)`;
+  helper text now mentions the Protean CRA NPS Transaction Statement (.csv).
+- `onPick`: files named `*.csv` are read as text, gated by `isNpsCraCsv`, parsed with
+  `parseNpsCraCsvText(text, f.name)` into a new `NpsEntry[]` (`npsList` state); a .csv
+  without a PRAN fails with a clear message. Non-CSV files still go through `parseVrFile`.
+- Owner seeding: `seedOwnerConfirmation(names: string[])` now takes raw owner names from
+  BOTH parsers and resolves them via a new module-level `matchOwnerKey(known, key)`
+  (exact key first, then >=4-char prefix match in either direction), so
+  `DATTPRASAD ASHOKRAO SALUNKE` → existing `dattprasad` with no duplicate card.
+- Mismatch guard: `parsedOwnerKeys` now includes NPS `detectedOwner` and each key is
+  passed through `matchOwnerKey` before comparison; `switchTargetToDetected` reuses it.
+- `hasFiles`/`fileCount` replace `parsedList.length` for the review panel gate, "N files
+  ready", the Save/Save-All labels and `needsExplicitConfirm`.
+- `save()`: loops `npsList` through `importNpsStatement(db, entry.parsed, owner)` and
+  adds an "NPS: N holdings updated, N new, N duplicates skipped" summary part; then
+  clears `npsList` too (also on `cancel`). `removeNpsAt` added for multi-file removal.
+- New concise `NpsPreview` (Subscriber, PRAN, Schemes, Transactions + reused `Warnings`);
+  NPS files listed in the review list; Confirm-the-portfolio copy says
+  "from the CRA statement Subscriber Name" for NPS-only uploads.
+- Zero SQL/schema changes, zero new packages, no edits to `/dad`, `/lite`, bank CSV import.
+
+### Test Results
+| Test | Expected | Actual | Status |
+|------|----------|--------|--------|
+| npx tsc --noEmit | exit 0 | exit 0 | PASS |
+| npm run lint | <=19 total, 0 in HoldingsUpload.tsx / npsImport.ts | 19 problems, none in either file | PASS |
+| Browser (CSV upload) | preview + auto-match + import | not run | user to verify |
+
+### Next
+- HARD STOP. Next session = Phase 7B-2 (NPS Card, Allocation Slice & Holdings Tab).
+
+## Phase 7B-2 — NPS Card, Allocation Bar & Holdings Tab (this session)
+
+### Changes
+- `components/investments/AssetClassCards.tsx`: `SEGMENT_COLOR.nps` → `bg-indigo-500`;
+  allocation bar/legend now iterate `[...CLASSES, 'nps']` (NPS slice appears when priced
+  NPS holdings exist); NPS summary card appended only when NPS HOLDINGS exist — Invested
+  (purchase_cost_minor sum), Market Value (price-based, `—` when unpriced), Unrealised P&L
+  + %, XIRR or `—` (via `aggregateXirrMinor`), reusing the existing holdings-card render
+  path (Invested / Market Value / P&L / XIRR + View-holdings and Transactions links).
+- `components/investments/HoldingsBrowser.tsx`: `TAB_ORDER` → `['mf','stock','sgb','nps']`
+  (NPS tab "NPS (N)" hidden when 0 by existing count logic); `?asset=` initializer accepts
+  `'nps'`.
+- `components/investments/TransactionsBrowser.tsx`: same two changes (NPS tab + `?asset=nps`).
+- `components/investments/HoldingsDetailTable.tsx`: `unitsLabel` 2-decimal for `nps`;
+  instrument line 2 shows muted `PRAN <folio>` for NPS rows; tooltip says `PRAN` for NPS.
+- `HoldingsTable.tsx` left untouched (no importers found — dead code).
+- Zero SQL/API changes, zero new packages; `/dad`, `/lite`, `WealthTrajectory`,
+  `FutureSimulator`, bank CSV import untouched.
+
+### Test Results
+| Test | Expected | Actual | Status |
+|------|----------|--------|--------|
+| npx tsc --noEmit | clean | clean | PASS |
+| npm run lint | <=19, 0 new in touched files | 19 problems, none in the 4 files | PASS |
+| npm run build | pass | pass | PASS |
+| Browser | verify NPS card/tab/table | not run | user to verify |
+
+### Next
+- HARD STOP: owner browser verification (import an NPS CRA csv, check the indigo
+  allocation slice, NPS card, NPS tab and PRAN line). Then Phase 7 `[x] DONE` + commit
+  `Investments: Phase 7` on owner authorization.
+
+## History pill click fix (quick, this session)
+- VERIFIED: PortfolioSection History check `historyMissing = sync.txnCount === 0` counts ALL investment_transactions rows (no asset_class filter) — includes mf/stock/sgb/nps. FamilyAccountCards SyncLine `txnCount: txns.length` likewise unfiltered. Point 2 needed no code change.
+- EDIT: History pill onClick changed from `openPickerRef.current?.()` (raw file-input click) to `openUpload(owner === 'all' ? null : owner)` — controlled modal state, pre-targets individual scope owner, null in Family view.
+- npx tsc --noEmit: clean. npm run lint: 19 problems (13 errors, 6 warnings) — none on changed lines (PortfolioSection absent from output).
+
+## Nps "History · Missing" fix (this turn)
+- VERIFIED cause: PostgREST 1000-row default cap. 1241 txns predate 2026-04-04;
+  `loadAll` plain `.select('*').order('txn_date')` returned only the oldest
+  1000 rows, so the 36 nps_cra rows (positions 1242+) never reached the client.
+  Holdings (88 rows) unaffected → asymmetric symptom confirmed.
+- User's `source === 'vr_transactions'` hypothesis: DISPROVED (no source filter exists).
+- FIX: PortfolioSection.tsx loadAll now pages through both tables in 1000-row
+  `.range()` chunks until a short page (~30 lines, no new deps).
+- VERIFIED: `npx tsc --noEmit` clean; `npm run lint` 19 problems = baseline,
+  none on PortfolioSection. Status: [~] BUILT (unverified) pending user browser check.
+
+## Phase 7 pagination sweep (this turn)
+- VERIFIED unpaginated `investment_transactions`/`investment_holdings` reads
+  (1000-row PostgREST cap, 1505 txn rows): TransactionsBrowser.tsx load,
+  HoldingsBrowser.tsx load, WealthTrajectory.tsx (~138-139), FutureSimulator.tsx
+  (~310-311, `.limit(10000)` still capped at 1000). HoldingsUpload.tsx and
+  lib/investments/npsImport.ts already paginate — left untouched.
+- EDIT: new lib/investments/fetchAll.ts `fetchAllInvestmentRows` (1000-row
+  `.range()` paging until a short page); wired into all 4 files above.
+- Gates: `npx tsc --noEmit` clean. `npm run lint` 19 problems (13 errors,
+  6 warnings) = baseline, none on changed files. `npm run build` succeeded.
+- HARD STOP: browser check /investments/transactions + /investments/holdings
+  before Phase 7 commit.
+
+## Card Footer & Header Cleanup Part 2 (this turn)
+- EDIT components/investments/PortfolioSection.tsx only:
+  1. Added isNpsOnlyScope (scopedHoldings.length > 0 && every asset_class==='nps');
+     passed holdingCount={scopedHoldings.length} + isNpsOnly={isNpsOnlyScope}
+     to FamilyAccountCards (props already added in Part 1).
+  2. Removed InvestmentsSubNav import + JSX from the Overview; card footers
+     now link straight to Holdings & Transactions.
+  3. Header: LivePricesButton moved into CardTitle right (ml-auto wrapper,
+     right-aligned desktop / wraps mobile); old blue "Upload Statements"
+     trigger hidden via [&>div>div:first-child]:hidden wrapper around the
+     still-mounted controlled HoldingsUpload (moved into card body). Sync
+     pills unchanged below.
+- Gates: npx tsc --noEmit clean. npm run lint 19 problems = baseline,
+  0 on PortfolioSection.tsx. npm run build succeeded.
+- HARD STOP: browser verification before commit.
+
+## Session: Transactions pagination fix (Phase 7 follow-up) — BUILT (unverified)
+- Symptom: clicking "Transactions (1505)" in the Family view hangs on "Rendering …".
+- Root-cause investigation (harness in /tmp/hangtest, Playwright + real Supabase):
+  - Direct load of /investments/transactions: 200 in ~30ms; 1,505-row fetch in 987ms.
+  - Client navigation click path against REAL Supabase + real authenticated session
+    (repro-temp@myfinance.com, seeded 88 holdings / 1,505 transactions, ids left to
+    identity columns): settles in ~2.3s with 50 rows rendered, loading:false, no page errors.
+  - Verdict: no hang reproduced in code — table already paginated; remaining hang must be
+    environmental (stale client bundle, network latency, or owner/asset filter combination).
+- Data gap found: 9 real rows have txn_type='expense' (NPS billing); TYPE_LABEL and
+  VrTxnType lacked 'expense' → rows rendered with a missing label.
+- Edits (all verified by tsc/lint/build):
+  - lib/investments/types.ts: VrTxnType gains 'expense'.
+  - lib/investments/vrExcelParser.ts: counts initializer gains expense: 0.
+  - components/investments/HoldingsUpload.tsx: TXN_LABEL gains expense: 'Expense'.
+  - components/investments/TransactionsTable.tsx: TYPE_LABEL +expense, CLASS_BADGE +nps,
+    and pagination upgraded — PAGE_SIZES [50,100,250], state pageSize/page, pageCount,
+    safePage clamp, page reset on owner/asset/type/query change, footer
+    "Showing X–Y of N" + rows-per-page select + Prev / Page X of Y / Next.
+  - lib/investments/fetchAll.ts: hard MAX_PAGES=20 loop guard (was unbounded for-loop).
+- Verification: `npx tsc --noEmit` exit 0; `npm run lint` = 19 problems (13e/6w) = baseline,
+  0 on touched files; `npm run build` OK (14 routes).
+- Browser-verified pagination against real data (/tmp/hangtest/verify-pagination.mjs):
+  page1 50 rows "Showing 1–50 of 466 · Page 1 of 10" Prev disabled; Next → "51–100" page 2;
+  size 100 → 100 rows, page resets to 1 of 5; type=buy → resets to page 1 (455); owner=Nps →
+  36 rows single page, both buttons disabled. pageerrors: none. Screenshot saved.
+- Status: [~] BUILT (unverified). HARD STOP: awaiting owner browser check before commit.
+- Temp DB user repro-temp@myfinance.com (55c1b95c-6225-4b09-b880-f707eb7be6d6) kept for
+  now — delete after owner confirms.
+
+## Session: Phase 7 + pagination follow-up — VERIFIED & committed
+- Owner browser check PASSED on /investments/transactions after a hard refresh:
+  hang cleared, pagination works, NPS `expense` labels render correctly.
+- Cleanup: temp test user `repro-temp@myfinance.com` (55c1b95c-6225-4b09-b880-f707eb7be6d6)
+  + its seeded rows deleted via `supabase db query --remote --yes` (verified 0/0/0 remaining);
+  `/tmp/hangtest/` removed.
+- task_plan.md: Phase 7 items + pagination follow-up marked [x] VERIFIED/[x] DONE
+  (owner authorized). Committed Phase 7 + pagination changes; STOP before push per owner.

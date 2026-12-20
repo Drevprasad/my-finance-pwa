@@ -6,7 +6,6 @@ import { Banner, Card, CardTitle } from '@/components/ui';
 import AssetClassCards from '@/components/investments/AssetClassCards';
 import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
-import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import LivePricesButton from '@/components/investments/LivePricesButton';
 import PendingSyncBridge from '@/components/investments/PendingSyncBridge';
 import { getSupabase } from '@/lib/supabase';
@@ -85,24 +84,42 @@ export default function PortfolioSection() {
   const loadAll = useCallback(async () => {
     const my = ++req.current;
     const db = getSupabase();
+    // PostgREST caps every response at 1000 rows (Supabase default), so a
+    // plain `.select('*')` silently truncates large tables — the oldest 1000
+    // transactions excluded all 2026 rows, which made the Nps card report
+    // "History · Missing" despite the nps_cra rows existing. Page through
+    // until a short page proves we have everything.
+    const PAGE = 1000;
+    const fetchAll = async <T,>(table: string, order: string): Promise<{ rows: T[]; error: string | null }> => {
+      const rows: T[] = [];
+      for (let from = 0; ; from += PAGE) {
+        const { data, error } = await db
+          .from(table)
+          .select('*')
+          .order(order)
+          .range(from, from + PAGE - 1);
+        if (error) return { rows, error: error.message };
+        const page = (data as T[]) ?? [];
+        rows.push(...page);
+        if (page.length < PAGE) return { rows, error: null };
+      }
+    };
     const [holdingsRes, txnsRes] = await Promise.all([
-      db.from('investment_holdings').select('*').order('name'),
-      db.from('investment_transactions').select('*').order('txn_date'),
+      fetchAll<InvestmentHoldingRow>('investment_holdings', 'name'),
+      fetchAll<InvestmentTransactionRow>('investment_transactions', 'txn_date'),
     ]);
     if (my !== req.current) return;
-    setLoadError(holdingsRes.error?.message ?? txnsRes.error?.message ?? null);
-    const hRows = ((holdingsRes.data as InvestmentHoldingRow[]) ?? []).map((r) => ({
+    setLoadError(holdingsRes.error ?? txnsRes.error ?? null);
+    const hRows = holdingsRes.rows.map((r) => ({
       ...r,
       units: Number(r.units),
     }));
     setHoldings(hRows);
-    setTxns(((txnsRes.data as InvestmentTransactionRow[]) ?? []));
+    setTxns(txnsRes.rows);
 
     const ownerSet = new Set<string>();
     for (const r of hRows) ownerSet.add(r.portfolio_owner);
-    for (const r of (txnsRes.data as InvestmentTransactionRow[] | null) ?? []) {
-      ownerSet.add(r.portfolio_owner);
-    }
+    for (const r of txnsRes.rows) ownerSet.add(r.portfolio_owner);
     setOwners(Array.from(ownerSet).sort());
   }, []);
 
@@ -197,10 +214,52 @@ export default function PortfolioSection() {
   const holdingsMissing = sync.holdingsLatest === null;
   const historyMissing = sync.txnCount === 0;
 
+  // Selected-scope facts for the Family cards: the footer Holdings pill count,
+  // and the per-owner NPS-only flag — true only when EVERY holding of the
+  // selected owner's portfolio is `nps` (their statements are CRA .csv), which
+  // relabels that owner's Upload button to "Upload .csv".
+  const isNpsOnlyScope =
+    scopedHoldings.length > 0 && scopedHoldings.every((r) => r.asset_class === 'nps');
+
   return (
     <Card>
       <CardTitle
         right={
+          !loading && !loadError ? (
+            <div className="ml-auto">
+              <LivePricesButton
+                owner={owner}
+                onDone={() => {
+                  void loadAll();
+                }}
+              />
+            </div>
+          ) : null
+        }
+      >
+        Live Investments
+      </CardTitle>
+      <div className="space-y-4">
+        {/* Family portfolio cards: footers link straight to Holdings &
+            Transactions (the tab bar below them is gone); each owner's Upload
+            button relabels to "Upload .csv" when that scope is all NPS. */}
+        <FamilyAccountCards
+          owners={owners}
+          value={owner}
+          holdings={holdings ?? []}
+          txns={txns ?? []}
+          onSelect={setOwner}
+          onUploadForOwner={(o) => openUpload(o)}
+          onAddPortfolio={() => openUpload(null)}
+          hidden={loading || loadError !== null}
+          holdingCount={scopedHoldings.length}
+          isNpsOnly={isNpsOnlyScope}
+        />
+        {/* HoldingsUpload stays mounted in controlled mode so the card Upload
+            buttons, "+ Add Portfolio" and the sync pills still open it. Its
+            redundant blue "Upload Statements" trigger row (the first row
+            inside) is hidden via CSS. */}
+        <div className="[&>div>div:first-child]:hidden">
           <HoldingsUpload
             registerOpen={registerOpen}
             existingOwners={owners}
@@ -212,39 +271,9 @@ export default function PortfolioSection() {
               void loadAll();
             }}
           />
-        }
-      >
-        Live Investments
-      </CardTitle>
-      <div className="space-y-4">
-        <InvestmentsSubNav
-          active="overview"
-          owner={owner}
-          holdingsCount={scopedHoldings.length}
-          txnCount={scopedTxns.length}
-        />
-        {/* Family portfolio cards replace the plain owner switcher on Overview
-            (the switcher still drives /investments/holdings and /transactions). */}
-        <FamilyAccountCards
-          owners={owners}
-          value={owner}
-          holdings={holdings ?? []}
-          txns={txns ?? []}
-          onSelect={setOwner}
-          onUploadForOwner={(o) => openUpload(o)}
-          onAddPortfolio={() => openUpload(null)}
-          hidden={loading || loadError !== null}
-        />
-        {/* Compact toolbar: live-price refresh + sync pills, one row. */}
+        </div>
+        {/* Sync status pills (live-price refresh moved into the header). */}
         <div className="flex flex-wrap items-center gap-3">
-          {!loading && !loadError ? (
-            <LivePricesButton
-              owner={owner}
-              onDone={() => {
-                void loadAll();
-              }}
-            />
-          ) : null}
           {!loading && !loadError ? (
             <>
               {holdingsMissing ? (
@@ -266,7 +295,7 @@ export default function PortfolioSection() {
               <button
                 type="button"
                 className={`${PILL_CLS} cursor-pointer border-amber-500/50 text-amber-400 transition-colors hover:bg-amber-500/10 focus:outline-none focus:ring-2 focus:ring-blue-400/60`}
-                onClick={() => openPickerRef.current?.()}
+                onClick={() => openUpload(owner === 'all' ? null : owner)}
               >
                 <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
                 History · Missing (click to upload)

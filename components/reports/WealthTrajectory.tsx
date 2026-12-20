@@ -7,8 +7,11 @@ import {
 import { getSupabase } from '@/lib/supabase';
 import { formatINR, formatINRCompact, formatINRSigned } from '@/lib/money';
 import { endOfMonthISO, periodLabel } from '@/lib/dates';
-import { brokerAccounts } from '@/lib/investments/broker';
 import { pricedMarketMinor } from '@/lib/investments/xirr';
+import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
+import {
+  hasMainLedger, matchesOwnerBroker, ownerLabel, type ScopeOwner,
+} from '@/lib/investments/owners';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 import type { NetWorthPoint, NetWorthTrajectory } from '@/lib/types';
 
@@ -99,8 +102,15 @@ function LegendItem({ color, name }: { color: string; name: string }) {
  * Act 3 — Wealth trajectory: month-end gross assets stacked as shaded bands with
  * exact net worth overlaid as a line. Own fetch of net_worth_trajectory(24), sliced
  * client-side by the range switcher; never shares filters with /reports.
+ *
+ * Phase 5 (owner scoping, zero SQL): `owner` is the active `?owner=` scope —
+ * 'all' (Family) keeps the family-wide ledger and all owners' holdings; a
+ * ledger-linked individual (`hasMainLedger`) scopes holdings, broker sinks and
+ * investment cash flows to that owner while keeping the main ledger; a
+ * standalone owner (`hasMainLedger: false`) gets ZERO main-ledger cash — the
+ * curve is built purely from the owner's own investment cash flows.
  */
-export default function WealthTrajectory() {
+export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner }) {
   const [trajectory, setTrajectory] = useState<NetWorthTrajectory | null>(null);
   const [range, setRange] = useState<RangeKey | null>(null);
   const [failed, setFailed] = useState(false);
@@ -110,113 +120,161 @@ export default function WealthTrajectory() {
   useEffect(() => {
     let cancelled = false;
     const db = getSupabase();
+    const ledgerLinked = hasMainLedger(owner);
     void (async () => {
-      const { data, error } = await db.rpc('net_worth_trajectory', { p_months: 24 });
-      if (cancelled) return;
-      if (error) { setFailed(true); return; }
-      const months = ((data as NetWorthTrajectory | null)?.months ?? []) as NetWorthPoint[];
-      setTrajectory({ months });
-      setRange(months.length <= 6 ? 'All' : '6M');
-
-      // Live-coupling inputs (same helpers as FutureSimulator's baseline):
-      // brokerAccounts + investment_holdings (priced rows gate) +
-      // investment_transactions buy/sell flows + broker-leg postings.
-      let live: LiveInputs | null = null;
-      try {
-        const [accRes, holdRes, txnRes] = await Promise.all([
-          db.from('accounts').select('id,name,subtype,is_active'),
-          db.from('investment_holdings').select('*'),
-          db.from('investment_transactions').select('txn_date,amount_minor,txn_type').limit(10000),
-        ]);
+      if (ledgerLinked) {
+        const { data, error } = await db.rpc('net_worth_trajectory', { p_months: 24 });
         if (cancelled) return;
-        const hRows = ((holdRes.data as InvestmentHoldingRow[] | null) ?? []);
-        const pricedRows = hRows.filter(r => pricedMarketMinor(r) !== null);
-        if (!accRes.error && !holdRes.error && !txnRes.error && pricedRows.length > 0) {
-          const brokers = brokerAccounts(
-            (accRes.data ?? []) as {
-              id: number; name: string; subtype?: string | null; is_active?: boolean | null;
-            }[],
-          );
-          const holdingsMarket = hRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
-          let asOf: string | null = null;
-          for (const r of hRows) {
-            const d = r.holdings_as_of_date;
-            if (d !== null && (asOf === null || d > asOf)) asOf = d;
+        if (error) { setFailed(true); return; }
+        const months = ((data as NetWorthTrajectory | null)?.months ?? []) as NetWorthPoint[];
+        setTrajectory({ months });
+        setRange(months.length <= 6 ? 'All' : '6M');
+      }
+
+      // Owner-scoped inputs (client-side filtering, zero SQL): holdings and
+      // investment transactions filtered by `portfolio_owner`; broker accounts
+      // matched via owners.ts `matchesOwnerBroker` (never LIMIT 1).
+      const [accRes, holdRes, txnRes] = await Promise.all([
+        db.from('accounts').select('id,name,subtype,is_active'),
+        fetchAllInvestmentRows<InvestmentHoldingRow>('investment_holdings', '*'),
+        fetchAllInvestmentRows<InvestmentTransactionRow>(
+          'investment_transactions',
+          'txn_date,amount_minor,txn_type,portfolio_owner',
+        ),
+      ]);
+      if (cancelled) return;
+      let hRows = holdRes.rows;
+      let tRows = txnRes.rows;
+      if (owner !== 'all') {
+        hRows = hRows.filter(r => r.portfolio_owner === owner);
+        tRows = tRows.filter(t => t.portfolio_owner === owner);
+      }
+      const accRows = ((accRes.data ?? []) as {
+        id: number; name: string; subtype?: string | null; is_active?: boolean | null;
+      }[]).filter(a => a.is_active !== false);
+      const brokers = accRows.filter(a => matchesOwnerBroker(a, owner));
+      const holdingsMarket = hRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
+      const pricedCount = hRows.filter(r => pricedMarketMinor(r) !== null).length;
+      let asOf: string | null = null;
+      for (const r of hRows) {
+        const d = r.holdings_as_of_date;
+        if (d !== null && (asOf === null || d > asOf)) asOf = d;
+      }
+
+      // Pending broker sync: signed broker-leg postings after the latest
+      // holdings snapshot (FutureSimulator pattern — dedupe by transaction id).
+      let pending = 0;
+      if (asOf !== null && brokers.length > 0) {
+        const results = await Promise.all(brokers.map((b) =>
+          db.from('transactions')
+            .select('id, broker_postings:postings!inner(id, account_id, amount_minor)')
+            .is('voided_at', null)
+            .gt('txn_date', asOf as string)
+            .eq('broker_postings.account_id', b.id),
+        ));
+        if (cancelled) return;
+        const brokerIds = new Set(brokers.map((b) => b.id));
+        const seen = new Set<number>();
+        for (const res of results) {
+          for (const txn of (res.data ?? []) as {
+            id: number;
+            broker_postings: { id: number; account_id: number; amount_minor: number }[];
+          }[]) {
+            if (seen.has(txn.id)) continue;
+            seen.add(txn.id);
+            pending += (txn.broker_postings ?? [])
+              .filter((p) => brokerIds.has(p.account_id))
+              .reduce((a, p) => a + p.amount_minor, 0);
           }
-          // Pending Zerodha Sync: signed broker-leg postings after the snapshot
-          // (FutureSimulator pattern — dedupe by transaction id).
-          let pending = 0;
-          if (asOf !== null && brokers.length > 0) {
-            const results = await Promise.all(brokers.map((b) =>
-              db.from('transactions')
-                .select('id, broker_postings:postings!inner(id, account_id, amount_minor)')
-                .is('voided_at', null)
-                .gt('txn_date', asOf as string)
-                .eq('broker_postings.account_id', b.id),
-            ));
-            if (cancelled) return;
-            const brokerIds = new Set(brokers.map((b) => b.id));
-            const seen = new Set<number>();
-            for (const res of results) {
-              for (const txn of (res.data ?? []) as {
-                id: number;
-                broker_postings: { id: number; account_id: number; amount_minor: number }[];
-              }[]) {
-                if (seen.has(txn.id)) continue;
-                seen.add(txn.id);
-                pending += (txn.broker_postings ?? [])
-                  .filter((p) => brokerIds.has(p.account_id))
-                  .reduce((a, p) => a + p.amount_minor, 0);
-              }
-            }
-          }
-          // ALL broker-leg postings (cumulative ledger balance per month-end).
-          const brokerPostings: { txn_date: string; amount_minor: number }[] = [];
-          if (brokers.length > 0) {
-            const results = await Promise.all(brokers.map((b) =>
-              db.from('transactions')
-                .select('id, txn_date, broker_postings:postings!inner(id, account_id, amount_minor)')
-                .is('voided_at', null)
-                .eq('broker_postings.account_id', b.id)
-                .limit(10000),
-            ));
-            if (cancelled) return;
-            const brokerIds = new Set(brokers.map((b) => b.id));
-            const seen = new Set<number>();
-            for (const res of results) {
-              for (const txn of (res.data ?? []) as {
-                id: number; txn_date: string;
-                broker_postings: { id: number; account_id: number; amount_minor: number }[];
-              }[]) {
-                if (seen.has(txn.id)) continue;
-                seen.add(txn.id);
-                for (const p of txn.broker_postings ?? []) {
-                  if (brokerIds.has(p.account_id)) {
-                    brokerPostings.push({ txn_date: txn.txn_date, amount_minor: p.amount_minor });
-                  }
-                }
-              }
-            }
-          }
-          const investFlows = ((txnRes.data ?? []) as InvestmentTransactionRow[])
-            .filter(t => t.txn_type === 'buy' || t.txn_type === 'sell')
-            .map(t => ({ txn_date: t.txn_date, amount_minor: t.amount_minor }));
-          live = {
-            holdingsMarketMinor: holdingsMarket,
-            pendingSyncMinor: pending,
-            brokerPostings,
-            investFlows,
-          };
         }
-      } catch {
-        // Any failure keeps the ledger-only curve available.
+      }
+
+      // ALL broker-leg postings (cumulative ledger balance per month-end) —
+      // ledger-linked scopes only; standalone owners have zero main-ledger cash.
+      const brokerPostings: { txn_date: string; amount_minor: number }[] = [];
+      if (ledgerLinked && brokers.length > 0) {
+        const results = await Promise.all(brokers.map((b) =>
+          db.from('transactions')
+            .select('id, txn_date, broker_postings:postings!inner(id, account_id, amount_minor)')
+            .is('voided_at', null)
+            .eq('broker_postings.account_id', b.id)
+            .limit(10000),
+        ));
+        if (cancelled) return;
+        const brokerIds = new Set(brokers.map((b) => b.id));
+        const seen = new Set<number>();
+        for (const res of results) {
+          for (const txn of (res.data ?? []) as {
+            id: number; txn_date: string;
+            broker_postings: { id: number; account_id: number; amount_minor: number }[];
+          }[]) {
+            if (seen.has(txn.id)) continue;
+            seen.add(txn.id);
+            for (const p of txn.broker_postings ?? []) {
+              if (brokerIds.has(p.account_id)) {
+                brokerPostings.push({ txn_date: txn.txn_date, amount_minor: p.amount_minor });
+              }
+            }
+          }
+        }
+      }
+
+      const investFlows = tRows
+        .filter(t => t.txn_type === 'buy' || t.txn_type === 'sell')
+        .map(t => ({ txn_date: t.txn_date, amount_minor: t.amount_minor }));
+
+      if (!ledgerLinked) {
+        // Standalone owner: ZERO main-ledger cash. Build the trajectory purely
+        // from the owner's own investment cash-flow curve, back-anchored from
+        // the live market value (or the net-invested sum when nothing is priced).
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const periods = new Set<string>();
+        for (const f of investFlows) periods.add(f.txn_date.slice(0, 7));
+        periods.add(todayIso.slice(0, 7));
+        const sorted = [...periods].sort();
+        const totalNet = investFlows.reduce((a, f) => a + -f.amount_minor, 0);
+        const months: NetWorthPoint[] = sorted.map(period => {
+          const monthEnd = endOfMonthISO(`${period}-01`);
+          let investedAfter = 0;
+          for (const f of investFlows) {
+            if (f.txn_date > monthEnd) investedAfter += -f.amount_minor;
+          }
+          const isLatest = period === sorted[sorted.length - 1];
+          const value = isLatest
+            ? Math.max(0, holdingsMarket + pending)
+            : Math.max(0, (pricedCount > 0 ? holdingsMarket : totalNet) - investedAfter);
+          return {
+            period, as_of: monthEnd,
+            liquid_minor: 0, fd_minor: 0,
+            investments_minor: value,
+            liabilities_minor: 0,
+            net_worth_minor: value,
+          };
+        });
+        if (cancelled) return;
+        setTrajectory({ months });
+        setRange(months.length <= 6 ? 'All' : '6M');
+        setLiveInputs(null);
+        setBaseline('live');
+        return;
+      }
+
+      // Ledger-linked scopes: live coupling (same helpers as FutureSimulator).
+      let live: LiveInputs | null = null;
+      if (pricedCount > 0) {
+        live = {
+          holdingsMarketMinor: holdingsMarket,
+          pendingSyncMinor: pending,
+          brokerPostings,
+          investFlows,
+        };
       }
       if (cancelled) return;
       setLiveInputs(live);
       setBaseline(live !== null ? 'live' : 'ledger');
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [owner]);
 
   const all = useMemo(() => trajectory?.months ?? [], [trajectory]);
 
@@ -332,7 +390,7 @@ export default function WealthTrajectory() {
         <div className="flex flex-col items-end gap-2">
           {baseline !== null ? (
             <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Baseline">
-              {BASELINES.map((b) => (
+              {BASELINES.filter(b => hasMainLedger(owner) || b.key === 'live').map((b) => (
                 <button key={b.key} type="button" onClick={() => setBaseline(b.key)}
                         aria-pressed={baseline === b.key}
                         disabled={b.key === 'live' && liveInputs === null}
@@ -357,6 +415,11 @@ export default function WealthTrajectory() {
         </div>
       </div>
 
+      {owner !== 'all' && !hasMainLedger(owner) ? (
+        <p className="mb-2 text-[11px] text-slate-400">
+          Portfolio trajectory for {ownerLabel(owner)} — investment holdings &amp; cash flows.
+        </p>
+      ) : null}
       {all.length < 3 ? (
         <p className="mb-2 text-[11px] text-slate-400">
           Based on {all.length} month{all.length === 1 ? '' : 's'} of data.
@@ -431,7 +494,9 @@ export default function WealthTrajectory() {
 
       <p className="mt-3 text-[11px] text-slate-400">
         {baseline === 'live'
-          ? 'Current month uses live holdings + pending sync (excl. Zerodha ledger sink); prior months back-anchored from investment cash flows.'
+          ? hasMainLedger(owner)
+            ? 'Current month uses live holdings + pending sync (excl. broker ledger sink); prior months back-anchored from investment cash flows.'
+            : 'Trajectory built only from this owner’s own investment cash flows — no main-ledger cash included.'
           : 'Month-end balances (cost basis = running sum of postings, not market value).'}
       </p>
     </section>

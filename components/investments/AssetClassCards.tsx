@@ -14,6 +14,7 @@ const CLASS_LABEL: Record<VrAssetClass, string> = {
   mf: 'Mutual Funds',
   stock: 'Stocks & ETFs',
   sgb: 'Sovereign Gold Bonds',
+  nps: 'NPS',
 };
 
 const CLASSES: VrAssetClass[] = ['mf', 'stock', 'sgb'];
@@ -23,6 +24,7 @@ const SEGMENT_COLOR: Record<VrAssetClass, string> = {
   mf: 'bg-emerald-400',
   stock: 'bg-blue-400',
   sgb: 'bg-amber-400',
+  nps: 'bg-indigo-500',
 };
 
 const PAGE_CAPTION = 'Upload Holdings Statement for live value';
@@ -146,6 +148,21 @@ export default function AssetClassCards({
     cards.push({ asset_class: c, kind: 'txns', bought: buys.length, sold: sells.length, netInvested, dividends, xirr });
   }
 
+  // NPS: a card ONLY when NPS holdings exist (CRA import stores PRAN in
+  // folio and contribution cost in purchase_cost_minor). Transactions-only
+  // NPS gets no card — no cost basis is stored.
+  const nh = holdings.filter((r) => r.asset_class === 'nps');
+  if (nh.length > 0) {
+    const nt = txns.filter((r) => r.asset_class === 'nps');
+    const invested = nh.reduce((a, r) => a + (r.purchase_cost_minor ?? 0), 0);
+    const market = nh.reduce((a, r) => a + marketOf(r), 0);
+    const dividends = nt
+      .filter((r) => r.txn_type === 'dividend')
+      .reduce((a, r) => a + r.amount_minor, 0);
+    const xirr = today === null ? null : aggregateXirrMinor(nt, nh, today);
+    cards.push({ asset_class: 'nps', kind: 'holdings', count: nh.length, invested, market, pnl: market - invested, dividends, xirr });
+  }
+
   if (cards.length === 0) return null;
 
   // Asset classes the user has trades for but no Holdings Statement yet —
@@ -183,7 +200,7 @@ export default function AssetClassCards({
 
   // Allocation split of the LIVE market value (priced holdings only) across
   // asset classes, for the slim stacked bar under the hero.
-  const allocSegments = CLASSES.map((c) => {
+  const allocSegments = [...CLASSES, 'nps' as VrAssetClass].map((c) => {
     const mv = holdings
       .filter((r) => r.asset_class === c)
       .reduce((a, r) => a + (pricedMarketOf(r) ?? 0), 0);

@@ -28,9 +28,9 @@ export function shortDate(iso: string | null): string | null {
   return `${parts[2]} ${MONTHS[parts[1] - 1] ?? ''}`;
 }
 
-/** Units with class-appropriate precision: 2 decimals for MF, whole for stocks. */
+/** Units with class-appropriate precision: 2 decimals for MF and NPS, whole for stocks. */
 function unitsLabel(r: InvestmentHoldingRow): string {
-  if (r.asset_class === 'mf') return r.units.toFixed(2);
+  if (r.asset_class === 'mf' || r.asset_class === 'nps') return r.units.toFixed(2);
   return String(Math.round(r.units));
 }
 
@@ -220,7 +220,7 @@ export default function HoldingsDetailTable({
               const fullTitle = [
                 r.name,
                 r.category,
-                r.folio ? `Folio ${r.folio}` : null,
+                r.folio ? `${r.asset_class === 'nps' ? 'PRAN ' : 'Folio '}${r.folio}` : null,
                 r.instrument_key,
               ]
                 .filter(Boolean)
@@ -244,6 +244,10 @@ export default function HoldingsDetailTable({
                           title={fullTitle}
                         >
                           {r.name}
+                        </span>
+                      ) : r.asset_class === 'nps' && r.folio ? (
+                        <span className="max-w-[220px] truncate text-xs text-slate-400">
+                          PRAN {r.folio}
                         </span>
                       ) : r.category ? (
                         <span

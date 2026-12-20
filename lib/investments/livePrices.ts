@@ -375,3 +375,128 @@ export async function mapLimit<T, R>(
   );
   return out;
 }
+// ---------------------------------------------------------------------------
+// Phase 7A — NPS scheme NAVs from npsnav.in (PFRDA-derived).
+// ---------------------------------------------------------------------------
+
+/** Single JSON request; no auth, no paging. */
+export const NPS_NAV_URL = 'https://npsnav.in/api/latest';
+
+export interface NpsNav {
+  /** PFRDA scheme code, e.g. "SM008001" (matches investment_holdings.symbol). */
+  schemeId: string | null;
+  schemeName: string;
+  /** Integer paise (feed NAV is a decimal string like "56.6487"). */
+  navMinor: number;
+  /** YYYY-MM-DD from the feed's "Last Updated" column, else null. */
+  date: string | null;
+}
+
+export interface NpsNavIndex {
+  /** Uppercase scheme code -> entry (primary match key). */
+  bySchemeId: Map<string, NpsNav>;
+  /** Normalized scheme name -> entry (fallback match key). */
+  byName: Map<string, NpsNav>;
+  /** Newest "Last Updated" date seen in the feed, else null. */
+  asOf: string | null;
+}
+
+/** Collapse a scheme name to a comparable key (case/punctuation-insensitive). */
+export function normalizeSchemeName(name: string): string {
+  return String(name ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+/**
+ * Parse the npsnav.in `/api/latest` payload.
+ *
+ * VERIFIED shape (HTTP 200, 303 entries):
+ *   { data: [ { "PFM Code", "PFM Name", "Scheme Code": "SM008001",
+ *               "Scheme Name": "... SCHEME E - TIER I POP", "NAV": "56.6487",
+ *               "Last Updated": "18-12-2026", ... } ] }
+ * Unrecognised field names degrade to null rather than throwing, so a feed
+ * change cannot blank the whole index.
+ */
+export function parseNpsNavJson(json: unknown): NpsNavIndex {
+  const index: NpsNavIndex = {
+    bySchemeId: new Map(),
+    byName: new Map(),
+    asOf: null,
+  };
+  const data = (json as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return index;
+
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const pick = (...keys: string[]): string | null => {
+      for (const k of keys) {
+        const v = rec[k];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+        if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      }
+      return null;
+    };
+    const schemeId = pick('Scheme Code', 'schemeCode', 'scheme_code');
+    const schemeName = pick('Scheme Name', 'schemeName', 'scheme_name') ?? '';
+    const navRaw = pick('NAV', 'nav');
+    const updated = pick('Last Updated', 'lastUpdated', 'last_updated');
+    if (!navRaw) continue;
+    let navMinor: number;
+    try {
+      navMinor = parseMoneyToMinor(navRaw);
+    } catch {
+      continue;
+    }
+    if (navMinor <= 0) continue;
+    const date = normaliseDate(updated);
+    const entry: NpsNav = {
+      schemeId: schemeId ? schemeId.toUpperCase() : null,
+      schemeName,
+      navMinor,
+      date,
+    };
+    if (entry.schemeId) {
+      // Same code twice: keep the newer-dated entry.
+      const prev = index.bySchemeId.get(entry.schemeId);
+      if (!prev || (entry.date !== null && (prev.date === null || entry.date > prev.date))) {
+        index.bySchemeId.set(entry.schemeId, entry);
+      }
+    }
+    const key = normalizeSchemeName(schemeName);
+    if (key) {
+      const prev = index.byName.get(key);
+      if (!prev || (entry.date !== null && (prev.date === null || entry.date > prev.date))) {
+        index.byName.set(key, entry);
+      }
+    }
+    if (entry.date !== null && (index.asOf === null || entry.date > index.asOf)) {
+      index.asOf = entry.date;
+    }
+  }
+  return index;
+}
+
+/**
+ * Fetch the NPS NAV index. Throws on HTTP failure or an empty index; the
+ * caller (app/api/holdings/refresh/route.ts) catches and degrades gracefully.
+ */
+export async function fetchNpsLatestNav(): Promise<NpsNavIndex> {
+  const res = await fetch(NPS_NAV_URL, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'application/json,*/*' },
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`NPS NAV feed HTTP ${res.status}`);
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    throw new Error('NPS NAV feed returned unreadable JSON');
+  }
+  const index = parseNpsNavJson(json);
+  if (index.bySchemeId.size === 0 && index.byName.size === 0) {
+    throw new Error('NPS NAV feed parsed to 0 entries');
+  }
+  return index;
+}

@@ -1,6 +1,7 @@
 /** Shared types for the Live Investment Tracking feature (Phase 1). */
 
-export type VrAssetClass = 'mf' | 'stock' | 'sgb';
+/** Phase 7A: 'nps' added — CHECK widened by migration 20261227_add_nps_asset_class.sql. */
+export type VrAssetClass = 'mf' | 'stock' | 'sgb' | 'nps';
 
 /** Maps to public.investment_transactions.txn_type CHECK (migration 20261220). */
 export type VrTxnType =
@@ -10,7 +11,11 @@ export type VrTxnType =
   | 'split'
   | 'dividend'
   | 'demerger_in'
-  | 'demerger_out';
+  | 'demerger_out'
+  | 'expense';
+
+/** NPS scheme letters used by CRA / PFRDA scheme names ("... SCHEME E - ...", "SCHEME C", "SCHEME G"). */
+export type NpsSchemeLetter = 'E' | 'C' | 'G';
 
 /** One parsed row from a Value Research Holdings Statement. */
 export interface VrHoldingsRow {
@@ -26,6 +31,12 @@ export interface VrHoldingsRow {
   price_minor: number | null;
   market_value_minor: number | null;
   unrealised_minor: number | null;
+  /**
+   * Phase 7A: per-row price date. NPS rows carry the VR statement's "as on"
+   * date here (the NPS section reports no per-scheme date). Optional so the
+   * existing MF/stock/SGB paths are unaffected.
+   */
+  price_as_of?: string | null;
 }
 
 /** The whole parsed statement, ready for preview + upsert. */
@@ -40,6 +51,11 @@ export interface VrHoldingsStatement {
   };
   warnings: string[];
   fileName: string;
+  /**
+   * Phase 7A: PRAN detected in an NPS section (digits only). Present only when
+   * an NPS section header/footer carried "Permanent Retirement A/c No.".
+   */
+  pran?: string | null;
 }
 
 /** One parsed row from a Value Research Transaction History export. */
@@ -119,4 +135,99 @@ export interface InvestmentTransactionRow {
   external_ref: string | null;
   dedup_hash: string;
   created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7A — Protean / NSDL CRA "NPS Transaction Statement" (.csv).
+// ---------------------------------------------------------------------------
+
+/**
+ * CRA transaction kinds. The DB CHECK on investment_transactions.txn_type is
+ * deliberately NOT widened (migration 20261227 only touches asset_class and
+ * price_source), so:
+ *   contribution ("By Contribution ...") -> 'buy'     (already permitted)
+ *   billing      ("Billing for Q...")    -> 'expense' (already permitted)
+ * A future 'fee' type would need another CHECK widening — ask first.
+ */
+export type NpsCraTxnType = 'buy' | 'expense';
+
+/** Human-readable CRA row kind, kept alongside the DB-safe txn_type. */
+export type NpsCraRowKind = 'contribution' | 'billing' | 'other';
+
+/** One scheme row from the CRA "Investment Details - Scheme Wise Summary". */
+export interface NpsCraSchemeSummary {
+  scheme_letter: NpsSchemeLetter | null;
+  /** Full CRA scheme name, e.g. "... SCHEME E - TIER I POP". */
+  name: string;
+  /** PFRDA scheme code when the file carries one (e.g. SM008001), else null. */
+  scheme_id: string | null;
+  units: number | null;
+  price_minor: number | null;
+  market_value_minor: number | null;
+}
+
+/** One parsed transaction row from a CRA "Transaction Details" section. */
+export interface NpsCraTxnRow {
+  txn_date: string;
+  /** DB-safe type: contributions are 'buy', billing rows are 'expense'. */
+  txn_type: NpsCraTxnType;
+  kind: NpsCraRowKind;
+  scheme_letter: NpsSchemeLetter | null;
+  scheme_name: string;
+  scheme_id: string | null;
+  units: number | null;
+  price_minor: number | null;
+  /** Signed paise: contribution (outflow) negative, matching the DB convention. */
+  amount_minor: number;
+  dedup_hash: string;
+}
+
+/** The whole parsed CRA statement. */
+export interface NpsCraStatement {
+  /** Raw subscriber name as printed in the file (NOT normalized/owner slug). */
+  detectedOwner: string;
+  /** Digits-only PRAN, leading apostrophe stripped. */
+  pran: string | null;
+  /** YYYY-MM-DD from "NAV as on DD-Mon-YYYY", else the statement generation date. */
+  as_of_date: string | null;
+  schemeSummaries: NpsCraSchemeSummary[];
+  transactions: NpsCraTxnRow[];
+  warnings: string[];
+  fileName: string;
+}
+
+/** A holdings row shape the CRA matcher accepts (subset of InvestmentHoldingRow). */
+export interface NpsHoldingLike {
+  instrument_key: string;
+  asset_class: string;
+  name: string;
+  symbol: string | null;
+  folio: string | null;
+  units: number;
+  purchase_cost_minor: number | null;
+  price_minor: number | null;
+}
+
+/**
+ * One planned update per CRA scheme: what an upload would write into the
+ * matching NPS holding, plus how many contribution amounts are genuinely NEW
+ * (already-seen dedup hashes are excluded, so a re-upload never double-counts).
+ */
+export interface NpsSchemePlan {
+  scheme_letter: NpsSchemeLetter | null;
+  scheme_name: string;
+  scheme_id: string | null;
+  /** Matched holding (null when no NPS holding matches this scheme). */
+  matched_key: string | null;
+  matched_name: string | null;
+  /** True when the holding's stored PRAN equals the statement PRAN. */
+  pran_matched: boolean;
+  units: number | null;
+  price_minor: number | null;
+  price_as_of: string | null;
+  /** Absolute rupee sum of NEW 'buy' contributions (paise, unsigned). */
+  new_purchase_cost_minor: number;
+  /** Same sum over contributions already present in the DB (skipped). */
+  duplicate_purchase_cost_minor: number;
+  duplicate_count: number;
 }

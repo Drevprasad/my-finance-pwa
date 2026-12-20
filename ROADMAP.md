@@ -135,6 +135,30 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 
 ---
 
+## Investments Phase 7 — NPS Support (7A backend + 7B UI) — DONE
+- **Status:** `[x] DONE` (owner browser-verified after hard refresh; hang on
+  Transactions cleared, pagination + `expense` labels clean). Includes the
+  pagination follow-up: `TransactionsTable.tsx` page-based paging (50/100/250,
+  page reset on filter changes), `'expense'`/`'nps'` type-label coverage, and a
+  `MAX_PAGES` guard in `lib/investments/fetchAll.ts`. Additive migration
+  `supabase/migrations/20261227_add_nps_asset_class.sql` (widens `asset_class` to
+  include `'nps'` on both investments tables and `price_source` to include
+  `'npsnav'`, resolved from `pg_catalog`, idempotent) APPLIED and verified on the
+  deployed DB; `VrAssetClass` += `'nps'`; NPS section parsing added to
+  `lib/investments/vrExcelParser.ts` (PFRDA Scheme ID as `instrument_key`/`symbol`,
+  PRAN into `folio`, statement date as `price_as_of`); new
+  `lib/investments/npsCsvParser.ts` for Protean/NSDL CRA statements (owner, PRAN,
+  as-on date, scheme-wise summary, `By Contribution`→`buy` / `Billing`→`expense`,
+  3-tier holding match, `dedup_hash`-based no-double-count planning); live NPS NAV
+  via `fetchNpsLatestNav` (`https://npsnav.in/api/latest`) wired into
+  `app/api/holdings/refresh/route.ts`. Zero new npm packages, zero UI refactor
+  (only `Record<VrAssetClass,string>` label/colour additions); `/dad` and `/lite`
+  untouched. Parser smoke-verified on synthetic fixtures; gates pass
+  (tsc 0, lint 19 = baseline, build OK). Part 7B (UI: `CLASSES`/`TAB_ORDER`/`CLASS_ORDER`
+  += `'nps'`, CRA wiring in `HoldingsUpload`) still ahead — see `task_plan.md`.
+
+---
+
 ## Backlog / Deferred (Outside Reports Redesign)
 - `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`

@@ -1,6 +1,7 @@
 'use client';
 
 import type { KeyboardEvent } from 'react';
+import Link from 'next/link';
 import { formatINR } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
 import { ownerLabel } from '@/lib/investments/owners';
@@ -136,6 +137,43 @@ function SelectedMark() {
 const btnCls =
   'min-h-10 cursor-pointer rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 text-xs font-semibold text-gray-200 transition-colors hover:bg-slate-700/80 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
+const FOOTER_CLS =
+  'border-t border-slate-800/80 pt-3 mt-3 flex items-center justify-between gap-2 flex-wrap';
+const pillCls =
+  'rounded-full border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-xs font-semibold text-gray-200 transition-colors hover:bg-slate-700/80 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+
+/** Footer nav pills. `owner === 'all'` links bare; owner cards get `?owner=`.
+ *  stopPropagation keeps a pill click from also selecting the card scope. */
+function FooterLinks({
+  owner,
+  holdingLabel,
+  txnCount,
+}: {
+  owner: string;
+  holdingLabel: string;
+  txnCount: number;
+}) {
+  const suffix = owner === 'all' ? '' : `?owner=${owner}`;
+  return (
+    <span className="flex items-center gap-2 flex-wrap">
+      <Link
+        href={`/investments/holdings${suffix}`}
+        className={pillCls}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {holdingLabel}
+      </Link>
+      <Link
+        href={`/investments/transactions${suffix}`}
+        className={pillCls}
+        onClick={(e) => e.stopPropagation()}
+      >
+        Txns ({txnCount})
+      </Link>
+    </span>
+  );
+}
+
 interface Props {
   /** Discovered `portfolio_owner` slugs (sorted, never includes 'all'). */
   owners: string[];
@@ -151,6 +189,10 @@ interface Props {
   onAddPortfolio: () => void;
   /** Hide the grid while data is loading or failed (parent owns that state). */
   hidden?: boolean;
+  /** Optional holding count shown on the footer pill (wired in Part 2). */
+  holdingCount?: number;
+  /** Optional NPS-only flag — relabels the owner upload to "Upload .csv" (Part 2). */
+  isNpsOnly?: boolean;
 }
 
 /**
@@ -178,6 +220,8 @@ export default function FamilyAccountCards({
   onUploadForOwner,
   onAddPortfolio,
   hidden = false,
+  holdingCount,
+  isNpsOnly = false,
 }: Props) {
   const today = useToday();
   if (hidden) return null;
@@ -235,6 +279,15 @@ export default function FamilyAccountCards({
             {familyMetric.holdingsCount} holdings
           </p>
           <SyncLine metric={familyMetric} />
+          <div className={FOOTER_CLS}>
+            <FooterLinks
+              owner="all"
+              holdingLabel={
+                holdingCount !== undefined ? `Holdings (${holdingCount})` : 'Holdings'
+              }
+              txnCount={familyMetric.txnCount}
+            />
+          </div>
         </div>
       ) : null}
 
@@ -277,7 +330,12 @@ export default function FamilyAccountCards({
               </p>
             </div>
             <SyncLine metric={m} />
-            <div className="mt-2">
+            <div className={FOOTER_CLS}>
+              <FooterLinks
+                owner={o}
+                holdingLabel={`Holdings (${m.holdingsCount})`}
+                txnCount={m.txnCount}
+              />
               <button
                 type="button"
                 className={btnCls}
@@ -286,7 +344,7 @@ export default function FamilyAccountCards({
                   onUploadForOwner(o);
                 }}
               >
-                Upload .xls
+                {isNpsOnly ? 'Upload .csv' : 'Upload'}
               </button>
             </div>
           </div>
