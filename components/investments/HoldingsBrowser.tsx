@@ -4,6 +4,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card } from '@/components/ui';
 import HoldingsDetailTable, { shortDate } from '@/components/investments/HoldingsDetailTable';
+import HoldingTxnModal from '@/components/investments/HoldingTxnModal';
+import HoldingTxnDrawer from '@/components/investments/HoldingTxnDrawer';
+import TxnUndoToast, { type TxnUndoPayload } from '@/components/investments/TxnUndoToast';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import { getSupabase } from '@/lib/supabase';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
@@ -88,9 +91,11 @@ function pnlOf(r: InvestmentHoldingRow): number | null {
  * tab row is hidden when only one asset class exists (auto-selected).
  *
  * Read-only apart from the inline NSE ticker editor on stock rows with no
- * resolved symbol — that writes investment_holdings.symbol only.
- * Must be mounted inside a <Suspense> boundary (useSearchParams + Next 16
- * static prerendering).
+ * resolved symbol and the per-row '⋮' menu (notes + removal). Both write
+ * investment_holdings (and removal may delete investment_transactions); the
+ * menu's onMutated refetches BOTH tables via load(), keeping XIRR inputs and
+ * owner discovery consistent. Must be mounted inside a <Suspense> boundary
+ * (useSearchParams + Next 16 static prerendering).
  */
 export default function HoldingsBrowser() {
   const router = useRouter();
@@ -108,6 +113,14 @@ export default function HoldingsBrowser() {
   const [sort, setSort] = useState<SortKey>('market');
   const [perf, setPerf] = useState<PerfFilter>('all');
   const [symbolError, setSymbolError] = useState<string | null>(null);
+  /** The holding whose "add a transaction" modal is open (null = closed). */
+  const [txnTarget, setTxnTarget] = useState<InvestmentHoldingRow | null>(null);
+  /** The holding whose transaction drawer is open (null = closed). */
+  const [drawerTarget, setDrawerTarget] = useState<InvestmentHoldingRow | null>(null);
+
+  /** Transaction Summary + exact-snapshot Undo toast. Held HERE (not inside the
+   * modal / drawer) so it survives their close, and outlives the 10s window. */
+  const [undoToast, setUndoToast] = useState<TxnUndoPayload | null>(null);
   const req = useRef(0);
   // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family),
   // preserving ?asset=, so InvestmentsSubNav links keep the same scope on the
@@ -295,6 +308,7 @@ export default function HoldingsBrowser() {
         : 'text-slate-400';
 
   return (
+    <>
     <Card>
       <div className="space-y-4">
         <InvestmentsSubNav
@@ -418,10 +432,43 @@ export default function HoldingsBrowser() {
               onSymbolSave={saveSymbol}
               xirrBy={xirrBy ?? undefined}
               computeGroupXirr={computeGroupXirr}
+              onMutated={load}
+              onAddTxn={setTxnTarget}
+              onViewTxns={setDrawerTarget}
             />
           </>
         )}
       </div>
     </Card>
+    {/* "Add a transaction" for the clicked holding. Saving refetches BOTH tables. */}
+    {txnTarget !== null ? (
+      <HoldingTxnModal
+        holding={txnTarget}
+        onClose={() => setTxnTarget(null)}
+        onSaved={async () => {
+          setTxnTarget(null);
+          await load();
+        }}
+        onUndo={setUndoToast}
+      />
+    ) : null}
+    {/* Per-row transaction drawer: scoped list plus inline edit / delete, whose
+        writes refetch BOTH tables. */}
+    {drawerTarget !== null ? (
+      <HoldingTxnDrawer
+        holding={drawerTarget}
+        onClose={() => setDrawerTarget(null)}
+        onMutated={load}
+        onUndo={setUndoToast}
+      />
+    ) : null}
+    {/* Summary toast, bottom-right. Its undo() already refetches via load(). */}
+    {undoToast !== null ? (
+      <TxnUndoToast
+        payload={undoToast}
+        onDismiss={() => setUndoToast(null)}
+      />
+    ) : null}
+    </>
   );
 }

@@ -2,6 +2,7 @@
 
 import { Fragment, useMemo, useState } from 'react';
 import { formatINR, formatINRSigned } from '@/lib/money';
+import HoldingRowMenu from '@/components/investments/HoldingRowMenu';
 import { holdingXirrKey, xirrDisplayable, xirrTone } from '@/lib/investments/xirr';
 import {
   groupHoldings,
@@ -58,6 +59,17 @@ function tickerOf(symbol: string | null): string | null {
 
 function pnlTone(pnl: number): string {
   return pnl >= 0 ? 'text-emerald-400' : 'text-red-400';
+}
+
+/** Subtle note indicator: a muted pencil glyph whose title carries the note.
+ * Rendered only when holding.notes is non-empty. */
+function NoteIcon({ notes }: { notes?: string | null }) {
+  if (!notes || !notes.trim()) return null;
+  return (
+    <span title={notes} aria-hidden="true" className="text-xs text-slate-400">
+      {'\u270E'}
+    </span>
+  );
 }
 
 function pnlPillCls(pnl: number): string {
@@ -304,6 +316,9 @@ function FlatRow({
   tabTotalMarket,
   xirrBy,
   onSymbolSave,
+  onMutated,
+  onAddTxn,
+  onViewTxns,
 }: {
   row: InvestmentHoldingRow;
   showOwner: boolean;
@@ -311,6 +326,12 @@ function FlatRow({
   tabTotalMarket: number;
   xirrBy?: Map<string, number | null>;
   onSymbolSave?: (row: InvestmentHoldingRow, symbol: string) => Promise<void>;
+  onMutated?: () => Promise<void> | void;
+  /** Opens the "add a transaction" modal for this row. Omitted hides the menu item. */
+  onAddTxn?: (row: InvestmentHoldingRow) => void;
+  /** Opens this row's transaction drawer (view / edit its transactions).
+   * Omitted hides the menu item. */
+  onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
   const fig = figuresOf(row, tabTotalMarket);
   const ticker = row.asset_class === 'stock' ? tickerOf(row.symbol) : null;
@@ -319,6 +340,7 @@ function FlatRow({
       <td className="py-3 pr-3 align-top">
         <div className="flex flex-wrap items-center gap-x-2">
           <NameCell row={row} />
+          <NoteIcon notes={row.notes} />
           {showOwner || isFamilyView ? (
             <OwnerPill owner={row.portfolio_owner} prominent={false} />
           ) : null}
@@ -345,6 +367,16 @@ function FlatRow({
         xirr={xirrBy?.get(holdingXirrKey(row)) ?? null}
         showXirr={Boolean(xirrBy)}
       />
+      <td className="py-3 pl-1 text-right align-top">
+        {onMutated ? (
+          <HoldingRowMenu
+            holding={row}
+            onMutated={onMutated}
+            onAddTxn={onAddTxn}
+            onViewTxns={onViewTxns}
+          />
+        ) : null}
+      </td>
     </tr>
   );
 }
@@ -360,6 +392,9 @@ function GroupRow({
   onToggle,
   tabTotalMarket,
   xirrBy,
+  onMutated,
+  onAddTxn,
+  onViewTxns,
 }: {
   group: GroupedHolding<InvestmentHoldingRow>;
   isFamilyView: boolean;
@@ -367,6 +402,9 @@ function GroupRow({
   onToggle: () => void;
   tabTotalMarket: number;
   xirrBy?: Map<string, number | null>;
+  onMutated?: () => Promise<void> | void;
+  onAddTxn?: (row: InvestmentHoldingRow) => void;
+  onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
   const first = group.children[0];
   const isStockGroup = first.asset_class === 'stock';
@@ -434,6 +472,9 @@ function GroupRow({
               isFamilyView={isFamilyView}
               tabTotalMarket={tabTotalMarket}
               xirrBy={xirrBy}
+              onMutated={onMutated}
+              onAddTxn={onAddTxn}
+              onViewTxns={onViewTxns}
             />
           ))
         : null}
@@ -452,12 +493,18 @@ function ChildRow({
   isFamilyView,
   tabTotalMarket,
   xirrBy,
+  onMutated,
+  onAddTxn,
+  onViewTxns,
 }: {
   row: InvestmentHoldingRow;
   index: number;
   isFamilyView: boolean;
   tabTotalMarket: number;
   xirrBy?: Map<string, number | null>;
+  onMutated?: () => Promise<void> | void;
+  onAddTxn?: (row: InvestmentHoldingRow) => void;
+  onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
   const fig = figuresOf(row, tabTotalMarket);
   return (
@@ -467,11 +514,13 @@ function ChildRow({
           <div className="flex flex-wrap items-center gap-x-2">
             <OwnerPill owner={row.portfolio_owner} prominent />
             <span className="text-xs text-slate-400">{accountLabelOf(row, index)}</span>
+            <NoteIcon notes={row.notes} />
           </div>
         ) : (
           <div className="flex flex-wrap items-center gap-x-2">
             <span className="text-sm text-gray-200">{accountLabelOf(row, index)}</span>
             <span className="text-xs text-slate-400">{labelOf(row.portfolio_owner)}</span>
+            <NoteIcon notes={row.notes} />
           </div>
         )}
       </td>
@@ -486,6 +535,16 @@ function ChildRow({
         xirr={xirrBy?.get(holdingXirrKey(row)) ?? null}
         showXirr={Boolean(xirrBy)}
       />
+      <td className="py-2.5 pl-1 text-right align-top">
+        {onMutated ? (
+          <HoldingRowMenu
+            holding={row}
+            onMutated={onMutated}
+            onAddTxn={onAddTxn}
+            onViewTxns={onViewTxns}
+          />
+        ) : null}
+      </td>
     </tr>
   );
 }
@@ -582,6 +641,9 @@ export default function HoldingsDetailTable({
   owner,
   ownersCount,
   onSymbolSave,
+  onMutated,
+  onAddTxn,
+  onViewTxns,
   xirrBy,
   computeGroupXirr,
 }: {
@@ -591,6 +653,15 @@ export default function HoldingsDetailTable({
   ownersCount?: number;
   /** Persist a manually supplied NSE ticker; omitted when editing is unavailable. */
   onSymbolSave?: (row: InvestmentHoldingRow, symbol: string) => Promise<void>;
+  /** Per-row '⋮' menu refetch handler (note edit / remove). Omitted hides the
+   * action column entirely. */
+  onMutated?: () => Promise<void> | void;
+  /** Opens the "add a transaction" modal for a clicked holding. Omitted keeps
+   * that menu item hidden. */
+  onAddTxn?: (row: InvestmentHoldingRow) => void;
+  /** Opens the per-row transaction drawer for a clicked holding (view / edit
+   * its transactions). Omitted keeps that menu item hidden. */
+  onViewTxns?: (row: InvestmentHoldingRow) => void;
   /** Per-holding XIRR rates keyed by `${portfolio_owner}|${instrument_key}`. */
   xirrBy?: Map<string, number | null>;
   /**
@@ -750,6 +821,9 @@ export default function HoldingsDetailTable({
                 onSort={changeSort}
                 hideClass=" hidden xl:table-cell"
               />
+              {onMutated ? (
+                <th className="w-12 pb-2 pr-1 font-medium" aria-label="Row actions" />
+              ) : null}
             </tr>
           </thead>
           <tbody className="text-gray-200">
@@ -763,6 +837,9 @@ export default function HoldingsDetailTable({
                   onToggle={() => toggleExpand(g.groupKey)}
                   tabTotalMarket={tabTotalMarket}
                   xirrBy={xirrBy}
+                  onMutated={onMutated}
+                  onAddTxn={onAddTxn}
+                  onViewTxns={onViewTxns}
                 />
               ) : (
                 <FlatRow
@@ -773,6 +850,9 @@ export default function HoldingsDetailTable({
                   tabTotalMarket={tabTotalMarket}
                   xirrBy={xirrBy}
                   onSymbolSave={onSymbolSave}
+                  onMutated={onMutated}
+                  onAddTxn={onAddTxn}
+                  onViewTxns={onViewTxns}
                 />
               ),
             )}
@@ -801,6 +881,9 @@ export default function HoldingsDetailTable({
                 ) : null}
               </td>
               <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 text-right hidden xl:table-cell" />
+              {onMutated ? (
+                <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-1" />
+              ) : null}
             </tr>
           </tfoot>
         </table>

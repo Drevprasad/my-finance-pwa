@@ -113,6 +113,9 @@ export interface InvestmentHoldingRow {  id: number;
   price_as_of: string | null;
   price_source: string;
   source: string;
+  /** Owner-written free-text note (investment_holdings.notes text). Optional:
+   * rows predating the column read as undefined. */
+  notes?: string | null;
   created_at: string;
   updated_at: string;
 }

@@ -1,5 +1,101 @@
 # Task Plan
 
+## Active phase: Per-Row `⋮` Menu — Part 1 of 3 (portal menu + note + remove)
+Status: [~] BUILT (unverified — `npx tsc --noEmit` clean; browser check pending).
+Zero new npm packages. `investment_holdings.notes text` assumed present in
+Supabase. `/dad`, `/lite`, `WealthTrajectory.tsx`, `FutureSimulator.tsx`, bank
+CSV import untouched.
+
+1. [~] `lib/investments/types.ts`: `InvestmentHoldingRow` gains
+   `notes?: string | null`. `HoldingsBrowser.tsx` selects `'*'`, so notes are
+   fetched automatically (no column-list change needed).
+2. [~] New `components/investments/HoldingRowMenu.tsx`: `⋮` trigger
+   (`aria-label="Holding actions"`, min-h-10/min-w-10) opening a
+   `createPortal(..., document.body)` fixed dropdown positioned via
+   `getBoundingClientRect()` (flips upward near the viewport bottom),
+   dismissed by outside-click / Escape. Items: Edit/view transactions +
+   Add a transaction (hidden while callbacks unwired), Add/edit a note
+   (built-in NoteModal: Save/Clear Note/Cancel → updates
+   `investment_holdings.notes` by id), Remove (red; built-in RemoveModal:
+   counts matching `investment_transactions` rows, unchecked-by-default
+   "Also delete N linked transactions", deletes holding by id + optionally
+   the linked rows). All modals: dark slate, backdrop + Escape close,
+   `focus:ring-2 focus:ring-blue-400/60`. Then `onMutated()`.
+   NOTE (VERIFIED deviation): `investment_transactions` has NO symbol column
+   (migration 20261220_investment_holdings.sql), so the linked-txn match is
+   `portfolio_owner` + (`instrument_key` OR `name`) only.
+3. [~] `HoldingsDetailTable.tsx`: narrow right-most action column (`""`
+   header, `aria-label="Row actions"`, hidden entirely when `onMutated`
+   omitted) rendering `<HoldingRowMenu />` on every flat row and every
+   expanded child row; NOT on collapsed grouped parent rows. Subtle `✎` note
+   icon (`title={notes}`) beside the holding name / child account label when
+   `notes` is non-empty. `HoldingsBrowser.tsx` passes `onMutated={load}`
+   (refetches holdings AND transactions).
+
+Gate & stop: `npx tsc --noEmit` ONLY (clean). Part 2 (`HoldingTxnModal`) and
+Part 3 (`HoldingTxnsDrawer`) NOT built. HARD STOP until user browser check.
+
+### Per-Row `⋮` menu — Part 2 of 3 (add-a-transaction modal)
+Status: [~] BUILT (unverified — `npx tsc --noEmit` clean; lint not run per
+tsc-only instruction; no browser check yet).
+- [~] `components/investments/HoldingTxnModal.tsx` created (scoped modal, 1
+  insert into `investment_transactions` + 1 update of the clicked holding by id,
+  `onSaved()` → `load()` in HoldingsBrowser). Zero SQL changes; 'sip'→'buy' and
+  'interest'→'dividend' to satisfy the existing txn_type CHECK; no `symbol` write
+  (column does not exist); Notes → `external_ref` (no notes column).
+- [~] `HoldingsDetailTable.tsx`: optional `onAddTxn` threaded through
+  FlatRow / ChildRow / GroupRow into `HoldingRowMenu`.
+- [~] `HoldingsBrowser.tsx`: `txnTarget` state, `onAddTxn={setTxnTarget}`,
+  modal mount + `load()` refetch of both tables.
+- [x] Part 3 of 3: edit/view existing transactions (`HoldingTxnsDrawer`) — STOP.
+
+### Per-Row `⋮` menu — Part 3 of 3 (scoped transaction drawer)
+Status: [~] BUILT (unverified — gates pass; no browser check yet).
+- [~] `components/investments/HoldingTxnDrawer.tsx` created: right-edge slide-over
+  portal (backdrop + Escape close, no `window.confirm`); header = clicked holding
+  name, capitalised `portfolio_owner` badge, asset class + folio/symbol subtitle,
+  transaction count, `+ Add` (opens `HoldingTxnModal` scoped to that holding), `✕`.
+- [~] Scoped list: `investment_transactions` selected by `portfolio_owner`, ordered
+  `txn_date` desc, filtered by `matchesHolding` (owner match + `holding_id === h.id`,
+  else `instrument_key`, else case-insensitive `name`; there is no `symbol` column).
+  Each row shows date ("18 Dec 2024"), type badge, units, price/NAV and amount
+  (`formatINR`) with compact inline Edit / Delete.
+- [~] Inline edit expands the row (Date, Type, Units, Price/NAV, Amount + Save/Cancel);
+  inline delete swaps to Confirm/Cancel. Sign is re-derived from the type
+  (`signedMinor`); writes update `investment_transactions` by `id`, then patch the
+  clicked `investment_holdings` row by `id` with the DELTA (old contribution removed,
+  new one applied) clamped ≥ 0 via `unitContribution` / `costContribution` /
+  `patchHolding`; `avg_cost_minor` re-derived only when units move. Both call
+  `load()` + `onMutated()` so table, KPIs and XIRR update immediately.
+- [~] `HoldingsDetailTable.tsx`: optional `onViewTxns` threaded through
+  FlatRow / ChildRow / GroupRow / default export into `HoldingRowMenu`.
+- [~] `HoldingsBrowser.tsx`: `drawerTarget` state, `onViewTxns={setDrawerTarget}`,
+  drawer mount with `onMutated={load}`.
+- [~] `TxnUndoToast.tsx` (NEW): typed `TxnUndoPayload` + fixed bottom-right dark card
+  (z-50). Line 1 = Added/Updated/Deleted badge + holdingName + muted owner pill.
+  Line 2 = `date · TYPE · units @ ₹price` (units segment dropped when units is 0) +
+  bold `Total` via `formatINR`; edits with a changed amount show `prev → new`.
+  Undo (`Undoing…` → dismiss) + `✕`; auto-dismiss 10000ms, paused while hovered/undoing.
+- [~] Snapshot wiring, zero SQL / zero new packages:
+  - `HoldingTxnModal.tsx`: optional `onUndo`; holding `units`/`purchase_cost_minor`/
+    `avg_cost_minor` captured pre-write; insert `.select('id').single()`; undo deletes
+    that id, restores the snapshot, refetches via `onSaved`.
+  - `HoldingTxnDrawer.tsx`: optional `onUndo` + `HoldingSnapshot` + `restoreHolding()`.
+    Edit undo restores the row's original fields + holding snapshot.
+    Delete undo fetches the full row (`select('*')`) BEFORE deleting and re-inserts it
+    (id stripped), then restores the snapshot; both refetch via `onMutated()`.
+  - Inline delete-confirm bar now shows `Date · TYPE · Total Value` instead of generic text.
+  - `HoldingsBrowser.tsx` lifts `undoToast` state, passes `onUndo={setUndoToast}` to both
+    children and mounts the toast (its undo already refetches through `load`).
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems (13 err / 6 warn) =
+  baseline, 0 on touched files; `npm run build` OK (14 routes).
+- [x] DONE — whole phase incl. the Undo toast. Owner browser check PASSED on
+  `/investments/holdings`: per-row `⋮` menu (Edit/view transactions, Add a
+  transaction, Add/edit a note, Remove) and the transaction summary + Undo toast
+  all behave correctly.
+
+---
+
 ## Active phase: Phase 7, Part 7B-2 — NPS Card, Allocation Bar & Holdings Tab
 Status: [x] VERIFIED (owner browser check passed on /investments/transactions after hard
 refresh — hang cleared; pagination + NPS expense labels clean; temp test user + /tmp/hangtest
@@ -139,7 +235,7 @@ look clean). Temp test user `repro-temp@myfinance.com` + seeded rows deleted;
 `/tmp/hangtest/` removed.
 Status: `[x] DONE` — committed together with Phase 7 (owner authorized).
 
-## Active phase (new): Clubbed Holdings — Parts 1 + 2 of 2
+## Previous phase: Clubbed Holdings — Parts 1 + 2 of 2
 Status: [x] DONE (owner browser-verified on /investments/holdings AND /investments/transactions)
 
 Create ONLY `lib/investments/groupHoldings.ts`. Zero SQL/API changes, zero new npm packages.
