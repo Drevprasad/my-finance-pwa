@@ -139,7 +139,7 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 - `[-] DEFERRED` Credit card opening balance (~2026-09-30 via Edit Initial ₹; confirm on statement first)
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`
 - `[-] DEFERRED` Lite Manage panel (`NameList`): 48px Delete buttons + confirm dialog
-- `[-] DEFERRED` Investment tracking tables (`instruments`, `investment_txns`) with owner-only RLS
+- `[x] DONE` Investment tracking tables — SUPERSEDED by `investment_holdings` + `investment_transactions` (`supabase/migrations/20261220_investment_holdings.sql`, owner-scoped RLS); shipped as Investments Phase 1
 - `[-] DEFERRED` Investigate earlier unexplained Reports total (Sep–Dec categories 33, 34, 46)
 - `[-] DEFERRED` Upcoming credit-card due date, recurring bills, and budgets
 - `[-] PARKED` Owner phone lite view (later — do not touch Dad's `/lite` or `/dad` during desktop work)## Import: Dedicated /import Workspace + Triage Fixes

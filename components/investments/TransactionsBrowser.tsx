@@ -1,0 +1,127 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Banner, Card, CardTitle } from '@/components/ui';
+import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
+import TransactionsTable from '@/components/investments/TransactionsTable';
+import { getSupabase } from '@/lib/supabase';
+import type { InvestmentHoldingRow, InvestmentTransactionRow, VrAssetClass } from '@/lib/investments/types';
+
+const TAB_LABEL: Record<VrAssetClass, string> = {
+  mf: 'Mutual Funds',
+  stock: 'Stocks & ETFs',
+  sgb: 'SGBs',
+};
+const TAB_ORDER: VrAssetClass[] = ['mf', 'stock', 'sgb'];
+
+const TAB_CLS = {
+  active: 'bg-blue-600 text-white',
+  idle: 'bg-gray-800 text-gray-300 hover:text-white',
+};
+
+/**
+ * Dedicated transactions browse (mounted at /investments/transactions).
+ * Owner discovery mirrors PortfolioSection (union of holdings + transactions
+ * owners) so the switcher matches the Investments page. Top-level asset tabs
+ * (Mutual Funds / Stocks & ETFs, plus SGBs only when SGB rows exist) split
+ * MF and Stock transactions cleanly; ?owner= and ?asset= search params set
+ * the initial selection. Renders TransactionsTable with the externally
+ * controlled asset prop (no redundant "All assets" dropdown). Must be mounted
+ * inside a <Suspense> boundary (useSearchParams + static prerendering).
+ */
+export default function TransactionsBrowser() {
+  const params = useSearchParams();
+  const [owners, setOwners] = useState<string[]>([]);
+  const [rows, setRows] = useState<InvestmentTransactionRow[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [owner, setOwner] = useState(() => params.get('owner') ?? 'all');
+  const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
+    const a = params.get('asset');
+    return a === 'stock' || a === 'sgb' ? (a as VrAssetClass) : 'mf';
+  });
+  const req = useRef(0);
+
+  const load = useCallback(async () => {
+    const my = ++req.current;
+    const db = getSupabase();
+    const [rowsRes, holdingsRes] = await Promise.all([
+      db.from('investment_transactions').select('*').order('txn_date'),
+      db.from('investment_holdings').select('portfolio_owner'),
+    ]);
+    if (my !== req.current) return;
+    setLoadError(rowsRes.error?.message ?? holdingsRes.error?.message ?? null);
+    const tRows = ((rowsRes.data as InvestmentTransactionRow[]) ?? []);
+    setRows(tRows);
+    const ownerSet = new Set<string>();
+    for (const r of tRows) ownerSet.add(r.portfolio_owner);
+    for (const r of ((holdingsRes.data as Pick<InvestmentHoldingRow, 'portfolio_owner'>[]) ?? [])) {
+      ownerSet.add(r.portfolio_owner);
+    }
+    setOwners(Array.from(ownerSet).sort());
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      await load();
+    })();
+  }, [load]);
+
+  const scopedRows = rows === null
+    ? []
+    : owner === 'all'
+      ? rows
+      : rows.filter((r) => r.portfolio_owner === owner);
+
+  // Available asset tabs = classes with stored transactions for this owner;
+  // SGB only when SGB rows exist. Falls back to MF when the requested class
+  // has no rows (never change state here — derive, don't set).
+  const available = TAB_ORDER.filter((c) => scopedRows.some((r) => r.asset_class === c));
+  const activeAsset = available.includes(assetChoice) ? assetChoice : (available[0] ?? 'mf');
+
+  const loading = rows === null;
+
+  return (
+    <Card>
+      <CardTitle>Investment Transactions</CardTitle>
+      <div className="space-y-4">
+        <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
+
+        {loadError ? (
+          <Banner kind="error">{loadError}</Banner>
+        ) : loading ? (
+          <p className="text-sm text-gray-400">Loading transactions…</p>
+        ) : rows.length === 0 ? (
+          <p className="text-sm text-gray-400">
+            No stored transactions yet. Upload a Value Research Transaction History on the
+            Investments page.
+          </p>
+        ) : (
+          <>
+            <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
+              {available.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-pressed={activeAsset === c}
+                  onClick={() => setAssetChoice(c)}
+                  className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                    activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
+                  }`}
+                >
+                  {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
+                </button>
+              ))}
+            </div>
+            <TransactionsTable
+              key={`${owner}:${activeAsset}`}
+              rows={scopedRows}
+              owner={owner}
+              asset={activeAsset}
+            />
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}

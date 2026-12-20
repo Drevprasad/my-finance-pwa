@@ -1,0 +1,706 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { Banner, btn } from '@/components/ui';
+import { formatINR, formatINRSigned } from '@/lib/money';
+import { parseVrFile } from '@/lib/investments/vrExcelParser';
+import type {
+  VrAssetClass,
+  VrHoldingsRow,
+  VrHoldingsStatement,
+  VrParsedUpload,
+  VrTxnRow,
+  VrTxnStatement,
+  VrTxnType,
+} from '@/lib/investments/types';
+import { getSupabase } from '@/lib/supabase';
+
+const CLASS_LABEL: Record<VrAssetClass, string> = {
+  mf: 'Mutual Funds',
+  stock: 'Stocks & ETFs',
+  sgb: 'Sovereign Gold Bonds',
+};
+
+const TXN_LABEL: Record<VrTxnType, string> = {
+  buy: 'Investment',
+  sell: 'Redemption',
+  bonus: 'Bonus',
+  split: 'Stock Split',
+  dividend: 'Dividend',
+  demerger_in: 'Demerger In',
+  demerger_out: 'Demerger Out',
+};
+
+function Kpi({ label, value, tone }: { label: string; value: string; tone?: 'pos' | 'neg' }) {
+  return (
+    <div>
+      <p className="text-xs text-gray-400">{label}</p>
+      <p
+        className={`text-lg sm:text-xl font-bold tabular ${
+          tone === 'pos' ? 'text-emerald-400' : tone === 'neg' ? 'text-red-400' : 'text-gray-100'
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
+
+/** Compact breakdown badge (emerald = new, amber = duplicates/updates, slate = unchanged/removed). */
+function Badge({ text, tone }: { text: string; tone: 'new' | 'warn' | 'muted' }) {
+  const cls = {
+    new: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400',
+    warn: 'border-amber-500/40 bg-amber-500/10 text-amber-400',
+    muted: 'border-slate-600/60 bg-slate-800/60 text-slate-300',
+  }[tone];
+  return (
+    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-semibold ${cls}`}>
+      {text}
+    </span>
+  );
+}
+
+/** True when a parsed file has nothing new to insert (frontend dedup says skip). */
+function entryUpToDate(entry: ParsedEntry): boolean {
+  if (entry.parsed.kind === 'txn') {
+    const d = entry.txnDiff;
+    return d !== undefined && d.newRows.length === 0;
+  }
+  const d = entry.holdDiff;
+  return (
+    d !== undefined &&
+    d.newRows.length === 0 &&
+    d.updatedRows.length === 0 &&
+    d.removedKeys.length === 0
+  );
+}
+
+function diffSummaryOf(entry: ParsedEntry): string {
+  if (entry.parsed.kind === 'txn') {
+    const d = entry.txnDiff;
+    if (!d) return '';
+    return `${d.newRows.length} new · ${d.duplicateCount} duplicates`;
+  }
+  const d = entry.holdDiff;
+  if (!d) return '';
+  return `${d.newRows.length} new · ${d.updatedRows.length} updated · ${d.unchangedCount} unchanged · ${d.removedKeys.length} removed`;
+}
+
+function upToDateNote(entry: ParsedEntry): string | null {
+  if (entry.parsed.kind === 'txn') {
+    const d = entry.txnDiff;
+    return d !== undefined && d.newRows.length === 0
+      ? `Already up to date — all ${d.duplicateCount} transactions already imported (0 new). ${entry.fileName}`
+      : null;
+  }
+  const d = entry.holdDiff;
+  return entryUpToDate(entry) && d !== undefined
+    ? `Already up to date — all ${d.unchangedCount} holdings match saved data. ${entry.fileName}`
+    : null;
+}
+
+interface ParsedEntry {
+  fileName: string;
+  parsed: VrParsedUpload;
+  /** Frontend dedup results computed at parse time (zero SQL changes). */
+  txnDiff?: TxnDiff;
+  holdDiff?: HoldDiff;
+}
+
+/** Transactions partitioned against `dedup_hash` values already saved. */
+interface TxnDiff {
+  newRows: VrTxnRow[];
+  duplicateCount: number;
+}
+
+/** Holdings diffed against saved rows by `instrument_key`. */
+interface HoldDiff {
+  newRows: VrHoldingsRow[];
+  updatedRows: VrHoldingsRow[];
+  unchangedCount: number;
+  removedKeys: string[];
+}
+
+const DIFF_PAGE = 1000;
+
+/**
+ * Fetch every saved `dedup_hash` for this owner (paginated) and partition the
+ * parsed rows into new vs already-imported. RLS scopes rows to this user.
+ */
+async function diffTxns(db: ReturnType<typeof getSupabase>, st: VrTxnStatement): Promise<TxnDiff> {
+  const existing = new Set<string>();
+  for (let from = 0; ; from += DIFF_PAGE) {
+    const { data, error } = await db
+      .from('investment_transactions')
+      .select('dedup_hash')
+      .eq('portfolio_owner', st.portfolio_owner)
+      .range(from, from + DIFF_PAGE - 1);
+    if (error) throw new Error(`Could not check duplicates: ${error.message}`);
+    for (const r of data ?? []) existing.add(String(r.dedup_hash));
+    if (!data || data.length < DIFF_PAGE) break;
+  }
+  const newRows = st.rows.filter((r) => !existing.has(r.dedup_hash));
+  return { newRows, duplicateCount: st.rows.length - newRows.length };
+}
+
+/**
+ * Fetch saved holdings for this owner and diff by `instrument_key` comparing
+ * units, purchase_cost_minor, price_minor, holdings_as_of_date, folio, name,
+ * category. Rows only in the DB become `removed` (position fully exited).
+ */
+async function diffHoldings(
+  db: ReturnType<typeof getSupabase>,
+  st: VrHoldingsStatement,
+): Promise<HoldDiff> {
+  const existing: Array<{
+    instrument_key: string;
+    units: number | null;
+    purchase_cost_minor: number | null;
+    price_minor: number | null;
+    holdings_as_of_date: string | null;
+    folio: string | null;
+    name: string | null;
+    category: string | null;
+  }> = [];
+  for (let from = 0; ; from += DIFF_PAGE) {
+    const { data, error } = await db
+      .from('investment_holdings')
+      .select(
+        'instrument_key, units, purchase_cost_minor, price_minor, holdings_as_of_date, folio, name, category',
+      )
+      .eq('portfolio_owner', st.portfolio_owner)
+      .range(from, from + DIFF_PAGE - 1);
+    if (error) throw new Error(`Could not compare holdings: ${error.message}`);
+    for (const r of data ?? []) existing.push(r);
+    if (!data || data.length < DIFF_PAGE) break;
+  }
+
+  const byKey = new Map(existing.map((r) => [r.instrument_key, r]));
+  const newRows: VrHoldingsRow[] = [];
+  const updatedRows: VrHoldingsRow[] = [];
+  let unchangedCount = 0;
+  for (const r of st.rows) {
+    const ex = byKey.get(r.instrument_key);
+    if (!ex) {
+      newRows.push(r);
+      continue;
+    }
+    const changed =
+      ex.units !== r.units ||
+      (ex.purchase_cost_minor ?? null) !== (r.purchase_cost_minor ?? null) ||
+      (ex.price_minor ?? null) !== (r.price_minor ?? null) ||
+      (ex.holdings_as_of_date ?? null) !== (st.as_of_date ?? null) ||
+      (ex.folio ?? null) !== (r.folio ?? null) ||
+      ex.name !== r.name ||
+      (ex.category ?? null) !== (r.category ?? null);
+    if (changed) updatedRows.push(r);
+    else unchangedCount += 1;
+  }
+
+  const keys = new Set(st.rows.map((r) => r.instrument_key));
+  const removedKeys = existing
+    .filter((e) => !keys.has(e.instrument_key))
+    .map((e) => e.instrument_key);
+
+  return { newRows, updatedRows, unchangedCount, removedKeys };
+}
+
+/**
+ * Upload one or both Value Research files at once — Holdings Statement and/or
+ * Transaction History .xls (the parser auto-detects which is which). At parse
+ * time each file is diffed against rows already saved for that portfolio
+ * owner (frontend dedup — zero SQL changes):
+ *  - Transactions → partition by saved `dedup_hash`; only NEW rows are
+ *    inserted (upsert on user_id,portfolio_owner,dedup_hash with
+ *    ignoreDuplicates as a safety net). Exact "X new · Y duplicates skipped"
+ *    counts are reported — never a raw "Saved 612".
+ *  - Holdings → diff by `instrument_key` (units, cost, price, as-of date,
+ *    folio, name, category); only new + updated rows are upserted and removed
+ *    positions are deleted. "X new · Y updated · Z unchanged · W removed".
+ * `registerOpen` lets the parent trigger this hidden file picker from an
+ * external button (per-owner sync status strip).
+ */
+export default function HoldingsUpload({
+  onSaved,
+  registerOpen,
+}: {
+  onSaved: () => void;
+  registerOpen?: (open: () => void) => void;
+}) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [parsedList, setParsedList] = useState<ParsedEntry[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  useEffect(() => {
+    registerOpen?.(() => fileRef.current?.click());
+  }, [registerOpen]);
+
+  async function onPick(files: File[]) {
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    const db = getSupabase();
+    const entries: ParsedEntry[] = [];
+    const failures: string[] = [];
+    for (const f of files) {
+      try {
+        const parsed = await parseVrFile(f);
+        const entry: ParsedEntry = { fileName: f.name, parsed };
+        // Frontend dedup: compare against rows already saved for this owner.
+        if (parsed.kind === 'txn') {
+          entry.txnDiff = await diffTxns(db, parsed.statement);
+        } else {
+          entry.holdDiff = await diffHoldings(db, parsed.statement);
+        }
+        entries.push(entry);
+      } catch (e) {
+        failures.push(
+          `${f.name}: ${e instanceof Error ? e.message : 'Could not parse or compare this file.'}`,
+        );
+      }
+    }
+    setParsedList(entries);
+    if (failures.length > 0) setError(failures.join(' · '));
+    setBusy(false);
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  async function save() {
+    if (parsedList.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const db = getSupabase();
+      const { data } = await db.auth.getUser();
+      const userId = data.user?.id;
+      if (!userId) throw new Error('Please sign in to save.');
+
+      let hNew = 0;
+      let hUpdated = 0;
+      let hRemoved = 0;
+      let tNew = 0;
+      let tDup = 0;
+      for (const entry of parsedList) {
+        if (entry.parsed.kind === 'txn') {
+          const diff: TxnDiff = entry.txnDiff ?? {
+            newRows: entry.parsed.statement.rows,
+            duplicateCount: 0,
+          };
+          // Insert ONLY new rows; duplicates are skipped, never re-saved.
+          if (diff.newRows.length > 0) {
+            await saveTxns(db, userId, entry.parsed.statement, diff.newRows);
+          }
+          tNew += diff.newRows.length;
+          tDup += diff.duplicateCount;
+        } else {
+          const diff: HoldDiff = entry.holdDiff ?? {
+            newRows: entry.parsed.statement.rows,
+            updatedRows: [],
+            unchangedCount: 0,
+            removedKeys: [],
+          };
+          // Upsert only new + updated; delete only removed positions.
+          if (diff.newRows.length + diff.updatedRows.length > 0 || diff.removedKeys.length > 0) {
+            await saveHoldings(db, userId, entry.parsed.statement, diff);
+          }
+          hNew += diff.newRows.length;
+          hUpdated += diff.updatedRows.length;
+          hRemoved += diff.removedKeys.length;
+        }
+      }
+
+      const parts: string[] = [];
+      if (hNew + hUpdated + hRemoved > 0) {
+        parts.push(`Holdings: ${hNew} new, ${hUpdated} updated, ${hRemoved} removed`);
+      }
+      if (tNew > 0 || tDup > 0) {
+        parts.push(`Transactions: ${tNew} new, ${tDup} duplicates skipped`);
+      }
+      setDone(
+        parts.length > 0
+          ? parts.join(' · ') + (parsedList.length > 1 ? ` (${parsedList.length} files)` : '')
+          : 'Already up to date — nothing to save.',
+      );
+      setParsedList([]);
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Save failed.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTxns(
+    db: ReturnType<typeof getSupabase>,
+    userId: string,
+    st: VrTxnStatement,
+    rows: VrTxnRow[],
+  ) {
+    const payload = rows.map((r) => ({
+      user_id: userId,
+      portfolio_owner: st.portfolio_owner,
+      txn_date: r.txn_date,
+      txn_type: r.txn_type,
+      instrument_key: r.instrument_key,
+      asset_class: r.asset_class,
+      name: r.name,
+      units: r.units,
+      price_minor: r.price_minor,
+      amount_minor: r.amount_minor,
+      source: 'vr_history',
+      external_ref: r.folio ?? r.demat,
+      dedup_hash: r.dedup_hash,
+    }));
+
+    // ignoreDuplicates kept as a safety net on top of the frontend partition.
+    const { error: upErr } = await db
+      .from('investment_transactions')
+      .upsert(payload, { onConflict: 'user_id,portfolio_owner,dedup_hash', ignoreDuplicates: true });
+    if (upErr) throw new Error(upErr.message);
+  }
+
+  async function saveHoldings(
+    db: ReturnType<typeof getSupabase>,
+    userId: string,
+    st: VrHoldingsStatement,
+    diff: HoldDiff,
+  ) {
+    const now = new Date().toISOString();
+    const rows = [...diff.newRows, ...diff.updatedRows].map((r) => ({
+      user_id: userId,
+      portfolio_owner: st.portfolio_owner,
+      instrument_key: r.instrument_key,
+      asset_class: r.asset_class,
+      name: r.name,
+      folio: r.folio,
+      symbol: r.symbol,
+      category: r.category,
+      units: r.units,
+      avg_cost_minor: r.avg_cost_minor,
+      purchase_cost_minor: r.purchase_cost_minor,
+      holdings_as_of_date: st.as_of_date,
+      price_minor: r.price_minor,
+      price_as_of: st.as_of_date,
+      price_source: 'vr_snapshot',
+      source: 'vr_holdings',
+      updated_at: now,
+    }));
+
+    if (rows.length > 0) {
+      const { error: upErr } = await db
+        .from('investment_holdings')
+        .upsert(rows, { onConflict: 'user_id,portfolio_owner,instrument_key' });
+      if (upErr) throw new Error(upErr.message);
+    }
+
+    // Remove ONLY positions the diff found fully exited for this owner.
+    if (diff.removedKeys.length > 0) {
+      const { error: delErr } = await db
+        .from('investment_holdings')
+        .delete()
+        .eq('portfolio_owner', st.portfolio_owner)
+        .in('instrument_key', diff.removedKeys);
+      if (delErr) throw new Error(delErr.message);
+    }
+  }
+
+  const allUpToDate =
+    parsedList.length > 0 && parsedList.every((entry) => entryUpToDate(entry));
+
+  function cancel() {
+    setParsedList([]);
+    setError(null);
+    setDone(null);
+    if (fileRef.current) fileRef.current.value = '';
+  }
+
+  function removeAt(idx: number) {
+    setParsedList((list) => list.filter((_, i) => i !== idx));
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className={`${btn('primary')} focus:ring-2 focus:ring-blue-400/60 focus:outline-none`}
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+        >
+          {busy ? 'Working…' : 'Upload VR Statements (.xls)'}
+        </button>
+        <p className="text-xs text-slate-400">
+          Supports Holdings Statement &amp; Transaction History — select 1 or both
+        </p>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".xls,.xlsx"
+          multiple
+          className="sr-only"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            if (files.length > 0) void onPick(files);
+          }}
+        />
+      </div>
+
+      {error ? <Banner kind="error">{error}</Banner> : null}
+      {done ? <Banner kind="success">{done}</Banner> : null}
+
+      {parsedList.length > 0 ? (
+        <div className="surface-panel rounded-2xl p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-gray-100">Review before saving</h3>
+              <p className="text-xs text-slate-400">
+                {parsedList.length} file{parsedList.length > 1 ? 's' : ''} ready
+              </p>
+            </div>
+            {allUpToDate ? (
+              <button
+                type="button"
+                className={`${btn('primary')} focus:ring-2 focus:ring-blue-400/60 focus:outline-none`}
+                disabled
+              >
+                Already up to date
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`${btn('primary')} focus:ring-2 focus:ring-blue-400/60 focus:outline-none`}
+                disabled={busy}
+                onClick={() => void save()}
+              >
+                {busy
+                  ? 'Saving…'
+                  : parsedList.length > 1
+                    ? `Save All (${parsedList.length} files)`
+                    : 'Save'}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`${btn('neutral')} focus:ring-2 focus:ring-blue-400/60 focus:outline-none`}
+              disabled={busy}
+              onClick={cancel}
+            >
+              Cancel
+            </button>
+          </div>
+          {allUpToDate ? (
+            <Banner kind="info">
+              {parsedList.map((entry, idx) => {
+                const note = upToDateNote(entry);
+                return note ? (
+                  <p key={`${entry.fileName}-${idx}`} className="text-xs">• {note}</p>
+                ) : null;
+              })}
+            </Banner>
+          ) : null}
+          <ul className="space-y-2">
+            {parsedList.map((entry, idx) => (
+              <li key={`${entry.fileName}-${idx}`} className="flex items-center gap-2 text-xs text-gray-200">
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 shrink-0 rounded-full ${
+                    entryUpToDate(entry) ? 'bg-slate-400' : 'bg-emerald-400'
+                  }`}
+                />
+                <span className="min-w-0 flex-1">
+                  {entry.parsed.kind === 'holdings'
+                    ? `Holdings Statement — ${labelOf(entry.parsed.statement.portfolio_owner)} · ${entry.parsed.statement.rows.length} holdings · ${entry.fileName}${diffSummaryOf(entry) ? ` · ${diffSummaryOf(entry)}` : ''}`
+                    : `Transaction History — ${labelOf(entry.parsed.statement.portfolio_owner)} · ${entry.parsed.statement.rows.length} rows · ${entry.fileName}${diffSummaryOf(entry) ? ` · ${diffSummaryOf(entry)}` : ''}`}
+                </span>
+                {parsedList.length > 1 ? (
+                  <button
+                    type="button"
+                    className="min-h-10 shrink-0 rounded-lg px-2 text-xs text-slate-400 transition-colors hover:text-gray-200 focus:ring-2 focus:ring-blue-400/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`Remove ${entry.fileName}`}
+                    disabled={busy}
+                    onClick={() => removeAt(idx)}
+                  >
+                    ✕
+                  </button>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {parsedList.map((entry, idx) =>
+        entry.parsed.kind === 'holdings' ? (
+          <HoldingsPreview key={`${entry.fileName}-${idx}`} st={entry.parsed.statement} diff={entry.holdDiff} />
+        ) : (
+          <TxnPreview key={`${entry.fileName}-${idx}`} st={entry.parsed.statement} diff={entry.txnDiff} />
+        ),
+      )}
+    </div>
+  );
+}
+
+function HoldingsPreview({ st, diff }: { st: VrHoldingsStatement; diff?: HoldDiff }) {
+  const counts = (['mf', 'stock', 'sgb'] as VrAssetClass[])
+    .map((c) => ({ asset_class: c, count: st.rows.filter((r) => r.asset_class === c).length }))
+    .filter((x) => x.count > 0);
+
+  return (
+    <div className="surface-panel rounded-2xl p-4">
+      <div className="mb-3">
+        <div>
+          <h3 className="text-sm font-semibold text-gray-100">Holdings Statement details</h3>
+          <p className="text-xs text-gray-500">
+            {st.fileName} · Owner: {labelOf(st.portfolio_owner)} · As of:{' '}
+            {st.as_of_date ?? 'unknown'}
+          </p>
+        </div>
+      </div>
+
+      {diff ? (
+        <div className="mb-3 flex flex-wrap items-center gap-2" aria-label="Holdings diff">
+          <Badge text={`${diff.newRows.length} new`} tone="new" />
+          <Badge text={`${diff.updatedRows.length} updated`} tone="warn" />
+          <Badge text={`${diff.unchangedCount} unchanged`} tone="muted" />
+          <Badge text={`${diff.removedKeys.length} removed`} tone="muted" />
+        </div>
+      ) : null}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {counts.map((c) => (
+          <Kpi key={c.asset_class} label={CLASS_LABEL[c.asset_class]} value={String(c.count)} />
+        ))}
+        <Kpi label="Total Invested" value={formatINR(st.totals.invested_minor ?? 0)} />
+        <Kpi label="Market Value" value={formatINR(st.totals.market_value_minor ?? 0)} />
+        <Kpi
+          label="Unrealised P&L"
+          value={formatINRSigned(st.totals.unrealised_minor ?? 0)}
+          tone={(st.totals.unrealised_minor ?? 0) >= 0 ? 'pos' : 'neg'}
+        />
+      </div>
+
+      <Warnings warnings={st.warnings} />
+
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-gray-400">
+              <th className="pb-2 pr-3">Instrument</th>
+              <th className="pb-2 pr-3">Class</th>
+              <th className="pb-2 pr-3 text-right">Units</th>
+              <th className="pb-2 pr-3 text-right">Invested</th>
+              <th className="pb-2 text-right">Market Value</th>
+            </tr>
+          </thead>
+          <tbody className="text-gray-200">
+            {st.rows.map((r) => (
+              <tr key={r.instrument_key} className="border-t border-gray-800">
+                <td className="py-2 pr-3">
+                  {r.name}
+                  {r.symbol ? <span className="ml-2 text-xs text-gray-500">{r.symbol}</span> : null}
+                </td>
+                <td className="py-2 pr-3 text-xs text-gray-400">{CLASS_LABEL[r.asset_class]}</td>
+                <td className="py-2 pr-3 text-right tabular">{r.units}</td>
+                <td className="py-2 pr-3 text-right tabular">
+                  {r.purchase_cost_minor !== null ? formatINR(r.purchase_cost_minor) : '—'}
+                </td>
+                <td className="py-2 text-right tabular">
+                  {r.market_value_minor !== null ? formatINR(r.market_value_minor) : '—'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function TxnPreview({ st, diff }: { st: VrTxnStatement; diff?: TxnDiff }) {
+  const typeCounts = (Object.keys(st.counts) as VrTxnType[])
+    .map((t) => ({ txn_type: t, count: st.counts[t] }))
+    .filter((x) => x.count > 0);
+
+  return (
+    <div className="surface-panel rounded-2xl p-4">
+      <div className="mb-3">
+        <div>
+          <h3 className="text-sm font-semibold text-gray-100">Transaction History details</h3>
+          <p className="text-xs text-gray-500">
+            {st.fileName} · Owner: {labelOf(st.portfolio_owner)} · As of:{' '}
+            {st.as_of_date ?? 'unknown'}
+          </p>
+        </div>
+      </div>
+
+      {diff ? (
+        <div className="mb-3 flex flex-wrap items-center gap-2" aria-label="Transaction dedup">
+          <Badge text={`${diff.newRows.length} new`} tone="new" />
+          {diff.duplicateCount > 0 ? (
+            <Badge text={`${diff.duplicateCount} duplicates skipped`} tone="warn" />
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {typeCounts.map((t) => (
+          <Kpi key={t.txn_type} label={TXN_LABEL[t.txn_type]} value={String(t.count)} />
+        ))}
+        <Kpi label="Invested" value={formatINR(st.totals.invested_minor)} tone="neg" />
+        <Kpi label="Realised" value={formatINR(st.totals.realised_minor)} tone="pos" />
+      </div>
+
+      <Warnings warnings={st.warnings} />
+
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-gray-400">
+              <th className="pb-2 pr-3">Date</th>
+              <th className="pb-2 pr-3">Instrument</th>
+              <th className="pb-2 pr-3">Type</th>
+              <th className="pb-2 pr-3 text-right">Units</th>
+              <th className="pb-2 text-right">Amount</th>
+            </tr>
+          </thead>
+          <tbody className="text-gray-200">
+            {st.rows.map((r, i) => (
+              <tr key={`${r.dedup_hash}-${i}`} className="border-t border-gray-800">
+                <td className="py-2 pr-3 tabular text-xs">{r.txn_date}</td>
+                <td className="py-2 pr-3">{r.name}</td>
+                <td className="py-2 pr-3 text-xs text-gray-400">{TXN_LABEL[r.txn_type]}</td>
+                <td className="py-2 pr-3 text-right tabular">
+                  {r.units !== null ? r.units : '—'}
+                </td>
+                <td
+                  className={`py-2 text-right tabular ${r.amount_minor >= 0 ? 'text-emerald-400' : 'text-gray-200'}`}
+                >
+                  {formatINRSigned(r.amount_minor)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function Warnings({ warnings }: { warnings: string[] }) {
+  if (warnings.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <Banner kind="info">
+        {warnings.map((w, idx) => (
+          <p key={`${idx}-${w}`} className="text-xs">• {w}</p>
+        ))}
+      </Banner>
+    </div>
+  );
+}
+
+function labelOf(owner: string): string {
+  return owner === 'unknown' ? owner : owner.charAt(0).toUpperCase() + owner.slice(1);
+}

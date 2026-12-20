@@ -843,3 +843,250 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
 - Staged all modified files, new ImportReferencePanel.tsx, ImportSummaryCard.tsx
   deletion, and planning docs.
 - Commit: `Import: Reorder nav, polish workspace, and add account-first reference flow`.
+
+## Session: Live Investment Tracking — Step 1 read-only audit + plan (no code edits)
+- Audited database/database_schema.sql, package.json, app/investments/page.tsx,
+  components/reports/{WealthTrajectory,FutureSimulator}.tsx, components/
+  {InvestmentsPanel,SnapshotStrip}.tsx, docs/DESIGN_MASTER.md, ROADMAP.md,
+  lib/supabase.ts, lib/csv.ts, supabase/migrations/*. Findings F54–F58 appended.
+- Key results: xlsx@0.20.3 SheetJS handles OLE2 .xls natively (xlrd quirk is
+  Python-only; lib/csv.ts:598-600 read path proven); next.config.ts has no
+  output:'export' so route handlers work, but repo has ZERO server-side Supabase
+  auth (client anon key + RLS only) → /api route needs client-supplied JWT;
+  /investments page does not compute net worth (SnapshotStrip/net_worth_trajectory
+  do); Zerodha inclusion in account_balances needs a data check query.
+- task_plan.md rewritten with the full 3-phase plan ([ ] TODO); 4 open decisions
+  recorded (migration folder, portfolio identity, sign convention, price history).
+- HARD STOP: Phase 1 blueprint presented; awaiting owner approval before any
+  code or SQL. No files under app/, components/, lib/, database/, supabase/ edited.
+
+## Session: Phase 1 BUILT (unverified) — schema + VR parser + upload/switcher
+- Created supabase/migrations/20261220_investment_holdings.sql per owner's
+  refinements: portfolio_owner NOT NULL; holdings unique
+  (user_id, portfolio_owner, instrument_key) (no as-of date, so monthly
+  re-upload upserts cleanly); symbol/category/price_source columns;
+  transactions add demerger_in/demerger_out + dedup_hash unique
+  (user_id, portfolio_owner, dedup_hash). Owner-all RLS on both tables.
+- Created lib/investments/{types.ts, vrExcelParser.ts} — section-aware
+  header-name column mapping (SGB shifted cols handled), Total/footnote rows
+  skipped, Name:/As of captured, parseMoneyToMinor/parseDateToISO reused.
+- Created components/investments/{PortfolioSwitcher, HoldingsUpload,
+  HoldingsTable, PortfolioSection}.tsx; mounted <PortfolioSection /> in
+  app/investments/page.tsx above the existing panels (untouched).
+- Gates: npx tsc --noEmit clean; npm run lint 19 problems (13 err / 6 warn) —
+  equal to the ≤19 gate, 0 issues on new files (fixed one set-state-in-effect
+  via async-IIFE pattern); npm run build OK (all routes prerender).
+- HARD STOP: awaiting owner to run the migration in Supabase SQL Editor and
+  browser-test uploading Holdings Statement_ashokrao_18-Dec-2026.xls before
+  commit. NOT committed; /dad, /lite, CSV import untouched.
+
+## Session: Phase 1 bug fixes from owner browser test (parser + UI only)
+- HoldingsUpload: warning list key now `${idx}-${w}` so duplicate warnings
+  never collide (React key error fixed).
+- vrExcelParser: (1) rejects Transaction History exports — probes top 15 rows
+  of every sheet for "Transaction History" or Transaction Date+Transaction
+  Type headers and throws the requested message (0 rows, Save blocked by
+  HoldingsUpload's catch); (2) as-of regex now matches both "As of" and
+  "as on" dates (HOLDINGS STATEMENT as on 18-Dec-2026 + section headers);
+  (3) name-column matcher accepts "SGB Name".
+- Gates: tsc clean; lint 19 (13 err / 6 warn) = baseline, 0 on
+  components/investments + lib/investments; build OK. HARD STOP for owner
+  re-test with Holdings Statement_ashokrao_18-Dec-2026.xls. No SQL changes.
+
+## Session — VR Transaction History auto-detect (frontend-only, no SQL)
+- types.ts: added VrTxnType, VrTxnRow, VrTxnStatement, VrParsedUpload union.
+- vrExcelParser.ts: added unified parseVrFile auto-detect entry (replaces the
+  Transaction-History throw); added isTxnHistory, parseHoldings,
+  parseTxnHistory; kept parseVrHoldings/parseVrTransactionHistory wrappers.
+  Txn parsing: both sheets, header-name mapping, txn_type map (demerger first),
+  sign flip (buy −/sell +), '--'→null, DD-Mon-YY→ISO, FNV-1a dedup_hash with
+  per-occurrence #idx for same-day partial fills.
+- HoldingsUpload.tsx: rewritten to use parseVrFile; separate HoldingsPreview /
+  TxnPreview branches; Save Transactions upserts investment_transactions on
+  (user_id,portfolio_owner,dedup_hash), external_ref = folio ?? demat.
+- PortfolioSection.tsx: owner discovery now unions investment_holdings +
+  investment_transactions.
+- Gates: tsc OK; lint 19 (13e/6w) baseline, 0 on investments files; build OK.
+
+## Session — Phase 1 polish (UI-only)
+- PortfolioSection.tsx: per-owner investment_transactions counts computed in
+  loadOwners; pill next to PortfolioSwitcher "N transactions stored" for the
+  selected scope (All = summed); counts passed to HoldingsTable.
+- HoldingsTable.tsx: empty state now shows "N transactions stored for X. Upload
+  a Value Research Holdings Statement (.xls) to see live holdings & P&L." when
+  transactions exist but holdings are empty.
+- HoldingsUpload.tsx: raw file input replaced with btn('primary') button
+  "Upload VR Statement (.xls)" + sr-only input, focus:ring-2 ring-blue-400/60.
+- Gates: tsc OK; lint 19 (13e/6w) baseline, 0 on components/investments; build OK.
+
+## Phase 1 polish — asset-class cards + Transactions browse (frontend-only)
+- Added `InvestmentTransactionRow` to `lib/investments/types.ts`
+  (note: an earlier edit accidentally truncated `InvestmentHoldingRow`;
+  body restored via append — tsc confirms).
+- NEW `components/investments/AssetClassCards.tsx`: headline KPI strip
+  (Invested / Market Value / Unrealised P&L with % / Dividends when >0) +
+  per-class cards `grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3`,
+  `.surface-panel`, `.tabular`, slate-400 captions. Holdings-kind cards:
+  Invested / Market Value / Unrealised P&L (+₹/+%) / count / dividends.
+  Txn-only cards: Net Invested `sum(-amount_minor)` over buy+sell,
+  Bought/Sold caption, Dividends, Market Value "—" + upload hint.
+  SGB card only when SGB rows exist. Returns null when no data.
+- NEW `components/investments/TransactionsTable.tsx`: read-only owner-filtered
+  browse; min-h-10 select filters (asset: All/MF/Stocks, type:
+  All/Buy/Sell/Dividend/Other) + name/ISIN search; date-desc sort
+  (tie → id desc); class badge + owner tag when 'all'; semantic type pills
+  (buy red, sell/dividend emerald, other amber); Units/Price
+  `hidden sm:table-cell`; "Show 50 more" pagination (PAGE_SIZE 50).
+- `HoldingsTable.tsx` refactored to prop-driven (`rows` prop, no self-fetch);
+  empty-state text unchanged (txnCounts-based).
+- `PortfolioSection.tsx` rewritten: single `Promise.all` fetch of both tables
+  feeds cards + tables; Holdings/Transactions segmented switcher
+  (aria-pressed, counts, `viewChoice ?? autoView`, auto-Transactions when
+  holdings=0 & txns>0, resets on owner change); static pill removed.
+- Gates: `npx tsc --noEmit` OK; `npm run lint` 19 problems (13e/6w) baseline,
+  0 on components/investments; `npm run build` OK.
+- Status: [~] BUILT (unverified) — HARD STOP for owner browser check before commit.
+
+## 2026-12-20 — UI/routing refactor: compact /investments + dedicated transactions page
+- VERIFIED: AssetClassCards headline Invested now sums per-class totals
+  (holdings purchase cost, else net-invested from buy/sell txns); Market Value
+  & Unrealised P&L show muted slate-400 "—" when holdings.length === 0; grid
+  is md:grid-cols-2 with lg:grid-cols-3 only for 3 cards; per-card
+  "View {Class} transactions →" links (/investments/transactions?asset=…
+  + &owner= preserved).
+- VERIFIED: PortfolioSection — inline TransactionsTable + Holdings/Transactions
+  toggle removed; "Transactions (N) →" secondary link (bg-gray-700, min-h-10,
+  focus ring) beside PortfolioSwitcher, carries ?owner= when selected.
+- VERIFIED: TransactionsTable gains `asset?: VrAssetClass` prop — hides the
+  "All assets" dropdown and filters by the page-level tab when supplied.
+- VERIFIED: NEW app/investments/transactions/page.tsx (AppShell wide, back
+  link, Suspense-wrapped TransactionsBrowser) + NEW
+  components/investments/TransactionsBrowser.tsx (PortfolioSwitcher +
+  MF/Stocks/SGB asset tabs with counts, ?owner=/?asset= init, derived
+  fallback, per-owner/asset remount key).
+- Gates: `npx tsc --noEmit` OK; `npm run lint` 19 problems (13 err / 6 warn)
+  baseline, 0 on investments files; `npm run build` OK — route
+  `/investments/transactions` prerendered static (Suspense boundary works).
+- Status: [~] BUILT (unverified) — HARD STOP for owner browser check.
+
+## Session: VR upload UX — per-owner sync status strip (frontend-only, zero SQL)
+- Discovered `HoldingsUpload.tsx` already implements multi-file selection
+  (VERIFIED: `multiple` at :229, stacked preview, `Save All (N files)`,
+  `registerOpen` hook at :68/:77, helper-hint text) — Item 2 was done.
+- Implemented Item 1 in `components/investments/PortfolioSection.tsx`:
+  - `openPickerRef` + stable `registerOpen` (useCallback) wired into
+    HoldingsUpload; amber status pills trigger the hidden file picker.
+  - Per-owner sync stats derived in-render (no state/effect): latest
+    `holdings_as_of_date` + txn count/latest `txn_date` per owner; selected
+    owner shows its own stats, `All` aggregates across all owners.
+  - Two pills in a `role="group"` strip beside PortfolioSwitcher: emerald
+    dot + `Holdings · 18 Dec 2026` / `History · N txns (last <date>)` when
+    present; amber `Missing (click to upload)` button when absent (min-h-10,
+    focus:ring-2 ring-blue-400/60, border-amber-500/50).
+  - Locale-independent `fmtAsOf` (YYYY-MM-DD → "18 Dec 2026"); strip hidden
+    while loading or on load error.
+- Gates: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 err /
+  6 warn) — exact baseline, 0 on components/investments; `npm run build`
+  OK (10 static routes).
+- No SQL/schema changes; `/dad`, `/lite`, bank CSV import untouched.
+- Status `[~] BUILT (unverified)`. HARD STOP: awaiting owner browser check
+  before committing Phase 1.
+
+## Session — VR upload UX cleanup (pre-Phase-1 commit)
+- VERIFIED: Fixed 3 issues before Phase 1 commit:
+  1. AssetClassCards.tsx — Portfolio summary Unrealised P&L / Return % now strictly from holdings
+     (holdingsMarket − holdingsInvested); txn-only net-invested fallback never mixed in.
+     Added `text-slate-400` note under Market Value: "Excl. <classes> — upload full Holdings Statement"
+     when holdings exist but some classes are txn-only.
+  2. lib/investments/vrExcelParser.ts — folio matcher restricted to `/\bfolio\b/i` and excludes
+     headers containing portfolio/weight/% (both holdings and transaction header maps).
+  3. HoldingsTable.tsx — removed redundant Total Invested/Market Value/Unrealised P&L totals bar
+     (Portfolio summary + asset-class cards already show these).
+- Gates: tsc TSC_OK; lint 19 problems (13 err / 6 warn) = baseline, 0 in components/investments;
+  build OK. Status: [~] BUILT (unverified) — HARD STOP for owner browser check of /investments.
+
+## Session — VR upload duplication tracking & prevention (frontend-only, zero SQL)
+- VERIFIED (pre-existing, unchanged): intra-file transaction dedup already in
+  lib/investments/vrExcelParser.ts — per-occurrence index (`seenBase` map,
+  `dedup_hash = fnv1a(baseKey)#idx`) preserves same-day split fills and keeps
+  re-uploads 100% idempotent.
+- Changed:
+  1. HoldingsUpload.tsx — at parse time each file is diffed vs saved rows:
+     `diffTxns` paginates existing dedup_hash per portfolio_owner and partitions
+     rows into newRows/duplicateCount; `diffHoldings` diffs by instrument_key
+     (units, purchase_cost_minor, price_minor, holdings_as_of_date, folio,
+     name, category) → new/updated/unchanged/removed. Preview badges:
+     `X new` (emerald) + `Y duplicates skipped` (amber) for txns;
+     `X new · Y updated · Z unchanged · W removed` for holdings.
+  2. save() inserts ONLY newRows (upsert + ignoreDuplicates safety net) and
+     upserts only new+updated holdings; deletes only `removed` keys
+     (replaces the old not-in-all-keys delete). Done banner reports exact
+     counts (e.g. "Transactions: 0 new, 612 duplicates skipped").
+  3. Up-to-date handling: Save button disabled ("Already up to date") when
+     every file has no changes; info banner shows per-file
+     "Already up to date — all Y transactions already imported (0 new)" /
+     "Already up to date — all Z holdings match saved data".
+  4. vrExcelParser.ts — holdings intra-file duplicate rows now consolidated
+     into ONE warning with a count (first occurrence kept).
+- Gates: tsc TSC_OK; lint 19 problems (13 err / 6 warn) = baseline, 0 in
+  components/investments; build OK. Status: [~] BUILT (unverified).
+- HARD STOP: owner browser test — upload Holdings Statement
+  "Holdings Statement_dattprasad_18-Dec-2026 (2).xls" twice and
+  Transaction History All-time again; expect all-unchanged/0-new on 2nd upload.
+
+## Session — HoldingsUpload Cancel + per-file dismiss (UI-only, zero SQL/parser)
+- Added secondary Cancel button (btn('neutral'), min-h-10, focus:ring-2
+  focus:ring-blue-400/60) beside Save/Save All in the review panel; cancels
+  clear parsedList, error, done banners and reset the hidden file input so the
+  same file can be re-picked. Disabled while busy (save in flight).
+- Added per-file remove button (aria-label="Remove <filename>", ✕) on each
+  preview list item when >1 file queued; drops just that file.
+- Gates: tsc TSC_OK; lint 19 (13 err/6 warn) = baseline, 0 in HoldingsUpload;
+  build OK. Status: [~] BUILT (unverified). HARD STOP for owner browser check.
+
+## Session — All-sections VR parser + /investments/holdings (frontend/parser only, zero SQL)
+- `lib/investments/vrExcelParser.ts`: replaced loose `sectionOf(joined)` with
+  `sectionTitleOf(cells)` (col 0 only, anchored, "As of …" stripped) so Stocks &
+  ETFs is no longer skipped/mis-keyed; `... Total` row now closes the section and
+  the scan CONTINUES (no break) → MF + Stocks & ETFs + SGBs all parsed.
+  `matchHeader` rewritten to normalised header keys (Stock/ETF Name, Quantity,
+  Market Price, Invested Amount, Sub-Industry, ISIN). New `folioOf()` helper:
+  standalone `\bfolio\b` (portfolio/weight/% excluded) + 'Not Applicable' /
+  'Not Available' → null, applied to holdings and txn rows. Per-section total
+  rows are summed across sections (grand-total ignored) instead of keeping only
+  the last one; row-sum fallback kept.
+- `PortfolioSection.tsx`: `<HoldingsTable />` removed (import + usage, plus the
+  now-unused `txnCounts` state); toolbar gains `Holdings (N) →` →
+  `/investments/holdings` carrying `?owner=`; PortfolioSwitcher rendered only
+  when `owners.length > 1` (hidden, not deleted — reappears with 2 owners).
+- `AssetClassCards.tsx`: Unrealised P&L/% strictly from holdings with BOTH
+  `purchase_cost_minor` and `price_minor` + units (`pricedRows`); txn-only
+  net-invested never subtracted; 0/unpriced → muted "—". Holdings-kind cards
+  gain `View holdings (N) →` → `/investments/holdings?asset=<class>` beside
+  `Transactions →` (owner preserved).
+- NEW `app/investments/holdings/page.tsx` (AppShell wide, back link, `<Suspense>`),
+  `components/investments/HoldingsBrowser.tsx` (asset tabs w/ counts, search on
+  name/symbol/folio/ISIN/category, sort by Market Value / Unrealised P&L /
+  Invested / Name, owner switcher hidden at 1 owner, `?owner=`/`?asset=`),
+  `components/investments/HoldingsDetailTable.tsx` (`.tabular` table: Instrument,
+  Units, Invested, Market Value, Unrealised P&L & %; market value only from
+  price×units — no cost fallback; summary strip).
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems (13 err / 6 warn) =
+  baseline, 0 new (2 transient unused-var warnings in HoldingsDetailTable fixed
+  by rendering the invested/market summary); `npm run build` OK — 13 static routes
+  incl. `/investments/holdings` prerendered.
+- `git status`: modified `app/investments/page.tsx`, `progress.md`, `task_plan.md`;
+  untracked `components/investments/`, `lib/investments/`, `app/investments/holdings/`,
+  `app/investments/transactions/`, `supabase/migrations/20261220_investment_holdings.sql`.
+- Status: `[~] BUILT (unverified)`. HARD STOP — owner must re-upload
+  "Holdings Statement_dattprasad_18-Dec-2026 (2).xls" and confirm 35 holdings
+  (2 MF + 33 Stocks & ETFs), then check /investments/holdings.
+
+## Phase 1 verification (owner browser check) — MARKED DONE
+- Owner confirmed in browser: all 35 holdings load (2 Mutual Funds + 33 Stocks &
+  ETFs), `/investments/holdings` asset tabs + search/sort work, dedup detection
+  still correct, Cancel still clears the panel.
+- `task_plan.md` Phase 1 all items → `[x]`, status → `[x] DONE`; ROADMAP backlog
+  "Investment tracking tables" line superseded by `investment_holdings` /
+  `investment_transactions`.
+- Committed: `Investments: Phase 1 — schema, VR holdings/transactions upload, dedup & holdings browser`.
