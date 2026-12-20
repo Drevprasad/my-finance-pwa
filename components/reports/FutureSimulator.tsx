@@ -8,6 +8,9 @@ import { getSupabase } from '@/lib/supabase';
 import { formatINR, formatINRCompact, MINOR_PER_RUPEE } from '@/lib/money';
 import { addDaysISO, startOfMonthISO } from '@/lib/dates';
 import { useToday } from '@/lib/use-today';
+import { brokerAccounts } from '@/lib/investments/broker';
+import { pricedMarketMinor } from '@/lib/investments/xirr';
+import type { InvestmentHoldingRow } from '@/lib/investments/types';
 import type { DashboardSummary, NetWorthPoint, NetWorthTrajectory, SummaryPeriod } from '@/lib/types';
 
 type Horizon = 1 | 3 | 5;
@@ -17,6 +20,12 @@ const HORIZONS: { key: Horizon; label: string }[] = [
   { key: 1, label: '1Y' },
   { key: 3, label: '3Y' },
   { key: 5, label: '5Y' },
+];
+
+type Baseline = 'live' | 'ledger';
+const BASELINES: { key: Baseline; label: string }[] = [
+  { key: 'live', label: 'Live Portfolio' },
+  { key: 'ledger', label: 'Ledger Only' },
 ];
 
 const SLIDER_MAX_RUPEES = 200000;   // ₹2,00,000 per month
@@ -114,10 +123,18 @@ function SliderRow({ label, value, suffix, min, max, step, display, onChange }: 
  * starting balance from net_worth_trajectory(1) and the savings default from the
  * trailing-3-complete-months average net cash flow via dashboard_summary; no data
  * or calculations leave the client.
+ *
+ * Baseline toggle (Phase 3): "Live Portfolio" replaces the ledger baseline with
+ * ledgerStart − broker cash + priced live-holdings market + pending Zerodha Sync
+ * (option (b), zero SQL); "Ledger Only" keeps the original ledger net worth.
+ * Defaults to "Live Portfolio" when a live baseline is computable.
  */
 export default function FutureSimulator() {
   const today = useToday();
-  const [startMinor, setStartMinor] = useState<number | null>(null); // null until loaded
+  const [ledgerStartMinor, setLedgerStartMinor] = useState<number | null>(null); // null until loaded
+  const [liveStartMinor, setLiveStartMinor] = useState<number | null>(null); // null until loaded or uncomputable
+  const [baseline, setBaseline] = useState<Baseline | null>(null); // null until loaded
+  const startMinor = baseline === 'live' ? liveStartMinor : ledgerStartMinor;
   const [seededMonthly, setSeededMonthly] = useState<number | null>(null); // minor units
   const [seedMonths, setSeedMonths] = useState<number>(0);
   const [failed, setFailed] = useState(false);
@@ -144,7 +161,84 @@ export default function FutureSimulator() {
       if (trajRes.error) { setFailed(true); return; }
       const months = ((trajRes.data as NetWorthTrajectory | null)?.months ?? []) as NetWorthPoint[];
       if (months.length === 0) { setFailed(true); return; }
-      setStartMinor(months[months.length - 1].net_worth_minor);
+      const ledgerStart = months[months.length - 1].net_worth_minor;
+      setLedgerStartMinor(ledgerStart);
+
+      // Live-baseline inputs (owner decision 4: match ALL active `subtype =
+      // 'investment'` /zerodha/i accounts, ignore /bhishi/i, never LIMIT 1).
+      // Option (b), zero SQL:
+      //   liveStart = ledgerStart − broker cash + priced live-holdings market
+      //             + pending Zerodha Sync broker-leg postings after the latest
+      //             holdings snapshot date.
+      let liveStart: number | null = null;
+      try {
+        const [accRes, holdRes] = await Promise.all([
+          db.from('accounts').select('id,name,subtype,is_active'),
+          db.from('investment_holdings').select('*'),
+        ]);
+        if (cancelled) return;
+        const hRows = ((holdRes.data as InvestmentHoldingRow[]) ?? []).map((r) => ({
+          ...r,
+          units: Number(r.units),
+        }));
+        if (!accRes.error && !holdRes.error && hRows.length > 0) {
+          const brokers = brokerAccounts(
+            (accRes.data ?? []) as {
+              id: number; name: string; subtype?: string | null; is_active?: boolean | null;
+            }[],
+          );
+          const liveMarket = hRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
+          let asOf: string | null = null;
+          for (const r of hRows) {
+            const d = r.holdings_as_of_date;
+            if (d !== null && (asOf === null || d > asOf)) asOf = d;
+          }
+          // Pending Zerodha Sync: signed broker-leg postings after the snapshot.
+          let pending = 0;
+          if (asOf !== null && brokers.length > 0) {
+            const results = await Promise.all(brokers.map((b) =>
+              db.from('transactions')
+                .select('id, broker_postings:postings!inner(id, account_id, amount_minor)')
+                .is('voided_at', null)
+                .gt('txn_date', asOf as string)
+                .eq('broker_postings.account_id', b.id),
+            ));
+            if (cancelled) return;
+            const brokerIds = new Set(brokers.map((b) => b.id));
+            const seen = new Set<number>();
+            for (const res of results) {
+              for (const txn of (res.data ?? []) as {
+                id: number;
+                broker_postings: { id: number; account_id: number; amount_minor: number }[];
+              }[]) {
+                if (seen.has(txn.id)) continue;
+                seen.add(txn.id);
+                pending += (txn.broker_postings ?? [])
+                  .filter((p) => brokerIds.has(p.account_id))
+                  .reduce((a, p) => a + p.amount_minor, 0);
+              }
+            }
+          }
+          let brokerCash = 0;
+          if (brokers.length > 0) {
+            const balRes = await db
+              .from('account_balances')
+              .select('id,balance_minor')
+              .in('id', brokers.map((b) => b.id));
+            if (cancelled) return;
+            if (!balRes.error) {
+              brokerCash = ((balRes.data ?? []) as { id: number; balance_minor: number }[])
+                .reduce((a, r) => a + r.balance_minor, 0);
+            }
+          }
+          liveStart = ledgerStart - brokerCash + liveMarket + pending;
+        }
+      } catch {
+        // Any failure keeps the ledger-only baseline available.
+      }
+      if (cancelled) return;
+      setLiveStartMinor(liveStart);
+      setBaseline(liveStart !== null ? 'live' : 'ledger');
 
       // Trailing-3-month average net cash flow → round to nearest ₹500, clamp ≥ 0.
       const byMonth = new Map<string, number>();
@@ -236,16 +330,38 @@ export default function FutureSimulator() {
             Projecting from today&apos;s net worth{' '}
             <span className="tabular font-semibold text-white">{formatINR(startMinor)}</span>
           </p>
+          {baseline === 'live' ? (
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Live Portfolio baseline: broker cash excluded, live holdings + pending Zerodha
+              sync included.
+            </p>
+          ) : null}
         </div>
-        <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Horizon">
-          {HORIZONS.map(h => (
-            <button key={h.key} type="button" onClick={() => setHorizon(h.key)}
-                    aria-pressed={horizon === h.key}
-                    className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
-                      horizon === h.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
-              {h.label}
-            </button>
-          ))}
+        <div className="flex flex-col items-end gap-2">
+          {baseline !== null ? (
+            <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Baseline">
+              {BASELINES.map((b) => (
+                <button key={b.key} type="button" onClick={() => setBaseline(b.key)}
+                        aria-pressed={baseline === b.key}
+                        disabled={b.key === 'live' && liveStartMinor === null}
+                        className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
+                          baseline === b.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white disabled:text-gray-600 disabled:hover:text-gray-600'}`}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Horizon">
+            {HORIZONS.map(h => (
+              <button key={h.key} type="button" onClick={() => setHorizon(h.key)}
+                      aria-pressed={horizon === h.key}
+                      className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
+                        horizon === h.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
+                {h.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

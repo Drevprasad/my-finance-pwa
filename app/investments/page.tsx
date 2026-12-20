@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
+import PortfolioSection from '@/components/investments/PortfolioSection';
 import FutureSimulator from '@/components/reports/FutureSimulator';
 import WealthTrajectory from '@/components/reports/WealthTrajectory';
 import { Banner } from '@/components/ui';
@@ -30,6 +31,7 @@ export default function Investments() {
     <AppShell wide title="Investments" subtitle="Cost-basis balance history & accounts">
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
       <div className="space-y-6">
+        <PortfolioSection />
         <WealthTrajectory />
         <InvestmentsPanel trend={trend} />
         <FutureSimulator />
