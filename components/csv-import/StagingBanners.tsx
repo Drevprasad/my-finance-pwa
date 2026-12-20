@@ -47,74 +47,81 @@ export function StagingTopBanners({
         </div>
       ) : null}
 
-      {/* Opening/Closing Balance Cross-Check (ledger context vs statement) */}
-      {crossCheck && crossCheck.case !== 'A' ? (
-        <div className="border-b border-gray-800 px-4 py-2 text-[11px]">
-          {crossCheck.case === 'C' ? (
-            <div className="mb-1 text-sky-300">
-              Older data: the uploaded file covers{' '}
-              <span className="font-mono">
-                {fmtDateY(crossCheck.stmtStart)} – {fmtDateY(crossCheck.stmtEnd)}
+      {/* Reconciliation strip: opening/closing cross-check + previously deleted
+          records, combined into one compact line to avoid stacked strips above
+          the toolbar. Conditions and copy are unchanged. */}
+      {(crossCheck && crossCheck.case !== 'A') ||
+      (deletionCheck && deletionCheck.deletedCount > 0) ? (
+        <div className="border-b border-gray-800 bg-gray-950/40 px-4 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {crossCheck && crossCheck.case !== 'A' ? (
+              <>
+                {crossCheck.case === 'C' ? (
+                  <div className="text-sky-300">
+                    Older data: the uploaded file covers{' '}
+                    <span className="font-mono">
+                      {fmtDateY(crossCheck.stmtStart)} – {fmtDateY(crossCheck.stmtEnd)}
+                    </span>
+                    , but this account&apos;s current ledger starts{' '}
+                    <span className="font-mono">
+                      {crossCheck.ledgerStart ? fmtDateY(crossCheck.ledgerStart) : '—'}
+                    </span>
+                    .
+                  </div>
+                ) : null}
+                {crossCheck.case === 'B' && crossCheck.verified === true ? (
+                  <span className="text-emerald-400">✓ Opening matches ledger</span>
+                ) : null}
+                {crossCheck.case === 'B' && crossCheck.verified === false ? (
+                  <span className="text-amber-300">
+                    ⚠ Opening diff: ±{formatINR(Math.abs(crossCheck.diffMinor ?? 0))} (Ledger{' '}
+                    <span className="font-mono">
+                      {formatINR(crossCheck.compareLedgerMinor ?? 0)}
+                    </span>{' '}
+                    vs Statement{' '}
+                    <span className="font-mono">
+                      {formatINR(crossCheck.compareStmtMinor ?? 0)}
+                    </span>
+                    ) — please check the uploaded file
+                  </span>
+                ) : null}
+                {crossCheck.case === 'C' && crossCheck.verified === true ? (
+                  <span className="text-emerald-400">✓ Backfill stitches cleanly</span>
+                ) : null}
+                {crossCheck.case === 'C' && crossCheck.verified === false ? (
+                  <span className="text-amber-300">
+                    ⚠ Backfill gap/mismatch (±
+                    {formatINR(Math.abs(crossCheck.diffMinor ?? 0))}) — please check the
+                    uploaded file or import missing months first
+                  </span>
+                ) : null}
+                {crossCheck.case === 'D' ? (
+                  <span className="text-amber-300">
+                    ⚠ No running balance column — please check the uploaded file (account
+                    & dates) before committing
+                  </span>
+                ) : null}
+              </>
+            ) : null}
+            {deletionCheck && deletionCheck.deletedCount > 0 ? (
+              <span className="text-rose-200">
+                <span className="font-semibold">
+                  {deletionCheck.deletedCount} unique deleted record(s) on this account{' '}
+                  {deletionCheck.deletedBeforeStmt > 0 && deletionCheck.deletedWithinStmt === 0
+                    ? 'before this statement'
+                    : deletionCheck.deletedBeforeStmt > 0
+                      ? `— ${deletionCheck.deletedBeforeStmt} before it, ${deletionCheck.deletedWithinStmt} inside the statement range`
+                      : 'within the statement range'}
+                </span>
+                <span className="ml-2">
+                  — net {formatINRSigned(deletionCheck.deletedNetMinor)}
+                  {deletionCheck.explained
+                    ? `; explains the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`
+                    : `; does not explain the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`}
+                </span>
               </span>
-              , but this account&apos;s current ledger starts{' '}
-              <span className="font-mono">
-                {crossCheck.ledgerStart ? fmtDateY(crossCheck.ledgerStart) : '—'}
-              </span>
-              .
-            </div>
-          ) : null}
-          {crossCheck.case === 'B' && crossCheck.verified === true ? (
-            <span className="text-emerald-400">✓ Opening matches ledger</span>
-          ) : null}
-          {crossCheck.case === 'B' && crossCheck.verified === false ? (
-            <span className="text-amber-300">
-              ⚠ Opening diff: ±{formatINR(Math.abs(crossCheck.diffMinor ?? 0))} (Ledger{' '}
-              <span className="font-mono">
-                {formatINR(crossCheck.compareLedgerMinor ?? 0)}
-              </span>{' '}
-              vs Statement{' '}
-              <span className="font-mono">
-                {formatINR(crossCheck.compareStmtMinor ?? 0)}
-              </span>
-              ) — please check the uploaded file
-            </span>
-          ) : null}
-          {crossCheck.case === 'C' && crossCheck.verified === true ? (
-            <span className="text-emerald-400">✓ Backfill stitches cleanly</span>
-          ) : null}
-          {crossCheck.case === 'C' && crossCheck.verified === false ? (
-            <span className="text-amber-300">
-              ⚠ Backfill gap/mismatch (±
-              {formatINR(Math.abs(crossCheck.diffMinor ?? 0))}) — please check the
-              uploaded file or import missing months first
-            </span>
-          ) : null}
-          {crossCheck.case === 'D' ? (
-            <span className="text-amber-300">
-              ⚠ No running balance column — please check the uploaded file (account
-              & dates) before committing
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Previously deleted records — own banner, shown even on case A. */}
-      {deletionCheck && deletionCheck.deletedCount > 0 ? (
-        <div className="border-b border-rose-800/40 bg-rose-950/20 px-4 py-2 text-[11px] text-rose-200">
-          <span className="font-semibold">
-            {deletionCheck.deletedCount} unique deleted record(s) on this account{' '}
-            {deletionCheck.deletedBeforeStmt > 0 && deletionCheck.deletedWithinStmt === 0
-              ? 'before this statement'
-              : deletionCheck.deletedBeforeStmt > 0
-                ? `— ${deletionCheck.deletedBeforeStmt} before it, ${deletionCheck.deletedWithinStmt} inside the statement range`
-                : 'within the statement range'}
-          </span>
-          <span className="ml-2">
-            — net {formatINRSigned(deletionCheck.deletedNetMinor)}
-            {deletionCheck.explained
-              ? `; explains the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`
-              : `; does not explain the ±${formatINR(Math.abs(deletionCheck.diffMinor))} opening diff`}
-          </span>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

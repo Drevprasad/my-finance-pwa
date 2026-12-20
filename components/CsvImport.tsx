@@ -2,8 +2,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { btn } from '@/components/ui';
+import Link from 'next/link';
+import { Banner, btn } from '@/components/ui';
 import {
   buildCleanedTemplateCsv,
   parseBankCsv,
@@ -11,7 +11,7 @@ import {
   type ParseReport,
 } from '@/lib/csv';
 import { fmtDate } from '@/lib/creditCard';
-import { formatINR } from '@/lib/money';
+import { formatINR, formatINRSigned } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
 import type { CategoryRow, ImportResult, RuleRow } from '@/lib/types';
 import type { GpayEntry } from '@/lib/gpayPdf';
@@ -38,14 +38,16 @@ import {
   saveDeletedMemory,
   saveRowOverride,
 } from '@/lib/csvImportMemory';
-import { ImportSummaryCard } from '@/components/csv-import/ImportSummaryCard';
+import { ImportReferencePanel } from '@/components/csv-import/ImportReferencePanel';
+import { HealthPill } from '@/components/csv-import/HealthPill';
 import {
   StagingNoticeBanners,
   StagingTopBanners,
 } from '@/components/csv-import/StagingBanners';
 import { StagingRowTable } from '@/components/csv-import/StagingRowTable';
 import { StagingToolbar } from '@/components/csv-import/StagingToolbar';
-import type { ViewRow } from '@/components/csv-import/types';
+import { StagingSummaryBar } from '@/components/csv-import/StagingSummaryBar';
+import type { TriageTab, ViewRow } from '@/components/csv-import/types';
 import {
   BALANCE_TOLERANCE_MINOR,
   type Acc,
@@ -77,7 +79,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const [ledgerCtx, setLedgerCtx] = useState<LedgerCtx | null>(null);
   /** Pre-commit confirmation gate is showing (case C, mismatch, or case D). */
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<'all' | 'grouped'>('grouped');
+  /** Triage tab (decision 2/4): 'review' | 'new' | 'merchants' | 'all'. */
+  const [tab, setTab] = useState<TriageTab>('new');
+  /** Health-pill drawer override: 'auto' follows reconciliation health;
+   *  'open' / 'closed' are the user's explicit choice. */
+  const [healthDrawer, setHealthDrawer] = useState<'auto' | 'open' | 'closed'>('auto');
+  /** Rows the user just categorised/resolved in the Needs Review tab. They
+   *  stay listed there with a green ✓ instead of vanishing mid-review;
+   *  cleared on tab switch and on file reset. */
+  const [touchedInReview, setTouchedInReview] = useState<Record<string, boolean>>({});
+  // Only the Merchants tab uses the grouped view; every other tab lists rows.
+  const viewMode = tab === 'merchants' ? 'grouped' : 'all';
   /** Floating hover tooltip for the Payee input (viewport-fixed coords; `below`
    *  flips the anchor when the first row is too close to the top edge). */
   const [payeeTooltip, setPayeeTooltip] = useState<{
@@ -168,14 +180,16 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     void (async () => { await loadMeta(); })();
   }, [loadMeta]);
 
+  // Unsaved-work guard: the browser asks before leaving while rows are staged
+  // (no global Escape close — this is a full-page workspace, decision 3).
   useEffect(() => {
     if (!showStaging) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) setShowStaging(false);
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showStaging, busy]);
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [showStaging]);
 
   const selectedAccount = useMemo(
     () => accounts.find(a => String(a.id) === accountId) ?? null,
@@ -617,6 +631,75 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     return `Opening balance differs by ${formatINR(Math.abs(crossCheck.diffMinor ?? 0))} from the ledger — have you checked the uploaded file?`;
   }, [crossCheck, stagingMetrics.csvOpeningMinor]);
 
+  // Reconciliation health drives the clickable sticky pill: bad =
+  // unverifiable (case D) or an unexplained deleted-record difference;
+  // warn = unverified opening or explained deleted records; good = opening
+  // verified against the ledger (even when some deleted records were
+  // explained) or no issue at all.
+  const healthStatus = useMemo<'good' | 'warn' | 'bad'>(() => {
+    if (deletionCheck && deletionCheck.deletedCount > 0 && !deletionCheck.explained) return 'bad';
+    if (crossCheck && crossCheck.case === 'D') return 'bad';
+    if (crossCheck && crossCheck.verified === true) return 'good';
+    if (crossCheck && crossCheck.verified === false) return 'warn';
+    if (deletionCheck && deletionCheck.deletedCount > 0 && deletionCheck.explained) return 'warn';
+    return 'good';
+  }, [crossCheck, deletionCheck]);
+
+  // 'auto' follows the health (drawer opens on any issue); open/closed are the
+  // user's explicit override.
+  const drawerOpen =
+    healthDrawer === 'auto' ? healthStatus !== 'good' : healthDrawer === 'open';
+
+  const healthLabel = useMemo(() => {
+    const closing =
+      stagingMetrics.csvClosingMinor != null
+        ? ` · Closing ${formatINR(stagingMetrics.csvClosingMinor)}`
+        : '';
+    if (healthStatus === 'good') return `✓ Balanced${closing}`;
+    if (healthStatus === 'bad') return `✕ Opening check required${closing}`;
+    return `⚠ Verify opening before import${closing}`;
+  }, [healthStatus, stagingMetrics.csvClosingMinor]);
+
+  /** Restore every previously-deleted (voided) row into this import. */
+  const restoreAllDeleted = useCallback(() => {
+    setRestoredDeleted(prev => {
+      const next = { ...prev };
+      for (const r of stagedRows) {
+        if ((rowStatuses[r._uid] ?? 'new') === 'deleted') next[r._uid] = true;
+      }
+      return next;
+    });
+  }, [stagedRows, rowStatuses]);
+
+  /** Reset the workspace back to the upload state ("Reset" / "Import another file"). */
+  // Single hidden file input — every idle-state picker feeds it via onChooseFile.
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onChooseFile = useCallback(() => fileInputRef.current?.click(), []);
+
+  const resetWorkspace = useCallback(() => {
+    setShowStaging(false);
+    setStagedRows([]);
+    setRowStatuses({});
+    setSkippedUids({});
+    setSkippedSel({});
+    setRestoredDeleted({});
+    setResult(null);
+    setReport(null);
+    setError(null);
+    setGpayStatus(null);
+    setLedgerCtx(null);
+    setConfirmOpen(false);
+    setOpenNotes({});
+    setOpenGroups({});
+    setSearchFilter('');
+    setOnlyUnresolvedTransfers(false);
+    setHideOverlaps(false);
+    setHideDeleted(false);
+    setTouchedInReview({});
+    setHealthDrawer('auto');
+    setTab('new');
+  }, []);
+
   // Unique merchant groups for fast bulk editing
   const groupedMerchants = useMemo(() => {
     const map = new Map<
@@ -685,6 +768,41 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     }).length;
   }, [transferValidationRows]);
 
+  /** True when the row's category is missing or literally named "Uncategorised". */
+  const uncategorisedPredicate = useCallback(
+    (r: StagedRow): boolean => {
+      if (r.category_id == null) return true;
+      return /^uncategori[sz]ed$/i.test(catNameById[r.category_id] ?? '');
+    },
+    [catNameById],
+  );
+
+  /** Decision-2 triage predicate: an importable row (active, non-overlap) that
+   *  lacks a real category or still needs a transfer counterpart. Skipped and
+   *  un-restored deleted rows are already excluded by activeRows/rowStatuses. */
+  const needsReviewPredicate = useCallback(
+    (r: StagedRow): boolean =>
+      (rowStatuses[r._uid] ?? 'new') !== 'overlap' &&
+      (uncategorisedPredicate(r) || transferNeedsCounterpart(r)),
+    [rowStatuses, uncategorisedPredicate],
+  );
+
+  const needsReviewCount = useMemo(
+    () => activeRows.filter(needsReviewPredicate).length,
+    [activeRows, needsReviewPredicate],
+  );
+
+  /** Rows the selected triage tab lists: review = needs-review rows, new =
+   *  rows that will be imported, merchants/all = the full list. */
+  const tabRows = useMemo(() => {
+    // Rows the user just resolved stay visible in Needs Review (with a ✓)
+    // so they do not vanish the moment a category or counterpart is assigned.
+    if (tab === 'review')
+      return activeRows.filter(r => needsReviewPredicate(r) || touchedInReview[r._uid]);
+    if (tab === 'new') return transferValidationRows;
+    return listedRows;
+  }, [tab, activeRows, needsReviewPredicate, transferValidationRows, listedRows, touchedInReview]);
+
   // Auto-clear the unresolved-transfers filter once no unresolved rows remain
   // (setState-during-render pattern; React re-renders immediately).
   if (onlyUnresolvedTransfers && unconfirmedTransferCount === 0) {
@@ -703,6 +821,9 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             _transferFlagged:
               g.rows.some(transferNeedsCounterpart) || groupTransferMixed(g.rows),
             _transferMixed: groupTransferMixed(g.rows),
+            _needsReview: g.rows.some(needsReviewPredicate),
+            _uncategorised: g.rows.some(uncategorisedPredicate),
+            _touchedReview: g.rows.some(r => touchedInReview[r._uid] ?? false),
             _groupFirst: g.firstDate,
             _groupLast: g.lastDate,
             // Worst-case status across the group drives the row styling.
@@ -722,11 +843,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                   )
                 : []
           }))
-        : listedRows.map(r => ({
+        : tabRows.map(r => ({
             ...r,
             _groupCount: 1,
             _groupTotal: r.amount_minor,
             _transferFlagged: transferNeedsCounterpart(r),
+            _needsReview: needsReviewPredicate(r),
+            _uncategorised: uncategorisedPredicate(r),
+            _touchedReview: touchedInReview[r._uid] ?? false,
             _transferMixed: false,
             _groupRows: [],
             _groupFirst: r.txn_date,
@@ -745,7 +869,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         (r.notes ?? '').toLowerCase().includes(q) ||
         r.txn_date.includes(q),
     );
-  }, [viewMode, groupedMerchants, listedRows, searchFilter, openGroups, onlyUnresolvedTransfers, rowStatuses]);
+  }, [viewMode, groupedMerchants, tabRows, searchFilter, openGroups, onlyUnresolvedTransfers, rowStatuses, needsReviewPredicate, uncategorisedPredicate, touchedInReview]);
 
   const onFile = useCallback(
     async (file: File) => {
@@ -833,7 +957,17 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
           );
         }
 
-        setViewMode(enriched.length > 25 ? 'grouped' : 'all');
+        // Default to the New tab: categorised rows must not disappear when
+        // the file loads. Needs Review stays available as a clickable amber
+        // tab with a live count; if every row is already imported, fall
+        // back to All.
+        let importableN = 0;
+        for (const r of enriched) {
+          if ((statuses[r._uid] ?? 'new') !== 'overlap') importableN += 1;
+        }
+        setTab(importableN === 0 ? 'all' : 'new');
+        setTouchedInReview({});
+        setHealthDrawer('auto');
         setSearchFilter('');
         // Skips never carry over between imports.
         setSkippedUids({});
@@ -899,6 +1033,12 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         });
 
         persistOverrides(prev, changes);
+        // Keep every row the edit touched visible in Needs Review with a ✓.
+        setTouchedInReview(prevT => {
+          const next = { ...prevT };
+          for (const c of changes) next[prev[c.idx]._uid] = true;
+          return next;
+        });
         return next;
       });
     },
@@ -1000,6 +1140,14 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
         });
 
         persistOverrides(prev, changes);
+        // A concrete counterpart keeps the touched row visible in Needs Review.
+        if (chosen) {
+          setTouchedInReview(prevT => {
+            const next = { ...prevT };
+            for (const c of changes) next[prev[c.idx]._uid] = true;
+            return next;
+          });
+        }
         return next;
       });
     },
@@ -1313,186 +1461,207 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   };
 
   return (
-    <div className="flex h-fit flex-col gap-3 rounded-xl border border-dashed border-gray-700 bg-gray-800/70 p-5 shadow-lg">
-      <ImportSummaryCard
-        accounts={accounts}
-        accountId={accountId}
-        busy={busy}
-        error={error}
-        report={report}
-        result={result}
-        onAccountIdChange={setAccountId}
-        onFileChange={onFile}
-      />
-
-      {/* Interactive Staging & Bulk Merchant Editor Modal */}
-      {showStaging && typeof document !== 'undefined'
-        ? createPortal(
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="staging-modal-title"
-              className="fixed inset-0 z-[60] flex justify-center overflow-auto bg-black/80 p-4 backdrop-blur-xs"
-            >
-          <div className="my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-7xl flex-col rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
-            {/* Modal Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 p-4">
-              <div>
-                <h3 id="staging-modal-title" className="text-base font-bold text-white sm:text-lg">
-                  Review & Categorize CSV ({activeRows.length} transactions · {groupedMerchants.length} unique merchants)
-                </h3>
-                <p className="text-xs text-gray-400">
-                  Target account:{' '}
-                  <strong className="text-blue-400">
-                    {selectedAccount?.name ?? 'Selected Account'}
-                  </strong>{' '}
-                  · Editing a Payee or Category in <strong className="text-gray-200">Unique Merchants</strong> mode updates all matching rows at once.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
+    <div className="flex w-full flex-col gap-3">
+      {/* ── Idle: account-first master-detail flow (reference grid + hidden picker) ── */}
+      {!showStaging ? (
+        <div className="flex w-full flex-col gap-4 py-4">
+          {result ? (
+            <div className="rounded-xl border border-emerald-700/60 bg-emerald-950/40 p-4 text-sm">
+              <p className="font-semibold text-emerald-300">
+                Imported {result.inserted} transaction(s) into{' '}
+                {selectedAccount?.name ?? 'the selected account'}.
+              </p>
+              <p className="mt-0.5 text-xs text-gray-400">
+                Skipped active duplicates: {result.skipped}
+                {result.failed.length > 0 ? ` · Rejected: ${result.failed.length}` : ''}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Link href="/" className={btn('primary', 'text-xs')}>
+                  View on Dashboard →
+                </Link>
                 <button
                   type="button"
-                  onClick={downloadCleanedCsv}
+                  onClick={resetWorkspace}
                   className={btn('neutral', 'text-xs')}
                 >
-                  Download Cleaned CSV
+                  Import another file
                 </button>
-                <label
-                  className={`${btn('neutral', 'text-xs cursor-pointer')} ${
-                    gpayBusy || stagedRows.length === 0 ? 'opacity-60' : ''
-                  }`}
-                  title="Enrich staged payees from a Google Pay Transaction Statement PDF"
-                >
-                  <input
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    className="sr-only"
-                    disabled={gpayBusy || stagedRows.length === 0}
-                    onChange={e => void enrichWithGPayPdf(e)}
-                  />
-                  {gpayBusy ? 'Reading GPay PDF…' : 'Enrich with GPay PDF'}
-                </label>
-                {gpayStatus ? (
-                  <span className="rounded-full border border-emerald-700 bg-emerald-950/50 px-2 py-0.5 text-xs text-emerald-300">
-                    {gpayStatus}
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setSkippedUids({});
-                    setSkippedSel({});
-                    setShowStaging(false);
-                  }}
-                  className={btn('ghost', 'text-xs')}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    busy || commitRowCount === 0 || unconfirmedTransferCount > 0
-                  }
-                  onClick={() => {
-                    // Explicit confirmation gate: verified mismatch or
-                    // unverifiable upload must be confirmed before committing.
-                    if (needsConfirm && !confirmOpen) {
-                      setConfirmOpen(true);
-                      return;
-                    }
-                    setConfirmOpen(false);
-                    void commitImport();
-                  }}
-                  className={btn('primary', 'text-xs')}
-                >
-                  {busy
-                    ? 'Importing…'
-                    : commitRowCount === 0
-                      ? 'All rows already imported'
-                      : `Commit ${commitRowCount} New Row(s)`}
-                </button>
-                {unconfirmedTransferCount > 0 ? (
-                  <button
-                    type="button"
-                    title={
-                      onlyUnresolvedTransfers
-                        ? 'Click to show all rows'
-                        : 'Click to show only unresolved transfers'
-                    }
-                    onClick={() => {
-                      const next = !onlyUnresolvedTransfers;
-                      setOnlyUnresolvedTransfers(next);
-                      if (next) {
-                        setSearchFilter('');
-                        tableWrapRef.current?.scrollTo({ top: 0 });
-                      }
-                    }}
-                    className="cursor-pointer rounded px-1 text-xs text-amber-400 underline-offset-2 transition hover:bg-amber-950/40 hover:underline"
-                  >
-                    {unconfirmedTransferCount} transfer row(s) need a counterpart account
-                  </button>
-                ) : null}
               </div>
             </div>
-
-            <StagingTopBanners
-              error={error}
-              crossCheck={crossCheck}
-              deletionCheck={deletionCheck}
-              confirmOpen={confirmOpen}
-              confirmMessage={confirmMessage}
-              restoredDeletedCount={restoredDeletedCount}
-              overlapRowCount={overlapRowCount}
-              onCancelConfirm={() => setConfirmOpen(false)}
-              onConfirmCommit={() => {
-                setConfirmOpen(false);
-                void commitImport();
-              }}
+          ) : null}
+          {error ? <Banner kind="error">{error}</Banner> : null}
+          {report && report.failed.length > 0 ? (
+            <div className="rounded border border-amber-800/60 bg-amber-950/30 p-2.5 text-xs text-amber-300">
+              <div className="font-semibold">
+                Skipped {report.failed.length} non-transaction row(s):
+              </div>
+              <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto">
+                {report.failed.slice(0, 8).map(f => (
+                  <li key={f.row}>
+                    Row {f.row}: {f.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          <ImportReferencePanel
+            accounts={accounts}
+            categories={categories}
+            accountId={accountId}
+            onAccountIdChange={setAccountId}
+            onChooseFile={onChooseFile}
+            onFileSelect={onFile}
+          />
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="sr-only"
+            onChange={e => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void onFile(f);
+            }}
+          />
+        </div>
+      ) : (
+        <div className="flex w-full flex-col rounded-xl border border-gray-700 bg-gray-900 shadow-2xl">
+          {/* Sticky top bar: target context + clickable reconciliation health pill */}
+          <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 bg-gray-900/95 px-4 py-2.5 shadow-sm backdrop-blur">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+              <strong className="text-sm font-semibold text-white">Review & Categorize</strong>
+              <span className="min-w-0 truncate">
+                Target account:{' '}
+                <strong className="text-blue-400">
+                  {selectedAccount?.name ?? 'Selected Account'}
+                </strong>{' '}
+                · {fileName}
+              </span>
+              <label
+                className={`${btn('neutral', 'text-xs cursor-pointer')}`}
+                title="Choose another statement file (replaces the staged rows)"
+              >
+                <input
+                  type="file"
+                  accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  className="sr-only"
+                  disabled={busy}
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (f) void onFile(f);
+                  }}
+                />
+                Change file
+              </label>
+            </div>
+            <HealthPill
+              status={healthStatus}
+              label={healthLabel}
+              expanded={drawerOpen}
+              onToggle={() => setHealthDrawer(drawerOpen ? 'closed' : 'open')}
             />
+          </div>
 
-            <StagingToolbar
-              stagingMetrics={stagingMetrics}
-              crossCheck={crossCheck}
-              deletionCheck={deletionCheck}
-              hasSkippedRows={skippedRows.length > 0}
-              syncOpeningBalance={syncOpeningBalance}
-              onSyncOpeningBalanceChange={setSyncOpeningBalance}
-              viewMode={viewMode}
-              groupedCount={groupedMerchants.length}
-              activeCount={activeRows.length}
-              overlapRowCount={overlapRowCount}
-              hideOverlaps={hideOverlaps}
-              onToggleHideOverlaps={() => setHideOverlaps(value => !value)}
-              searchFilter={searchFilter}
-              onSearchChange={setSearchFilter}
-              deletedRowCount={deletedRowCount}
-              hideDeleted={hideDeleted}
-              onToggleHideDeleted={() => setHideDeleted(value => !value)}
-              restoredDeletedCount={restoredDeletedCount}
-              onlyUnresolvedTransfers={onlyUnresolvedTransfers}
-              onShowAllTransfers={() => setOnlyUnresolvedTransfers(false)}
-              onViewModeChange={mode => {
-                setSkippedSel({});
-                setViewMode(mode);
-              }}
-            />
+          {/* Health drawer: full reconciliation numbers + deleted-record restore */}
+          {drawerOpen ? (
+            <div className="border-b border-gray-800 bg-gray-950/60 px-4 py-3">
+              <StagingSummaryBar
+                stagingMetrics={stagingMetrics}
+                crossCheck={crossCheck}
+                deletionCheck={deletionCheck}
+                hasSkippedRows={skippedRows.length > 0}
+                syncOpeningBalance={syncOpeningBalance}
+                onSyncOpeningBalanceChange={setSyncOpeningBalance}
+              />
+              {deletedRowCount > 0 ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={restoreAllDeleted}
+                    className="cursor-pointer rounded-md border border-rose-600/60 bg-rose-950/40 px-2.5 py-1 text-xs text-rose-300 transition hover:bg-rose-950/60"
+                  >
+                    Restore all {deletedRowCount} previously deleted row(s)
+                  </button>
+                  {restoredDeletedCount > 0 ? (
+                    <span className="rounded-full border border-rose-500 bg-rose-900/50 px-2.5 py-1 text-[11px] text-rose-100">
+                      {restoredDeletedCount} restored row(s) will be committed
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
-            <StagingNoticeBanners
-              skippedRowCount={skippedRows.length}
-              skippedNetMinor={skippedNetMinor}
-              previewClosingMinor={previewClosingMinor}
-              statementClosingMinor={statementClosingMinor}
-              onRestoreAllSkipped={restoreAllSkipped}
-              cardMeta={report?.card_meta ?? null}
-              isCreditCard={selectedAccount?.subtype === 'credit_card'}
-              hasExistingCardDay={Boolean(cardSettings[Number(accountId)]?.statement_day)}
-              saveCardMeta={saveCardMeta}
-              onSaveCardMetaChange={setSaveCardMeta}
-              cardPaymentCount={cardPaymentCount}
-            />
+          <StagingTopBanners
+            error={error}
+            crossCheck={crossCheck}
+            deletionCheck={deletionCheck}
+            confirmOpen={confirmOpen}
+            confirmMessage={confirmMessage}
+            restoredDeletedCount={restoredDeletedCount}
+            overlapRowCount={overlapRowCount}
+            onCancelConfirm={() => setConfirmOpen(false)}
+            onConfirmCommit={() => {
+              setConfirmOpen(false);
+              void commitImport();
+            }}
+          />
 
+          <StagingToolbar
+            tab={tab}
+            reviewCount={needsReviewCount}
+            newCount={transferValidationRows.length}
+            merchantCount={groupedMerchants.length}
+            allCount={activeRows.length}
+            onTabChange={next => {
+              setSkippedSel({});
+              setTouchedInReview({});
+              setTab(next);
+            }}
+            overlapRowCount={overlapRowCount}
+            hideOverlaps={hideOverlaps}
+            onToggleHideOverlaps={() => setHideOverlaps(value => !value)}
+            searchFilter={searchFilter}
+            onSearchChange={setSearchFilter}
+            crossCheck={crossCheck}
+            deletedRowCount={deletedRowCount}
+            hideDeleted={hideDeleted}
+            onToggleHideDeleted={() => setHideDeleted(value => !value)}
+            restoredDeletedCount={restoredDeletedCount}
+            onlyUnresolvedTransfers={onlyUnresolvedTransfers}
+            unconfirmedTransferCount={unconfirmedTransferCount}
+            onShowAllTransfers={() => setOnlyUnresolvedTransfers(false)}
+            onToggleOnlyUnresolvedTransfers={() => {
+              const next = !onlyUnresolvedTransfers;
+              setOnlyUnresolvedTransfers(next);
+              if (next) {
+                setSearchFilter('');
+                tableWrapRef.current?.scrollTo({ top: 0 });
+              }
+            }}
+            gpayBusy={gpayBusy}
+            gpayStatus={gpayStatus}
+            stagedCount={stagedRows.length}
+            onEnrichGPayFile={e => void enrichWithGPayPdf(e)}
+            onDownloadCsv={downloadCleanedCsv}
+          />
+
+          <StagingNoticeBanners
+            skippedRowCount={skippedRows.length}
+            skippedNetMinor={skippedNetMinor}
+            previewClosingMinor={previewClosingMinor}
+            statementClosingMinor={statementClosingMinor}
+            onRestoreAllSkipped={restoreAllSkipped}
+            cardMeta={report?.card_meta ?? null}
+            isCreditCard={selectedAccount?.subtype === 'credit_card'}
+            hasExistingCardDay={Boolean(cardSettings[Number(accountId)]?.statement_day)}
+            saveCardMeta={saveCardMeta}
+            onSaveCardMetaChange={setSaveCardMeta}
+            cardPaymentCount={cardPaymentCount}
+          />
+
+          <div ref={tableWrapRef} className="flex min-h-0 flex-1 flex-col">
             <StagingRowTable
               visibleRows={visibleRows}
               viewMode={viewMode}
@@ -1520,21 +1689,107 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               onToggleRowSelection={toggleRowSelection}
             />
           </div>
-            {payeeTooltip ? (
-              <div
-                role="tooltip"
-                className={`fixed z-[80] pointer-events-none max-w-sm break-words rounded-md border border-slate-600/80 bg-slate-900/95 px-2.5 py-1.5 text-xs text-slate-100 shadow-xl ${
-                  payeeTooltip.below ? '' : '-translate-y-full'
-                }`}
-                style={{ left: payeeTooltip.left, top: payeeTooltip.top }}
-              >
-                {payeeTooltip.text}
+
+          {/* Sticky bottom bar: live summary + Reset + Import */}
+          <div className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 border-t border-gray-800 bg-gray-900/95 px-4 py-2 backdrop-blur">
+            <div className="min-w-0">
+              <div className="tabular text-sm font-semibold text-white">
+                {commitRowCount} transaction(s) to import
               </div>
-            ) : null}
-            </div>,
-            document.body,
-          )
-        : null}
+              <div className="tabular text-xs text-gray-400">
+              {overlapRowCount > 0 && deletionCheck ? (
+                // Overlaps present: report the same numbers as the top summary
+                // strip — effective opening (excludes re-imported rows) and the
+                // net of only the new rows — instead of the raw statement net.
+                <>
+                  Effective Opening{' '}
+                  <span className="font-mono text-slate-300">
+                    {formatINR(deletionCheck.effectiveOpeningMinor)}
+                  </span>
+                  {' → Closing '}
+                  {stagingMetrics.csvClosingMinor != null ? (
+                    <span className="font-mono text-emerald-400">
+                      {formatINR(stagingMetrics.csvClosingMinor)}
+                    </span>
+                  ) : (
+                    '—'
+                  )}
+                  {' · New Net '}
+                  <span
+                    className={
+                      deletionCheck.newOnlyNetMinor < 0 ? 'text-red-400' : 'text-emerald-400'
+                    }
+                  >
+                    {formatINRSigned(deletionCheck.newOnlyNetMinor)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  Net{' '}
+                  <span
+                    className={
+                      stagingMetrics.netChangeMinor < 0 ? 'text-red-400' : 'text-emerald-400'
+                    }
+                  >
+                    {formatINRSigned(stagingMetrics.netChangeMinor)}
+                  </span>
+                  {stagingMetrics.csvOpeningMinor != null &&
+                  stagingMetrics.csvClosingMinor != null ? (
+                    <>
+                      {' '}· Opening {formatINR(stagingMetrics.csvOpeningMinor)} → Closing{' '}
+                      {formatINR(stagingMetrics.csvClosingMinor)}
+                    </>
+                  ) : null}
+                </>
+              )}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={resetWorkspace}
+                className={btn('ghost', 'text-xs')}
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                disabled={busy || commitRowCount === 0 || unconfirmedTransferCount > 0}
+                onClick={() => {
+                  // Explicit confirmation gate: verified mismatch or
+                  // unverifiable upload must be confirmed before committing.
+                  if (needsConfirm && !confirmOpen) {
+                    setConfirmOpen(true);
+                    return;
+                  }
+                  setConfirmOpen(false);
+                  void commitImport();
+                }}
+                className={btn('primary', 'text-xs')}
+              >
+                {busy
+                  ? 'Importing…'
+                  : commitRowCount === 0
+                    ? 'All rows already imported'
+                    : `Import ${commitRowCount} Transaction(s)`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {payeeTooltip ? (
+        <div
+          role="tooltip"
+          className={`fixed z-[80] pointer-events-none max-w-sm break-words rounded-md border border-slate-600/80 bg-slate-900/95 px-2.5 py-1.5 text-xs text-slate-100 shadow-xl ${
+            payeeTooltip.below ? '' : '-translate-y-full'
+          }`}
+          style={{ left: payeeTooltip.left, top: payeeTooltip.top }}
+        >
+          {payeeTooltip.text}
+        </div>
+      ) : null}
     </div>
   );
 }

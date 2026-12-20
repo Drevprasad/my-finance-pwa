@@ -142,4 +142,6 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 - `[-] DEFERRED` Investment tracking tables (`instruments`, `investment_txns`) with owner-only RLS
 - `[-] DEFERRED` Investigate earlier unexplained Reports total (Sep–Dec categories 33, 34, 46)
 - `[-] DEFERRED` Upcoming credit-card due date, recurring bills, and budgets
-- `[-] PARKED` Owner phone lite view (later — do not touch Dad's `/lite` or `/dad` during desktop work)
+- `[-] PARKED` Owner phone lite view (later — do not touch Dad's `/lite` or `/dad` during desktop work)## Import: Dedicated /import Workspace + Triage Fixes
+- **Status:** `[x] DONE` — browser-verified by user (desktop + mobile); commit `Import: Dedicated full-width /import workspace and triage fixes` (see `progress.md`)
+- **Scope:** UI + routing only. CSV import promoted from a dashboard modal to a dedicated `/import` page (`AppShell wide`, dynamic `CsvImport`, full viewport width); triage tabs (Needs Review amber / New default on file load / Merchants / All) with `touchedInReview` keeping just-resolved rows visible with a green ✓; `HealthPill` with `✓ Balanced · Closing …` when the opening matches the ledger; sticky top/bottom bars showing `Effective Opening → Closing` + `New Net` when overlaps exist; 📝 emoji replaced with inline SVG pencil icons; `Import` tab added to `WIDE_TABS` only — `/dad` nav byte-identical, `/lite` untouched; no changes to RPCs, SQL/RLS, or `lib/` parsing.
