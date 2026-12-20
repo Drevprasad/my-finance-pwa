@@ -723,3 +723,49 @@ Status: `[~] BUILT (unverified)`. Awaiting user browser verification + commit in
   and committed `Components: searchable category combobox for CSV Import`.
 - No SQL/schema/RLS changes; `CsvImport.tsx`, `app/page.tsx`, `EditTxnModal.tsx`,
   `/dad`, `/lite` untouched.
+
+## Session: /import workspace restructure — BUILT (unverified)
+- Completed CsvImport.tsx refactor: inline staging workspace (portal removed),
+  triage tabs (review/new/merchants/all), HealthPill + health drawer, sticky
+  top/bottom bars, success banner with View-on-Dashboard link, resetWorkspace,
+  restoreAllDeleted. Created app/import/page.tsx (dynamic CsvImport, AppShell wide).
+- app/page.tsx: details block → Link to /import; importOpened + dynamic import dropped.
+- VERIFIED: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 err / 6 warn),
+  same as baseline, 0 on changed lines; `npm run build` succeeded, `/import` prerenders.
+- Status `[~] BUILT (unverified)`. HARD STOP: owner desktop + mobile browser check
+  required before committing.
+
+## Session: /import UX fixes (browser round 1) — BUILT (unverified)
+Owner browser testing of /import found 4 issues; all fixed (frontend-only):
+1. Full desktop width: app/import/page.tsx `contentWidth="max-w-7xl"` → `"w-full"`
+   (AppShell `wide` + px-6 kept) so the staging table uses the full viewport.
+2. Rows no longer vanish when categorized: file load now defaults to the New tab
+   (auto-selecting Needs Review removed; needsReviewCount still feeds the amber
+   tab badge). New `touchedInReview` state (CsvImport.tsx:90) keeps rows the
+   user just categorised/resolved visible in Needs Review with a green ✓
+   (`_touchedReview` on ViewRow, rendered in StagingRowTable's Category cell);
+   cleared on tab switch and on file reset / Reset.
+3. Broken icon in Actions column: the 📝 emoji (rendered as a broken image in
+   the owner's browser) replaced with inline SVG pencil icons in both note
+   buttons of components/csv-import/StagingRowTable.tsx.
+4. Reconciliation numbers: healthStatus now returns 'good' when
+   `crossCheck.verified === true` (opening matches ledger), and healthLabel's
+   good branch reads `✓ Balanced · Closing <INR>`. Sticky bottom bar shows
+   `Effective Opening → Closing` + `New Net` (from deletionCheck) whenever
+   overlaps exist, else the raw Net + Opening → Closing as before.
+- VERIFIED: `npx tsc --noEmit` clean; `npm run lint` = 19 problems (13 err /
+  6 warn), identical to baseline, 0 new issues on changed lines;
+  `npm run build` succeeded (11/11 static pages, /import prerendered).
+- Status `[~] BUILT (unverified)`. HARD STOP: owner desktop + mobile browser
+  re-check required before committing.
+
+## Session: /import workspace restructure + round-1 fixes — owner verification PASSED
+- Owner browser re-check PASSED (desktop + mobile): full width, New default
+  tab, amber Needs Review tab, touchedInReview green ✓, inline SVG pencil,
+  emerald ✓ Balanced pill, Effective Opening → Closing + New Net bottom bar.
+- `task_plan.md`: phase + round-1 fixes marked `[x] DONE`.
+- Staged app/page.tsx, components/AppShell.tsx, components/CsvImport.tsx,
+  components/csv-import/{ImportSummaryCard,StagingRowTable,StagingToolbar,
+  types}.tsx/ts, new app/import/page.tsx + components/csv-import/HealthPill.tsx,
+  planning docs force-added. Commit: `Import: Dedicated full-width /import
+  workspace and triage fixes`.

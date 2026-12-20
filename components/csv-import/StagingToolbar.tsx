@@ -1,80 +1,121 @@
 // components/csv-import/StagingToolbar.tsx
-// Staging toolbar: view-mode toggle, overlap/deleted chips, search box, and the
-// Compact Statement Balance Bar. Presentational — all state stays lifted in
-// CsvImport.tsx.
+// Triage tab bar (Needs Review / New / Merchants / All) plus overlap, deleted
+// and unresolved-transfer chips and the search box. Presentational — all state
+// stays lifted in CsvImport.tsx. The reconciliation health drawer (formerly the
+// compact summary bar inside this toolbar) lives in the sticky top bar now.
 
 'use client';
 
 import type { CrossCheck } from '@/lib/csvImportTypes';
-import { StagingSummaryBar, type StagingSummaryBarProps } from './StagingSummaryBar';
+import type { TriageTab } from './types';
 
-export interface StagingToolbarProps extends StagingSummaryBarProps {
-  viewMode: 'all' | 'grouped';
-  groupedCount: number;
-  activeCount: number;
+export interface StagingToolbarProps {
+  tab: TriageTab;
+  reviewCount: number;
+  newCount: number;
+  merchantCount: number;
+  allCount: number;
+  onTabChange: (tab: TriageTab) => void;
   overlapRowCount: number;
   hideOverlaps: boolean;
+  onToggleHideOverlaps: () => void;
   searchFilter: string;
+  onSearchChange: (value: string) => void;
   crossCheck: CrossCheck | null;
   deletedRowCount: number;
   hideDeleted: boolean;
+  onToggleHideDeleted: () => void;
   restoredDeletedCount: number;
   onlyUnresolvedTransfers: boolean;
-  onViewModeChange: (mode: 'all' | 'grouped') => void;
-  onToggleHideOverlaps: () => void;
-  onSearchChange: (value: string) => void;
-  onToggleHideDeleted: () => void;
+  unconfirmedTransferCount: number;
   onShowAllTransfers: () => void;
+  onToggleOnlyUnresolvedTransfers: () => void;
+  gpayBusy: boolean;
+  gpayStatus: string | null;
+  stagedCount: number;
+  onEnrichGPayFile: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onDownloadCsv: () => void;
 }
+
+const TAB_LABELS: Record<TriageTab, string> = {
+  review: 'Needs Review',
+  new: 'New',
+  merchants: 'Merchants',
+  all: 'All',
+};
 
 export function StagingToolbar(props: StagingToolbarProps) {
   const {
-    viewMode,
-    groupedCount,
-    activeCount,
+    tab,
+    reviewCount,
+    newCount,
+    merchantCount,
+    allCount,
+    onTabChange,
     overlapRowCount,
     hideOverlaps,
+    onToggleHideOverlaps,
     searchFilter,
+    onSearchChange,
     crossCheck,
     deletedRowCount,
     hideDeleted,
+    onToggleHideDeleted,
     restoredDeletedCount,
     onlyUnresolvedTransfers,
-    onViewModeChange,
-    onToggleHideOverlaps,
-    onSearchChange,
-    onToggleHideDeleted,
+    unconfirmedTransferCount,
     onShowAllTransfers,
-    ...summaryProps
+    onToggleOnlyUnresolvedTransfers,
+    gpayBusy,
+    gpayStatus,
+    stagedCount,
+    onEnrichGPayFile,
+    onDownloadCsv,
   } = props;
 
+  const tabCounts: Record<TriageTab, number> = {
+    review: reviewCount,
+    new: newCount,
+    merchants: merchantCount,
+    all: allCount,
+  };
+
   return (
-    // Toolbar: View Mode Toggle + Search + Statement Balance Summary
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 bg-gray-950/60 px-4 py-2.5 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
-          <button
-            type="button"
-            onClick={() => onViewModeChange('grouped')}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-              viewMode === 'grouped'
-                ? 'bg-blue-600 text-white'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            Unique Merchants ({groupedCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => onViewModeChange('all')}
-            className={`rounded-md px-3 py-1 text-xs font-medium transition ${
-              viewMode === 'all'
-                ? 'bg-blue-600 text-white'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            All Rows ({activeCount})
-          </button>
+        {/* Triage tabs — Needs Review leads (exception-first workflow) */}
+        <div className="inline-flex rounded-lg border border-gray-700 bg-gray-900 p-0.5" role="tablist">
+          {(Object.keys(TAB_LABELS) as TriageTab[]).map(key => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              title={
+                key === 'review'
+                  ? 'Importable rows missing a real category or needing a transfer counterpart'
+                  : key === 'new'
+                    ? 'Rows that will actually be imported'
+                    : key === 'merchants'
+                      ? 'Group by merchant for bulk editing'
+                      : 'Every staged row'
+              }
+              onClick={() => {
+                onTabChange(key);
+              }}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition ${
+                tab === key
+                  ? key === 'review'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-blue-600 text-white'
+                  : key === 'review'
+                    ? 'text-amber-400 hover:text-amber-200'
+                    : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              {TAB_LABELS[key]} ({tabCounts[key]})
+            </button>
+          ))}
         </div>
 
         {overlapRowCount > 0 ? (
@@ -142,10 +183,53 @@ export function StagingToolbar(props: StagingToolbarProps) {
             Showing unresolved transfers · Show all
           </button>
         ) : null}
+        {unconfirmedTransferCount > 0 ? (
+          <button
+            type="button"
+            title={
+              onlyUnresolvedTransfers
+                ? 'Click to show all rows'
+                : 'Click to show only unresolved transfers'
+            }
+            onClick={onToggleOnlyUnresolvedTransfers}
+            className="cursor-pointer rounded px-1 text-xs text-amber-400 underline-offset-2 transition hover:bg-amber-950/40 hover:underline"
+          >
+            {unconfirmedTransferCount} transfer row(s) need a counterpart account
+          </button>
+        ) : null}
       </div>
 
-      {/* Compact Statement Balance Bar */}
-      <StagingSummaryBar {...summaryProps} crossCheck={crossCheck} />
+      {/* File-level actions: GPay PDF enrichment + Download Cleaned CSV */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label
+          className={`${btnClass(gpayBusy || stagedCount === 0)} ${
+            gpayBusy || stagedCount === 0 ? 'opacity-60' : ''
+          }`}
+          title="Enrich staged payees from a Google Pay Transaction Statement PDF"
+        >
+          <input
+            type="file"
+            accept=".pdf,application/pdf"
+            className="sr-only"
+            disabled={gpayBusy || stagedCount === 0}
+            onChange={e => onEnrichGPayFile(e)}
+          />
+          {gpayBusy ? 'Reading GPay PDF…' : 'Enrich with GPay PDF'}
+        </label>
+        {gpayStatus ? (
+          <span className="rounded-full border border-emerald-700 bg-emerald-950/50 px-2 py-0.5 text-xs text-emerald-300">
+            {gpayStatus}
+          </span>
+        ) : null}
+        <button type="button" onClick={onDownloadCsv} className={btnClass(false)}>
+          Download Cleaned CSV
+        </button>
+      </div>
     </div>
   );
 }
+
+const btnClass = (dimmed: boolean) =>
+  `rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-gray-200 transition hover:bg-gray-800 cursor-pointer ${
+    dimmed ? 'opacity-60' : ''
+  }`;

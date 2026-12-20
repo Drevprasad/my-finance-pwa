@@ -115,8 +115,12 @@ export function StagingRowTable({
                       : row._status === 'deleted'
                         ? 'bg-rose-500/[0.08] border-l-2 border-rose-500/70'
                         : needTransferAcc
-                          ? 'bg-amber-500/[0.06]'
-                          : ''
+                          ? 'bg-blue-500/[0.06] border-l-2 border-blue-400/70'
+                          : row._uncategorised
+                            ? 'bg-amber-500/[0.06] border-l-2 border-amber-400/70'
+                            : row._needsReview
+                              ? 'bg-blue-500/[0.06] border-l-2 border-blue-400/70'
+                              : ''
                   }`}
                 >
                   <td className="tabular whitespace-nowrap p-2 font-mono text-gray-300">
@@ -178,7 +182,7 @@ export function StagingRowTable({
                     />
                   </td>
                   <td className="p-2 font-mono text-[11px] text-gray-400">
-                    <div className="max-w-md break-all leading-relaxed">
+                    <div className="max-w-md truncate leading-relaxed" title={row.narration}>
                       {row.narration}
                     </div>
                     {row._status === 'overlap' ? (
@@ -280,6 +284,14 @@ export function StagingRowTable({
                         triggerClassName="rounded border border-gray-700 bg-gray-950 px-2 text-xs text-white"
                       />
                     )}
+                    {row._touchedReview ? (
+                      <span
+                        className="ml-1.5 inline-block text-[11px] font-semibold text-emerald-400"
+                        title="You just assigned this — kept in Needs Review so it stays visible"
+                      >
+                        ✓
+                      </span>
+                    ) : null}
                   </td>
                   <td
                     className={`tabular whitespace-nowrap p-2 text-right font-mono font-semibold ${
@@ -324,7 +336,20 @@ export function StagingRowTable({
                         hasNote ? 'text-amber-300' : 'text-gray-500 hover:text-amber-300'
                       }`}
                     >
-                      📝
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        className="mx-auto h-3.5 w-3.5"
+                        aria-hidden="true"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M15.2 4.8a2.1 2.1 0 1 1 3 3L7.5 18.5 3.5 20l1.5-4L15.2 4.8Z"
+                        />
+                      </svg>
                       {hasNote ? (
                         <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-400" />
                       ) : null}
@@ -432,7 +457,20 @@ export function StagingRowTable({
                                         : 'text-gray-500 hover:text-amber-300'
                                     }`}
                                   >
-                                    📝
+                                    <svg
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="1.8"
+                                      className="mx-auto h-3 w-3"
+                                      aria-hidden="true"
+                                    >
+                                      <path
+                                        strokeLinecap="round"
+                                        strokeLinejoin="round"
+                                        d="M15.2 4.8a2.1 2.1 0 1 1 3 3L7.5 18.5 3.5 20l1.5-4L15.2 4.8Z"
+                                      />
+                                    </svg>
                                   </button>
                                 </td>
                               </tr>

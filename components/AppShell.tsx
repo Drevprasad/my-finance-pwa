@@ -12,6 +12,7 @@ const BASE_TABS = [
 ];
 
 const DAD_TAB = { href: '/dad', label: 'Dad', icon: '👨' };
+const IMPORT_TAB = { href: '/import', label: 'Import', icon: '📥' };
 const INVESTMENTS_TAB = { href: '/investments', label: 'Investments', icon: '📈' };
 
 export default function AppShell({
@@ -42,9 +43,9 @@ export default function AppShell({
   }, []);
 
   const TABS = showDad ? [...BASE_TABS, DAD_TAB] : BASE_TABS;
-  // Owner wide-shell nav only: adds Investments; the compact shell (/dad, /, /lite)
-  // keeps BASE_TABS unchanged.
-  const WIDE_TABS = [...BASE_TABS, INVESTMENTS_TAB, ...(showDad ? [DAD_TAB] : [])];
+  // Owner wide-shell nav only: adds Import + Investments; the compact shell
+  // (/dad, /, /lite) keeps BASE_TABS unchanged.
+  const WIDE_TABS = [...BASE_TABS, IMPORT_TAB, INVESTMENTS_TAB, ...(showDad ? [DAD_TAB] : [])];
 
   useEffect(() => {
     if (process.env.NODE_ENV !== 'production') return;

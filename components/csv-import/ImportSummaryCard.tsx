@@ -5,6 +5,7 @@
 
 'use client';
 
+import { useState } from 'react';
 import { Banner, btn, inputCls } from '@/components/ui';
 import type { Acc } from '@/lib/csvImportTypes';
 import type { ParseReport } from '@/lib/csv';
@@ -31,6 +32,7 @@ export function ImportSummaryCard({
   onAccountIdChange,
   onFileChange,
 }: ImportSummaryCardProps) {
+  const [dragging, setDragging] = useState(false);
   return (
     <>
       <h2 className="text-base font-bold text-white sm:text-lg">Bulk import bank CSV</h2>
@@ -56,23 +58,47 @@ export function ImportSummaryCard({
         </select>
       </div>
 
-      <label className={btn('primary', 'w-full cursor-pointer')}>
-        {busy ? 'Importing…' : 'Choose Bank or Card Statement (.csv, .xls, .xlsx)'}
-        <input
-          type="file"
-          accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          className="sr-only"
-          onChange={e => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) onFileChange(f);
-          }}
-          disabled={busy}
-        />
-      </label>
+      <div
+        onDragOver={e => {
+          e.preventDefault();
+          if (!busy) setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={e => {
+          e.preventDefault();
+          setDragging(false);
+          if (busy) return;
+          const f = e.dataTransfer.files?.[0];
+          if (f) onFileChange(f);
+        }}
+        className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
+          dragging ? 'border-emerald-400 bg-emerald-950/20' : 'border-gray-700'
+        }`}
+      >
+        <p className="text-sm font-semibold text-gray-200">
+          {busy ? 'Importing…' : 'Drop a bank or card statement here'}
+        </p>
+        <label className={`${btn('primary', 'mt-3 inline-block cursor-pointer')} !w-auto`}>
+          Choose File (.csv, .xls, .xlsx)
+          <input
+            type="file"
+            accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            className="sr-only"
+            onChange={e => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) onFileChange(f);
+            }}
+            disabled={busy}
+          />
+        </label>
+      </div>
 
       <p className="text-xs leading-relaxed text-gray-400">
         Auto-extracts <strong className="text-gray-200">Payees, Dividends, Salary & Categories</strong>, groups recurring merchants for 1-click editing, and syncs your statement balance automatically.
+      </p>
+      <p className="text-xs leading-relaxed text-gray-500">
+        Tip: once your rows are staged, you can enrich UPI payees by attaching a Google Pay statement PDF.
       </p>
 
       {error ? <Banner kind="error">{error}</Banner> : null}
