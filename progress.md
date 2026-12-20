@@ -1240,3 +1240,56 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   safe): WealthTrajectory.tsx + task_plan.md + progress.md added; message set to
   `Investments: Phase 3 — live XIRR & coupled Live Portfolio trajectory/simulator`.
 - Working tree expected clean after commit.
+
+## Session — Investments UI polish (frontend-only)
+- New `components/investments/InvestmentsSubNav.tsx` (segmented Overview /
+  Holdings (N) / Transactions (N), aria-current, ?owner= preserved); rendered in
+  PortfolioSection, HoldingsBrowser, TransactionsBrowser. NOTE: placed inside
+  TransactionsBrowser instead of transactions/page.tsx so real counts render
+  (the page has no data); old Holdings/Transactions buttons + both
+  "← Back to Investments" links removed.
+- PortfolioSection toolbar compacted to a single row; both sync pills kept.
+- AssetClassCards: asymmetric hero (Current Value primary + Invested muted;
+  Unrealised P&L / XIRR / Dividends secondary) + slim h-2 allocation bar
+  (MF emerald, Stocks blue, SGB amber) with .tabular legend.
+- HoldingsDetailTable dual-line cells: Instrument+symbol/ISIN+category,
+  Last Price+as-of (lg+), Invested+Avg (sm+), Current Value+units, % Weight +
+  2px bar (md+), Unrealised P&L +% with XIRR p.a. line 2. HoldingsBrowser:
+  `weight` sort option; default stays Market Value desc; totalMarket prop
+  passed as the weight denominator.
+- Gates: `npx tsc --noEmit` CLEAN · `npm run lint` 19 problems (13 err / 6 warn)
+  = ≤19 target, 0 on any changed file · `npm run build` OK, 14 routes static.
+- task_plan.md: Phase 4 added, `[~] BUILT (unverified)`.
+- HARD STOP: owner browser check on /investments and /investments/holdings
+  before committing.
+
+## 2026-12-20 — Phase 4 follow-up: holdings declutter (Kite-style scan)
+- HoldingsBrowser.tsx: dropped duplicate in-card `Investment Holdings`
+  CardTitle (page header already labels it); added a 4-card KPI strip for the
+  active asset tab — Invested, Current Value, Unrealised P&L (colored +
+  tinted % pill), XIRR (`+…% p.a.` via formatXirr or `—`); added compact
+  All | Gainers | Losers chips (rows lacking strict P&L excluded from
+  G/L); single muted `Prices as of <latest price_as_of>` caption right of
+  the toolbar; table now receives `ownersCount` instead of `totalMarket`.
+- HoldingsDetailTable.tsx rewritten: owner tag only when ownersCount > 1;
+  stock rows lead with cleaned ticker (.NS/.BO stripped) + muted 220px
+  truncated name, sub-industry kept in title tooltip; MF rows name + muted
+  category; `Set NSE ticker` subtle text trigger preserved; single-line
+  .tabular numeric columns with progressive visibility (Qty sm · LTP/Invested
+  md · Avg. cost lg · XIRR xl); P&L = colored amount + tinted % pill; XIRR in
+  its own `XIRR p.a.` column (double-p.a. bug removed); weight-bar column
+  dropped; py-3 rows, border-slate-800/70 hairlines, hover:bg-slate-800/40;
+  sticky bg-gray-900 tfoot Total row recomputed from the filtered rows;
+  mobile = 2 columns with stacked Cur. value + P&L, no horizontal overflow.
+- Gates: `npx tsc --noEmit` CLEAN · `npm run lint` 19 problems = baseline,
+  0 on HoldingsBrowser/HoldingsDetailTable · `npm run build` OK (14 routes).
+- HARD STOP: owner browser check on /investments/holdings before commit.
+
+## 2026-12-20 — Phase 4 VERIFIED + committed
+- Owner browser check on `/investments` and `/investments/holdings` PASSED:
+  decluttered holdings table, KPI strip, All/Gainers/Losers chips and sticky
+  Total row all render clean.
+- task_plan.md: Phase 4 marked `[x] DONE` (status line + HARD STOP checkbox).
+- Commit: `Investments: Phase 4 — unified sub-nav, hero allocation bar &
+  Kite-clean holdings table` staging components/investments/*, app/investments/*,
+  progress.md, task_plan.md, and untracked components/investments/InvestmentsSubNav.tsx.

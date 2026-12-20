@@ -1,18 +1,15 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import AssetClassCards from '@/components/investments/AssetClassCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
+import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import LivePricesButton from '@/components/investments/LivePricesButton';
 import PendingSyncBridge from '@/components/investments/PendingSyncBridge';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
-
-const LINK_CLS =
-  'inline-flex min-h-10 items-center rounded-lg bg-gray-700 px-3 text-sm font-semibold text-white transition-colors hover:bg-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
 const PILL_CLS =
   'inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/80 px-3 text-xs';
@@ -102,11 +99,6 @@ export default function PortfolioSection() {
 
   const loading = holdings === null || txns === null;
 
-  // Carry the selected owner onto the dedicated transactions / holdings pages.
-  const ownerQuery = owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`;
-  const txnHref = `/investments/transactions${ownerQuery}`;
-  const holdingsHref = `/investments/holdings${ownerQuery}`;
-
   // Per-owner sync stats: latest holdings as-of date + txn count/latest date.
   const ownerStats: Record<string, OwnerSyncStats> = {};
   const statOf = (o: string): OwnerSyncStats =>
@@ -158,32 +150,28 @@ export default function PortfolioSection() {
         Live Investments
       </CardTitle>
       <div className="space-y-4">
+        <InvestmentsSubNav
+          active="overview"
+          owner={owner}
+          holdingsCount={scopedHoldings.length}
+          txnCount={scopedTxns.length}
+        />
+        {/* Compact toolbar: owner switcher + live-price refresh + sync pills, one row. */}
         <div className="flex flex-wrap items-center gap-3">
           {owners.length > 1 ? (
             <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
           ) : null}
-          <Link href={holdingsHref} className={LINK_CLS}>
-            Holdings ({scopedHoldings.length}) →
-          </Link>
-          <Link href={txnHref} className={LINK_CLS}>
-            Transactions ({scopedTxns.length}) →
-          </Link>
-        </div>
-
-        {!loading && !loadError ? (
-          <div className="flex flex-wrap items-center gap-3">
+          {!loading && !loadError ? (
             <LivePricesButton
               owner={owner}
               onDone={() => {
                 void loadAll();
               }}
             />
-          </div>
-        ) : null}
-
-        {!loading && !loadError ? (
-          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Sync status">
-            {holdingsMissing ? (
+          ) : null}
+          {!loading && !loadError ? (
+            <>
+              {holdingsMissing ? (
               <button
                 type="button"
                 className={`${PILL_CLS} cursor-pointer border-amber-500/50 text-amber-400 transition-colors hover:bg-amber-500/10 focus:outline-none focus:ring-2 focus:ring-blue-400/60`}
@@ -213,8 +201,9 @@ export default function PortfolioSection() {
                 History · {sync.txnCount} txns{sync.txnLatest !== null ? ` (last ${fmtAsOf(sync.txnLatest)})` : ''}
               </span>
             )}
-          </div>
-        ) : null}
+            </>
+          ) : null}
+        </div>
 
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>

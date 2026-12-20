@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
+import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import TransactionsTable from '@/components/investments/TransactionsTable';
 import { getSupabase } from '@/lib/supabase';
@@ -34,6 +35,8 @@ export default function TransactionsBrowser() {
   const params = useSearchParams();
   const [owners, setOwners] = useState<string[]>([]);
   const [rows, setRows] = useState<InvestmentTransactionRow[] | null>(null);
+  // Per-owner holdings counts (one holdings row = one holding) for the sub-nav.
+  const [holdingsCountByOwner, setHoldingsCountByOwner] = useState<Record<string, number>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [owner, setOwner] = useState(() => params.get('owner') ?? 'all');
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
@@ -55,9 +58,12 @@ export default function TransactionsBrowser() {
     setRows(tRows);
     const ownerSet = new Set<string>();
     for (const r of tRows) ownerSet.add(r.portfolio_owner);
+    const countsByOwner: Record<string, number> = {};
     for (const r of ((holdingsRes.data as Pick<InvestmentHoldingRow, 'portfolio_owner'>[]) ?? [])) {
       ownerSet.add(r.portfolio_owner);
+      countsByOwner[r.portfolio_owner] = (countsByOwner[r.portfolio_owner] ?? 0) + 1;
     }
+    setHoldingsCountByOwner(countsByOwner);
     setOwners(Array.from(ownerSet).sort());
   }, []);
 
@@ -85,6 +91,18 @@ export default function TransactionsBrowser() {
     <Card>
       <CardTitle>Investment Transactions</CardTitle>
       <div className="space-y-4">
+        <InvestmentsSubNav
+          active="transactions"
+          owner={owner}
+          holdingsCount={
+            rows === null
+              ? undefined
+              : owner === 'all'
+                ? Object.values(holdingsCountByOwner).reduce((a, c) => a + c, 0)
+                : (holdingsCountByOwner[owner] ?? 0)
+          }
+          txnCount={rows?.length}
+        />
         <PortfolioSwitcher owners={owners} value={owner} onChange={setOwner} />
 
         {loadError ? (

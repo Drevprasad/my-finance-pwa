@@ -18,6 +18,13 @@ const CLASS_LABEL: Record<VrAssetClass, string> = {
 
 const CLASSES: VrAssetClass[] = ['mf', 'stock', 'sgb'];
 
+/** Allocation-bar segment colours (reuse the house ramps, no new hex). */
+const SEGMENT_COLOR: Record<VrAssetClass, string> = {
+  mf: 'bg-emerald-400',
+  stock: 'bg-blue-400',
+  sgb: 'bg-amber-400',
+};
+
 const PAGE_CAPTION = 'Upload Holdings Statement for live value';
 
 function marketOf(r: InvestmentHoldingRow): number {
@@ -174,6 +181,16 @@ export default function AssetClassCards({
   const overallXirr = today === null ? null : aggregateXirrMinor(txns, holdings, today);
   const overallTone = xirrTone(overallXirr);
 
+  // Allocation split of the LIVE market value (priced holdings only) across
+  // asset classes, for the slim stacked bar under the hero.
+  const allocSegments = CLASSES.map((c) => {
+    const mv = holdings
+      .filter((r) => r.asset_class === c)
+      .reduce((a, r) => a + (pricedMarketOf(r) ?? 0), 0);
+    return { cls: c, mv };
+  }).filter((s) => s.mv > 0);
+  const allocTotal = allocSegments.reduce((a, s) => a + s.mv, 0);
+
   // 2-column grid for 2 cards; widen to 3 columns only when SGBs exist,
   // so an empty third column never appears.
   const gridCls = cards.length >= 3
@@ -186,34 +203,62 @@ export default function AssetClassCards({
 
   return (
     <div className="space-y-3">
+      {/* Asymmetric hero: primary Current Value anchor (left) + secondary KPIs (right). */}
       <div className="surface-panel rounded-2xl p-4">
-        <p className="mb-2 text-xs font-semibold text-slate-400">Portfolio summary</p>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
-          <Kpi label={hasHoldings ? 'Invested' : 'Net Invested'} value={formatINR(invInvested)} />
+        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
           <div>
-            <Kpi label="Market Value" value={invMarket !== null ? formatINR(invMarket) : '—'} muted={invMarket === null} />
+            <p className="text-xs font-semibold text-slate-400">Current Value</p>
+            <p className="text-2xl sm:text-3xl font-semibold tabular text-gray-100">
+              {invMarket !== null ? formatINR(invMarket) : '—'}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-400 tabular">
+              {hasHoldings ? 'Invested' : 'Net Invested'} {formatINR(invInvested)}
+            </p>
             {hasHoldings && txnOnlyLabels.length > 0 ? (
               <p className="mt-0.5 text-xs text-slate-400">
                 Excl. {txnOnlyLabels.join(' & ')} — upload full Holdings Statement
               </p>
             ) : null}
           </div>
-          <Kpi
-            label="Unrealised P&L"
-            value={invPnl !== null ? `${formatINRSigned(invPnl)}${pctOf(invPnl, pricedInvested) ? ` (${pctOf(invPnl, pricedInvested)})` : ''}` : '—'}
-            tone={invPnl !== null ? (invPnl >= 0 ? 'pos' : 'neg') : undefined}
-            muted={invPnl === null}
-          />
-          {totalDividends > 0 ? (
-            <Kpi label="Dividends Received" value={formatINR(totalDividends)} tone="pos" />
-          ) : null}
-          <Kpi
-            label="XIRR (p.a.)"
-            value={formatXirr(overallXirr)}
-            tone={overallTone === 'muted' ? undefined : overallTone}
-            muted={overallTone === 'muted'}
-          />
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
+            <Kpi
+              label="Unrealised P&L"
+              value={invPnl !== null ? `${formatINRSigned(invPnl)}${pctOf(invPnl, pricedInvested) ? ` (${pctOf(invPnl, pricedInvested)})` : ''}` : '—'}
+              tone={invPnl !== null ? (invPnl >= 0 ? 'pos' : 'neg') : undefined}
+              muted={invPnl === null}
+            />
+            <Kpi
+              label="XIRR (p.a.)"
+              value={formatXirr(overallXirr)}
+              tone={overallTone === 'muted' ? undefined : overallTone}
+              muted={overallTone === 'muted'}
+            />
+            {totalDividends > 0 ? (
+              <Kpi label="Dividends Received" value={formatINR(totalDividends)} tone="pos" />
+            ) : null}
+          </div>
         </div>
+        {allocTotal > 0 ? (
+          <div className="mt-3">
+            <div className="flex h-2 overflow-hidden rounded-full bg-slate-800" aria-hidden="true">
+              {allocSegments.map((s) => (
+                <span
+                  key={s.cls}
+                  className={SEGMENT_COLOR[s.cls]}
+                  style={{ width: `${(s.mv / allocTotal) * 100}%` }}
+                />
+              ))}
+            </div>
+            <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular text-slate-400">
+              {allocSegments.map((s) => (
+                <span key={s.cls} className="inline-flex items-center gap-1.5">
+                  <span aria-hidden="true" className={`h-2 w-2 rounded-full ${SEGMENT_COLOR[s.cls]}`} />
+                  {CLASS_LABEL[s.cls]} {(((s.mv / allocTotal) * 100).toFixed(1))}%
+                </span>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className={gridCls}>
