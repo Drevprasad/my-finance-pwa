@@ -1293,3 +1293,20 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
 - Commit: `Investments: Phase 4 — unified sub-nav, hero allocation bar &
   Kite-clean holdings table` staging components/investments/*, app/investments/*,
   progress.md, task_plan.md, and untracked components/investments/InvestmentsSubNav.tsx.
+
+## Session: FutureSimulator 2-mode overhaul (2026-02-xx)
+- VERIFIED: recharts Area supports tuple-returning dataKey for range areas
+  (node_modules/recharts/types/cartesian/Area.d.ts:101-105) — Scenario Cone band
+  needs zero new deps.
+- REWROTE components/reports/FutureSimulator.tsx (478 → 759 lines):
+  horizons 1Y/3Y/5Y/10Y/15Y default 10Y; chart-mode switcher (Wealth Anatomy
+  stacked corpus/SIPs/gains + Scenario Cone bear/base/bull with translucent band);
+  milestone ETA pill strip + dashed ReferenceLines (both modes); compounding
+  inflection callout; per-mode summary strips; KPI tiles/toggles/sliders/effect
+  preserved verbatim.
+- Gates: `npx tsc --noEmit` exit 0; `npm run lint` 19 problems (13 err/6 warn,
+  baseline match, 0 on FutureSimulator.tsx); `npm run build` OK.
+- Status: [~] BUILT (unverified) — HARD STOP pending owner browser check on
+  /investments before commit.
+- VERIFIED by owner (browser): both Wealth Anatomy and Scenario Cone modes,
+  milestone ETAs, and mobile layout pass on /investments. Owner authorized commit.

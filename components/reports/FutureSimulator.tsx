@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Area, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Area, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { getSupabase } from '@/lib/supabase';
 import { formatINR, formatINRCompact, MINOR_PER_RUPEE } from '@/lib/money';
@@ -13,13 +13,21 @@ import { pricedMarketMinor } from '@/lib/investments/xirr';
 import type { InvestmentHoldingRow } from '@/lib/investments/types';
 import type { DashboardSummary, NetWorthPoint, NetWorthTrajectory, SummaryPeriod } from '@/lib/types';
 
-type Horizon = 1 | 3 | 5;
+type Horizon = 1 | 3 | 5 | 10 | 15;
 type Mode = 'nominal' | 'real';
+type ChartMode = 'anatomy' | 'cone';
 
 const HORIZONS: { key: Horizon; label: string }[] = [
   { key: 1, label: '1Y' },
   { key: 3, label: '3Y' },
   { key: 5, label: '5Y' },
+  { key: 10, label: '10Y' },
+  { key: 15, label: '15Y' },
+];
+
+const CHART_MODES: { key: ChartMode; label: string }[] = [
+  { key: 'anatomy', label: 'Wealth Anatomy' },
+  { key: 'cone', label: 'Scenario Cone' },
 ];
 
 type Baseline = 'live' | 'ledger';
@@ -33,10 +41,35 @@ const SLIDER_STEP_RUPEES = 1000;    // ₹1,000
 const SEED_STEP_MINOR = 500 * MINOR_PER_RUPEE; // round to nearest ₹500
 const FALLBACK_SEED_MINOR = 25000 * MINOR_PER_RUPEE; // ₹25,000 default
 
+// Palette (docs/DESIGN_MASTER.md): slate corpus, blue SIPs, emerald gains.
 const COLORS = {
-  projected: '#34d399', // emerald-400
-  contributed: '#94a3b8', // slate-400
+  corpus: '#64748b',  // slate-500 — starting corpus baseline
+  sips: '#3b82f6',    // blue-500 — cumulative contributions
+  gains: '#10b981',   // emerald-500 — compounding gains
+  bear: '#64748b',    // slate-500 — conservative trajectory
+  base: '#3b82f6',    // blue-500 — base trajectory
+  bull: '#10b981',    // emerald-500 — optimistic trajectory
+  band: '#3b82f6',    // translucent cone between bear and bull
 };
+
+// Indian wealth milestones, in paise: ₹15L … ₹10Cr.
+const MILESTONES_RUPEES = [15e5, 25e5, 50e5, 75e5, 1e7, 2e7, 3e7, 5e7, 1e8];
+const MILESTONE_MINOR = MILESTONES_RUPEES.map(r => r * MINOR_PER_RUPEE);
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Pure month arithmetic from an ISO date: no Date objects, locale-independent. */
+function monthLabel(iso: string, offsetMonths: number): string {
+  const y = Number(iso.slice(0, 4));
+  const m = Number(iso.slice(5, 7));
+  const total = y * 12 + (m - 1) + offsetMonths;
+  return `${MONTH_SHORT[total % 12]} ${Math.floor(total / 12)}`;
+}
+
+/** ₹15.0L → ₹15L, ₹1.0Cr → ₹1Cr (formatINRCompact-based, never hand-formatted). */
+function milestoneLabel(minor: number): string {
+  return formatINRCompact(minor).replace(/\.0(?=[LC])/g, '');
+}
 
 /** Last up to 3 COMPLETE calendar months (never the current one), as one range —
  *  same pattern as SnapshotStrip's runway range. */
@@ -48,9 +81,59 @@ function trailing3Range(today: string): { from: string; to: string } | null {
   return { from, to };
 }
 
-interface ChartRow { label: string; projected: number; contributed: number; }
+interface ChartRow {
+  label: string;      // 'Now', '1Y', … axis tick
+  month: number;      // months from today
+  dateLabel: string;  // 'Oct 2033' for tooltip/ETA
+  corpus: number;     // starting corpus (flat baseline)
+  sips: number;       // cumulative contributions (excl. corpus)
+  gains: number;      // clamped ≥ 0
+  total: number;      // base-case projected value (mode-adjusted)
+  bear: number;       // conservative trajectory
+  bull: number;       // optimistic trajectory
+}
 
-function SimTooltip({ active, payload }: {
+function AnatomyTooltip({ active, payload }: {
+  active?: boolean;
+  payload?: { payload?: ChartRow }[];
+}) {
+  if (!active || !payload?.length) return null;
+  const d = payload[0].payload;
+  if (!d) return null;
+  const gainsPct = d.total > 0 ? (d.gains / d.total) * 100 : 0;
+  return (
+    <div className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs">
+      <div className="mb-1 font-semibold text-gray-200">{d.dateLabel || d.label}</div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="text-gray-400">Total projected wealth</span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.total)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="flex items-center gap-1.5 text-gray-400">
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.corpus }} />
+          Starting corpus
+        </span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.corpus)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="flex items-center gap-1.5 text-gray-400">
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.sips }} />
+          Your contributions (SIPs)
+        </span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.sips)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="flex items-center gap-1.5 text-gray-400">
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.gains }} />
+          Compounding gains ({gainsPct.toFixed(1)}% of total)
+        </span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.gains)}</span>
+      </div>
+    </div>
+  );
+}
+
+function ConeTooltip({ active, payload }: {
   active?: boolean;
   payload?: { payload?: ChartRow }[];
 }) {
@@ -59,20 +142,27 @@ function SimTooltip({ active, payload }: {
   if (!d) return null;
   return (
     <div className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs">
-      <div className="mb-1 font-semibold text-gray-200">{d.label}</div>
+      <div className="mb-1 font-semibold text-gray-200">{d.dateLabel || d.label}</div>
       <div className="flex items-center justify-between gap-4">
         <span className="flex items-center gap-1.5 text-gray-400">
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.projected }} />
-          Projected balance
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.bull }} />
+          Optimistic
         </span>
-        <span className="tabular font-medium text-gray-100">{formatINR(d.projected)}</span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.bull)}</span>
       </div>
       <div className="flex items-center justify-between gap-4">
         <span className="flex items-center gap-1.5 text-gray-400">
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.contributed }} />
-          Cumulative contributions
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.base }} />
+          Base
         </span>
-        <span className="tabular font-medium text-gray-100">{formatINR(d.contributed)}</span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.total)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-4">
+        <span className="flex items-center gap-1.5 text-gray-400">
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.bear }} />
+          Conservative
+        </span>
+        <span className="tabular font-medium text-gray-100">{formatINR(d.bear)}</span>
       </div>
     </div>
   );
@@ -116,7 +206,6 @@ function SliderRow({ label, value, suffix, min, max, step, display, onChange }: 
     </div>
   );
 }
-
 /**
  * Act 3 — Future simulator: pure client-side projection of net worth forward
  * from today's net worth with a monthly contribution. Frontend-only: seeds the
@@ -128,6 +217,10 @@ function SliderRow({ label, value, suffix, min, max, step, display, onChange }: 
  * ledgerStart − broker cash + priced live-holdings market + pending Zerodha Sync
  * (option (b), zero SQL); "Ledger Only" keeps the original ledger net worth.
  * Defaults to "Live Portfolio" when a live baseline is computable.
+ *
+ * Chart modes: "Wealth Anatomy" stacks corpus + SIPs + clamped gains;
+ * "Scenario Cone" fans Bear (max(2, r−4)%) / Base (r%) / Bull (r+3%) trajectories.
+ * Milestone ETAs and the compounding-inflection callout update live with the sliders.
  */
 export default function FutureSimulator() {
   const today = useToday();
@@ -139,7 +232,8 @@ export default function FutureSimulator() {
   const [seedMonths, setSeedMonths] = useState<number>(0);
   const [failed, setFailed] = useState(false);
 
-  const [horizon, setHorizon] = useState<Horizon>(5);
+  const [horizon, setHorizon] = useState<Horizon>(10);
+  const [chartMode, setChartMode] = useState<ChartMode>('anatomy');
   const [monthlyRupees, setMonthlyRupees] = useState<number>(0); // synced with seededMonthly
   const [returnPct, setReturnPct] = useState(10);
   const [inflationPct, setInflationPct] = useState(6);
@@ -266,32 +360,67 @@ export default function FutureSimulator() {
 
   const monthlyMinor = monthlyRupees * MINOR_PER_RUPEE;
 
-  // Monthly compounding: balance_m = balance_(m-1) * (1 + r/12) + monthly;
-  // Real mode deflates month m by (1 + inflation/12)^m (contributions stay today's ₹).
-  const { rows, projectedEnd, contributedEnd } = useMemo(() => {
+  // Monthly compounding of three trajectories: Base = user's r, Bear = max(2, r−4)%,
+  // Bull = (r+3)%; each adds the monthly contribution. Real mode deflates every
+  // trajectory by (1 + inflation/12)^m (contributions stay today's ₹). The anatomy
+  // layers split the base-case value into corpus + SIPs + clamped gains, and the
+  // milestone ETAs + compounding-inflection month are computed from the same series.
+  const { rows, projectedEnd, contributedEnd, milestones, inflectionMonth, maxTotal } = useMemo(() => {
     const start = startMinor ?? 0;
     const months = horizon * 12;
-    const r = returnPct / 100 / 12;
     const infl = inflationPct / 100 / 12;
-    let bal = start;
-    const out: ChartRow[] = [{ label: 'Now', projected: start, contributed: start }];
-    for (let m = 1; m <= months; m++) {
-      bal = bal * (1 + r) + monthlyMinor;
-      const nominal = bal;
-      const deflated = nominal / Math.pow(1 + infl, m);
-      const value = mode === 'real' ? deflated : nominal;
+    const rates = [
+      Math.max(2, returnPct - 4) / 100 / 12, // bear
+      returnPct / 100 / 12,                  // base
+      (returnPct + 3) / 100 / 12,            // bull
+    ];
+    let balBear = start;
+    let balBase = start;
+    let balBull = start;
+    const out: ChartRow[] = [];
+    for (let m = 0; m <= months; m++) {
+      if (m > 0) {
+        balBear = balBear * (1 + rates[0]) + monthlyMinor;
+        balBase = balBase * (1 + rates[1]) + monthlyMinor;
+        balBull = balBull * (1 + rates[2]) + monthlyMinor;
+      }
+      const deflate = Math.pow(1 + infl, m);
+      const adj = (v: number) => (mode === 'real' ? Math.round(v / deflate) : Math.round(v));
+      const total = adj(balBase);
+      const sips = monthlyMinor * m;
       out.push({
-        label: m % 12 === 0 ? `${m / 12}Y` : '',
-        projected: Math.round(value),
-        contributed: start + monthlyMinor * m,
+        label: m === 0 ? 'Now' : m % 12 === 0 ? `${m / 12}Y` : '',
+        month: m,
+        dateLabel: today ? monthLabel(today, m) : '',
+        corpus: start,
+        sips,
+        gains: Math.max(0, total - start - sips),
+        total,
+        bear: adj(balBear),
+        bull: adj(balBull),
       });
+    }
+    const maxTotal = out.reduce((a, r) => Math.max(a, r.total, r.bull), 0);
+    // Next 3 milestones strictly above the starting corpus; exact crossing month
+    // under the base case (null = beyond the selected horizon).
+    const milestones = MILESTONE_MINOR.filter(v => v > start).slice(0, 3).map(v => {
+      const row = out.find(r => r.month > 0 && r.total >= v);
+      return { value: v, month: row ? row.month : null };
+    });
+    // First month where cumulative gains overtake cumulative SIPs.
+    let inflectionMonth: number | null = null;
+    for (const r of out) {
+      if (r.month > 0 && r.total - start > 2 * r.sips) { inflectionMonth = r.month; break; }
     }
     return {
       rows: out,
-      projectedEnd: out[out.length - 1].projected,
+      projectedEnd: out[out.length - 1].total,
       contributedEnd: start + monthlyMinor * months,
+      milestones,
+      inflectionMonth,
+      maxTotal,
     };
-  }, [startMinor, horizon, returnPct, inflationPct, mode, monthlyMinor]);
+  }, [startMinor, horizon, returnPct, inflationPct, mode, monthlyMinor, today]);
 
   if (failed) {
     return (
@@ -314,6 +443,12 @@ export default function FutureSimulator() {
   const growth = projectedEnd - contributedEnd;
   const growthPct = contributedEnd > 0 ? (growth / contributedEnd) * 100 : null;
   const annualContribution = monthlyRupees * 12;
+  const finalRow = rows[rows.length - 1];
+  const stackEnd = finalRow.corpus + finalRow.sips + finalRow.gains;
+  const gainsPctOfFinal = stackEnd > 0 ? (finalRow.gains / stackEnd) * 100 : 0;
+  const bearPct = Math.max(2, returnPct - 4);
+  const bullPct = returnPct + 3;
+  const visibleMilestones = milestones.filter(m => m.value <= maxTotal);
 
   return (
     <section className="surface-panel p-5" aria-label="Future simulator">
@@ -442,35 +577,180 @@ export default function FutureSimulator() {
             />
           </div>
 
+          {/* Chart header: 2-mode switcher */}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="surface-label">Wealth projection ({horizon}Y)</span>
+            <div className="flex gap-1 rounded-lg border border-gray-800 bg-gray-900 p-1" role="group" aria-label="Chart mode">
+              {CHART_MODES.map(c => (
+                <button key={c.key} type="button" onClick={() => setChartMode(c.key)}
+                        aria-pressed={chartMode === c.key}
+                        className={`min-h-10 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 ring-blue-400/60 ${
+                          chartMode === c.key ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}>
+                {c.label}
+              </button>
+            ))}
+            </div>
+          </div>
+
+          {/* Milestone ETA strip (both modes) */}
+          <div className="mb-2 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-400">Milestone ETAs (base case):</span>
+            {milestones.map(m => (
+              <span key={m.value} className="rounded-full border border-gray-700 bg-gray-900 px-2 py-0.5 text-[11px]">
+                <span className="tabular font-semibold text-gray-100">{milestoneLabel(m.value)}</span>
+                <span className="tabular text-slate-400">
+                  {' · '}
+                  {m.month !== null && today ? monthLabel(today, m.month) : `> ${horizon}Y`}
+                </span>
+              </span>
+            ))}
+          </div>
+
           <div className="h-64 min-w-0">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
-                <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
-                <YAxis width={56} stroke="#94a3b8" fontSize={11}
-                       tickFormatter={v => formatINRCompact(Number(v))} />
-                <Tooltip content={<SimTooltip />} cursor={{ stroke: '#475569' }} />
-                <Area type="monotone" dataKey="projected" name="Projected balance"
-                      stroke={COLORS.projected} strokeOpacity={0.8} fill={COLORS.projected} fillOpacity={0.18} />
-                <Line type="monotone" dataKey="contributed" name="Cumulative contributions"
-                      stroke={COLORS.contributed} strokeWidth={2} strokeDasharray="5 4" dot={false} />
-              </ComposedChart>
+              {chartMode === 'anatomy' ? (
+                <ComposedChart data={rows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
+                  <YAxis width={56} stroke="#94a3b8" fontSize={11}
+                         tickFormatter={v => formatINRCompact(Number(v))} />
+                  <Tooltip content={<AnatomyTooltip />} cursor={{ stroke: '#475569' }} />
+                  {visibleMilestones.map(m => (
+                    <ReferenceLine key={m.value} y={m.value} stroke="#64748b" strokeDasharray="4 4" strokeOpacity={0.6}
+                                   label={{ value: milestoneLabel(m.value), fill: '#94a3b8', fontSize: 10, position: 'insideRight' }} />
+                  ))}
+                  <Area type="monotone" dataKey="corpus" stackId="layers" name="Starting corpus"
+                        stroke={COLORS.corpus} strokeOpacity={0.8} fill={COLORS.corpus} fillOpacity={0.35} />
+                  <Area type="monotone" dataKey="sips" stackId="layers" name="Your contributions (SIPs)"
+                        stroke={COLORS.sips} strokeOpacity={0.8} fill={COLORS.sips} fillOpacity={0.45} />
+                  <Area type="monotone" dataKey="gains" stackId="layers" name="Compounding gains"
+                        stroke={COLORS.gains} strokeOpacity={0.9} fill={COLORS.gains} fillOpacity={0.5} />
+                </ComposedChart>
+              ) : (
+                <ComposedChart data={rows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <XAxis dataKey="label" stroke="#94a3b8" fontSize={11} interval="preserveStartEnd" minTickGap={16} />
+                  <YAxis width={56} stroke="#94a3b8" fontSize={11}
+                         tickFormatter={v => formatINRCompact(Number(v))} />
+                  <Tooltip content={<ConeTooltip />} cursor={{ stroke: '#475569' }} />
+                  {visibleMilestones.map(m => (
+                    <ReferenceLine key={m.value} y={m.value} stroke="#64748b" strokeDasharray="4 4" strokeOpacity={0.6}
+                                   label={{ value: milestoneLabel(m.value), fill: '#94a3b8', fontSize: 10, position: 'insideRight' }} />
+                  ))}
+                  <Area type="monotone" dataKey={(d: ChartRow) => [d.bear, d.bull]} stroke="none"
+                        fill={COLORS.band} fillOpacity={0.12} name="Scenario band" />
+                  <Line type="monotone" dataKey="bear" name="Conservative"
+                        stroke={COLORS.bear} strokeWidth={1.5} strokeDasharray="5 4" dot={false} />
+                  <Line type="monotone" dataKey="total" name="Base"
+                        stroke={COLORS.base} strokeWidth={2.5} dot={false} />
+                  <Line type="monotone" dataKey="bull" name="Optimistic"
+                        stroke={COLORS.bull} strokeWidth={1.5} strokeDasharray="5 4" dot={false} />
+                </ComposedChart>
+              )}
             </ResponsiveContainer>
           </div>
 
-          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
-            <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.projected }} />
-              Projected balance
-            </span>
-            <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
-              <span className="h-4 w-0 border-l-2 border-dashed" style={{ borderColor: COLORS.contributed }} />
-              Cumulative contributions
-            </span>
-          </div>
+          {/* Summary strip */}
+          {chartMode === 'anatomy' ? (
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="min-w-0 rounded-lg border border-gray-800 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">Starting corpus</div>
+                <div className="truncate text-sm font-semibold text-gray-100 tabular" title={formatINR(startMinor)}>
+                  {formatINRCompact(startMinor)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg border border-gray-800 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">+ New SIPs</div>
+                <div className="truncate text-sm font-semibold text-gray-100 tabular" title={formatINR(finalRow.sips)}>
+                  {formatINRCompact(finalRow.sips)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg border border-gray-800 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">+ Compounding gains</div>
+                <div className="truncate text-sm font-semibold text-gray-100 tabular"
+                     title={formatINR(finalRow.gains)}>
+                  {formatINRCompact(finalRow.gains)}
+                </div>
+                <div className="truncate text-[11px] text-emerald-400 tabular">
+                  {gainsPctOfFinal.toFixed(1)}% of final
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg border border-emerald-500/40 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">= Projected total</div>
+                <div className="truncate text-sm font-semibold text-emerald-400 tabular" title={formatINR(projectedEnd)}>
+                  {formatINRCompact(projectedEnd)}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              <div className="min-w-0 rounded-lg border border-gray-800 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">Bear ({bearPct}%)</div>
+                <div className="truncate text-sm font-semibold text-slate-300 tabular" title={formatINR(finalRow.bear)}>
+                  {formatINRCompact(finalRow.bear)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg border border-blue-500/40 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">Base ({returnPct}%)</div>
+                <div className="truncate text-sm font-semibold text-blue-300 tabular" title={formatINR(projectedEnd)}>
+                  {formatINRCompact(projectedEnd)}
+                </div>
+              </div>
+              <div className="min-w-0 rounded-lg border border-gray-800 bg-gray-900 px-2.5 py-1.5">
+                <div className="truncate text-[11px] text-slate-400">Bull ({bullPct}%)</div>
+                <div className="truncate text-sm font-semibold text-emerald-300 tabular" title={formatINR(finalRow.bull)}>
+                  {formatINRCompact(finalRow.bull)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Compounding inflection callout (Wealth Anatomy mode) */}
+          {chartMode === 'anatomy' && inflectionMonth !== null && today ? (
+            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-300">
+              Compounding overtakes your SIPs in Year {Math.ceil(inflectionMonth / 12)} ({monthLabel(today, inflectionMonth)})
+            </div>
+          ) : null}
+
+          {/* Legend */}
+          {chartMode === 'anatomy' ? (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.corpus }} />
+                Starting corpus
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.sips }} />
+                Your contributions (SIPs)
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.gains }} />
+                Compounding gains
+              </span>
+            </div>
+          ) : (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.bear }} />
+                Conservative ({bearPct}%)
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.base }} />
+                Base ({returnPct}%)
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: COLORS.bull }} />
+                Optimistic ({bullPct}%)
+              </span>
+              <span className="flex items-center gap-1.5 text-[11px] text-gray-400">
+                <span className="h-2 w-3 rounded-sm bg-blue-500/20" />
+                Scenario band
+              </span>
+            </div>
+          )}
 
           <p className="mt-3 text-[11px] text-slate-400">
             Formula: balance grows by (1 + return ÷ 12) each month plus the monthly contribution;
             Real mode deflates month m by (1 + inflation ÷ 12)^m — contributions stay in today&apos;s ₹.
+            Scenario cone: Conservative = max(2, return − 4)%, Optimistic = return + 3%.
           </p>
         </div>
       </div>
