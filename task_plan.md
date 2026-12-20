@@ -168,34 +168,119 @@ and confirmed all 35 holdings (2 MF + 33 Stocks & ETFs) load, browsed
 13 static routes, `/investments/holdings` prerendered.
 
 ### Phase 2 — Live price refresh + Pending Zerodha sync bridge
-**Status:** `[ ] TODO`
+**Status:** `[x] DONE` (<hash> — commit `Investments: Phase 2 — live AMFI/NSE price refresh & pending Zerodha sync`). Owner
+browser-verified: 0 unresolved, all 33 NSE tickers resolved & cached, AMFI matched
+both mutual funds, Pending Zerodha Sync wired up.
 
-- [ ] `app/api/holdings/refresh/route.ts` — POST route handler; client sends the
+- [x] `app/api/holdings/refresh/route.ts` — POST route handler; client sends the
   Supabase access token (repo has NO server-side auth — see findings F55); handler
   re-validates via `auth.getUser(jwt)` so RLS still applies.
-- [ ] AMFI official ISIN NAV feed for mutual funds; Yahoo Finance `.NS` quotes for
-  stocks / SGB with snapshot fallback when a quote fails.
-- [ ] Write NAV/price snapshots ONLY into `investment_holdings` (price + as-of date
-  columns); never into `transactions` / `postings`.
-- [ ] Pending Zerodha Sync bridge: rows with `txn_date > holdings_as_of_date` shown
-  as a signed delta; clickable breakdown popover/drawer listing pending txns.
-- [ ] Delta INCLUDED in Total Investment Value / Net Worth; EXCLUDED from P&L & XIRR.
-- [ ] Scoped to the selected portfolio owner only.
+- [x] AMFI official ISIN NAV feed for mutual funds (`lib/investments/livePrices.ts`,
+  both ISIN columns, alphanumeric ISINs) + Yahoo `.NS` quotes for stocks
+  (`v8/finance/chart`, no crumb) with snapshot fallback when a quote fails;
+  `lib/investments/nseSymbols.ts` = `ISIN_SYMBOL_OVERRIDES` + `isNseSymbol` +
+  `cleanStockName` (ISIN → curated override → Yahoo search on ISIN → Yahoo search
+  on cleaned name; resolved ticker persisted to `investment_holdings.symbol`).
+- [x] Write NAV/price snapshots ONLY into `investment_holdings` (price + as-of +
+  `price_source` 'amfi'|'yahoo' + `updated_at`); never into transactions / postings.
+  Time guard: a newer snapshot is never downgraded; a miss leaves the row untouched
+  and reports it in `unresolved[]`; SGBs untouched and counted in `skipped`.
+- [x] Pending Zerodha Sync bridge: `components/investments/PendingSyncBridge.tsx` —
+  cutoff = scoped owner's latest `holdings_as_of_date`; broker account resolved by ID
+  via `lib/investments/broker.ts` (`subtype='investment'` + /zerodha/i, minus
+  /bhishi/i, ALL matching ids, never LIMIT 1); signed broker-leg postings summed
+  with a clickable Show/Hide breakdown (date, transfer label, signed amount).
+- [x] Delta INCLUDED in Total Investment Value (Live Holdings + Pending Sync);
+  EXCLUDED from Unrealised P&L and XIRR — stated in the caption.
+- [x] Scoped to the selected portfolio owner only (`LivePricesButton` sends
+  `{ owner }` except for 'all'; bridge cutoff derived from scoped holdings).
+- [x] `LivePricesButton` in PortfolioSection's toolbar + result banner
+  (updated / unchanged / unresolved / new tickers / SGBs skipped, `.tabular`).
+- [x] Inline NSE ticker editor for unresolved stocks on `/investments/holdings`
+  (`SymbolEditor` in `HoldingsDetailTable`, wired to `saveSymbol` in
+  `HoldingsBrowser` → updates only `investment_holdings.symbol`).
+- [x] Ledger tiles untouched: PortfolioSection caption labels the summary cards as
+  ledger cost-basis and Net Worth / Wealth Trajectory as unchanged (owner option (a)).
+- [x] Deterministic symbol resolution: cached ticker → curated `ISIN_SYMBOL_OVERRIDES`
+  (Shilchar `INE024F01011 → SHILCTECH.NS`, Tata Motors `INE155A01022 → TMPV.NS`)
+  → NSE equity master CSV (one request, 24h cache, O(1) ISIN lookup) → Yahoo search
+  on ISIN → cleaned name → legal-suffix-stripped name; every result persisted.
+- [x] Yahoo hardening: `yahooGetJson()` with `Origin`/`Referer` + a 3-plan retry ladder
+  (query1 full → query2 full → query1 without UA); `fetchYahooQuote` returns
+  `{ quote, error }`; `asOf` derived from `meta.regularMarketTime` + 5.5h (fixes the
+  `normaliseDate` null bug found in the fix round).
+- [x] Disjoint result buckets: `updated + unchanged + unresolved === totalHoldings` —
+  a row is `updated` only when `price_minor` OR `symbol` changed and the UPDATE
+  succeeded (fixes the double-count that reported `Updated 33 · unchanged 35` on 35).
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems (13 err / 6 warn)
+  = baseline, 0 new; `npm run build` OK (13 static + `ƒ /api/holdings/refresh`).
 
 **Done when:** owner browser check passes; commit `Investments: Phase 2 (…)`.
 
 ### Phase 3 — Transaction History parser + live XIRR + chart wiring
-**Status:** `[ ] TODO`
+**Status:** `[ ] PLANNED` — read-only audit done; HARD STOP awaiting owner approval.
 
 - [~] Transaction-History parsing already lives in
   `lib/investments/vrExcelParser.ts` (`parseTxnHistory`, auto-routed by
   `parseVrFile`) — `vrHistoryParser.ts` NOT needed; remaining: live XIRR.
-- [ ] Upload path into `investment_transactions`; re-uploading the same file is a
-  no-op.
-- [ ] `lib/investments/xirr.ts` — live XIRR calculator over investment_transactions
-  (+ current `investment_holdings` value as the terminal flow).
-- [ ] Wire XIRR + live values into `components/reports/WealthTrajectory.tsx` and
-  `components/reports/FutureSimulator.tsx` without breaking their existing RPCs.
+- [x] (already shipped in Phase 1) Upload path into `investment_transactions` with
+  re-upload no-op: `components/investments/HoldingsUpload.tsx` partitions parsed
+  rows against saved `dedup_hash` values (paginated fetch) and upserts only NEW
+  rows on `(user_id, portfolio_owner, dedup_hash)` with `ignoreDuplicates: true`.
+  → Phase 3 needs NO upload work; only the XIRR engine + display wiring.
+- [ ] `lib/investments/xirr.ts` — pure TS, no network/SQL. `xirrOf(flows: {date, minor}[])`
+  with Newton-Raphson + bisection fallback, plus `xirrForHoldings(row, txns, todayISO)`
+  building one holding's cash-flow set (see 3.1).
+- [ ] Portfolio summary XIRR tile in `components/investments/AssetClassCards.tsx`
+  (Overall XIRR p.a.) + per-asset-class XIRR lines on the MF / Stocks & ETFs cards.
+- [ ] Optional per-holding XIRR column on `/investments/holdings`
+  (`HoldingsDetailTable` gated by a new optional `xirrBy?: Map<string, number|null>`;
+  `HoldingsBrowser` widens its `investment_transactions` select).
+- [ ] `components/reports/FutureSimulator.tsx` baseline toggle: Ledger vs Live Portfolio
+  (see 3.3) — `components/reports/WealthTrajectory.tsx` stays UNTOUCHED (cost basis).
+
+**3.1 XIRR cash-flow construction (VERIFIED inputs)**
+- Cash flows come ONLY from `investment_transactions` for the same
+  `portfolio_owner` + `instrument_key` (`InvestmentTransactionRow.amount_minor` is
+  already signed: buy negative, sell/dividend positive — decision 3).
+- Terminal flow = `+pricedMarketOf(row)` dated `todayISO()`; included ONLY when the
+  holding has a priced market value (price_minor + units > 0) AND at least one
+  transaction row exists for that instrument_key (otherwise render `—`).
+- `purchase_cost_minor` / `avg_cost_minor` are NEVER used as flows — that would
+  double-count against the buy rows.
+- Pending Zerodha Sync cash is strictly EXCLUDED (it has no `investment_transactions`
+  row and no cost basis) — caption must say so.
+- `sgb` rows are excluded until SGB transactions exist (currently 0 rows).
+
+**3.2 Solver contract**
+- NPV(r) = Σ minor_i / (1+r)^(days_i/365); Newton-Raphson from r=0.1 (max 100 iters,
+  clamp to [−0.9999, 20]); on NaN/divergence/no-sign-change fall back to bisection on
+  [−0.9999, 20] to 1e-9 or 200 iters; return `null` when flows are single-signed or
+  empty. Short horizons (<30 days) and huge returns are allowed, never `NaN`.
+- Pure numbers: paise in, annual rate out; formatted at the call site with `.tabular`.
+
+**3.3 FutureSimulator baseline toggle (two options — owner picks)**
+- (a) Minimal, no extra query: Live = `latest.net_worth_minor − latest.investments_minor`
+      + live holdings market value + pending sync. Risk: the ledger still counts the
+      broker account balance as investments, so the funds inside the broker account
+      may be counted twice (HYPOTHESIS — needs a data check, see query below).
+- (b) Exact: subtract the ledger balance of the broker account id(s) from
+      `investments_minor` before adding live holdings + pending sync. Needs a read-only
+      `account_balances` check (no schema change).
+
+**Zero SQL / migration changes for Phase 3** — `investment_transactions`,
+`investment_holdings` and `accounts` already hold everything.
+
+Data check (read-only, Supabase editor) needed before choosing 3.3 (a) vs (b):
+```sql
+select a.id, a.name, a.subtype, a.is_active,
+       coalesce(sum(p.amount_minor), 0) as balance_minor
+from public.accounts a
+left join public.postings p on p.account_id = a.id and p.voided_at is null
+where lower(a.subtype) = 'investment'
+group by a.id, a.name, a.subtype, a.is_active
+order by a.name;
+```
 
 **Done when:** owner browser check passes; commit `Investments: Phase 3 (…)`.
 

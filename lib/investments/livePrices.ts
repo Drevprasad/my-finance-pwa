@@ -1,0 +1,377 @@
+/**
+ * Live price sources for Phase 2 — server-side helpers used ONLY by
+ * app/api/holdings/refresh/route.ts. Nothing here writes to Supabase; it only
+ * fetches and parses. All prices are integer paise (lib/money.ts) and all
+ * dates are YYYY-MM-DD strings.
+ *
+ * Sources:
+ *   Mutual funds  -> AMFI daily NAV feed (semicolon-delimited text).
+ *   ISIN -> ticker -> NSE's own equity master CSV (one request, cached 24h),
+ *                   then Yahoo Finance search as a last resort.
+ *   Stocks / ETFs -> Yahoo Finance v8 chart quotes.
+ *   SGBs          -> intentionally not refreshed (owner decision 3: 0 SGB rows).
+ *
+ * VERIFIED from this machine (2026-12): Yahoo answers HTTP 429 unless the
+ * request carries `Origin`/`Referer` from finance.yahoo.com; with those headers
+ * chart AND search both return 200. Hence every Yahoo call below goes through
+ * yahooGetJson(), which sends them and retries with a short backoff across
+ * query1/query2, reporting a concise diagnostic instead of throwing.
+ */
+import { parseMoneyToMinor } from '@/lib/money';
+
+/** Plain UA keeps Yahoo off its 401 "crumb" path. */
+export const USER_AGENT =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
+
+export const AMFI_NAV_URL = 'https://www.amfiindia.com/spages/NAVAll.txt';
+/** NSE's official equity master: SYMBOL + ISIN NUMBER, one request per day. */
+export const NSE_EQUITY_CSV_URL =
+  'https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv';
+const NSE_CACHE_MS = 24 * 60 * 60 * 1000;
+const YAHOO_HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+
+/**
+ * Module-memory cache of the NSE equity master. Lives for one server process
+ * (a refresh is a manual button, so a cold process simply re-fetches once).
+ */
+let nseCache: { at: number; symbols: Map<string, string> } | null = null;
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Indian MF ISINs are ALPHANUMERIC, not digits — e.g. INF879O01027,
+ * INF769K01DM9. `/^INF\d{9}$/` matches none of them (owner correction 1).
+ */
+const ISIN_RE = /^INF[A-Z0-9]{9}$/i;
+
+export interface AmfiNav {
+  isin: string;
+  navMinor: number;
+  /** YYYY-MM-DD from the feed's date column, or null when absent. */
+  date: string | null;
+}
+
+export interface YahooQuote {
+  priceMinor: number;
+  /** NSE trading date (YYYY-MM-DD) of the quote, or null. */
+  asOf: string | null;
+}
+
+const MONTHS: Record<string, string> = {
+  jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06',
+  jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
+};
+
+/**
+ * Normalise "18-Dec-2026", "18-12-2026", "18/12/2026", "2026-12-18" to
+ * YYYY-MM-DD. Day-first is assumed for the numeric form (AMFI is Indian).
+ * Returns null for anything unrecognised — callers keep their snapshot date.
+ */
+export function normaliseDate(raw: string | null | undefined): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const named = /^(\d{1,2})[-/.\s]+([A-Za-z]{3,9})[-/.\s]+(\d{2,4})$/.exec(s);
+  if (named) {
+    const month = MONTHS[named[2].slice(0, 3).toLowerCase()];
+    if (month) return `${pad4(named[3])}-${month}-${pad2(named[1])}`;
+  }
+  const numeric = /^(\d{1,2})[-/.\s]+(\d{1,2})[-/.\s]+(\d{2,4})$/.exec(s);
+  if (numeric) return `${pad4(numeric[3])}-${pad2(numeric[2])}-${pad2(numeric[1])}`;
+  return null;
+}
+
+function pad2(v: string): string {
+  return v.padStart(2, '0');
+}
+function pad4(v: string): string {
+  return v.padStart(4, '0');
+}
+
+/**
+ * Parse the AMFI NAV feed into an ISIN -> NAV map.
+ *
+ * The documented row layout is
+ *   `Scheme Code;ISIN Div Payout/Growth;ISIN Div Reinvestment;Scheme Name;NAV;Date`
+ * so the last two non-ISIN fields are NAV and Date. When a line does not have
+ * that shape we fall back to heuristics (decimal-looking numeric field = NAV,
+ * any field that normalises to a date = date) so a format change cannot blank
+ * the whole feed. Both ISIN columns are checked against
+ * `investment_holdings.instrument_key`.
+ */
+export function parseAmfiNav(text: string): Map<string, AmfiNav> {
+  const out = new Map<string, AmfiNav>();
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const fields = line.split(';').map((f) => f.trim());
+    const isins = fields.filter((f) => ISIN_RE.test(f));
+    if (isins.length === 0) continue; // header / junk line
+    const rest = fields.filter((f) => !ISIN_RE.test(f));
+
+    let navRaw: string | null = null;
+    if (fields.length === 6 && rest.length >= 2) {
+      navRaw = rest[rest.length - 2];
+    }
+    if (navRaw === null || !/^\d+(\.\d+)?$/.test(navRaw)) {
+      const decimals = rest.filter((f) => /^\d+\.\d{1,4}$/.test(f));
+      navRaw = decimals[0] ?? null;
+    }
+    if (navRaw === null) continue;
+
+    let navMinor: number;
+    try {
+      navMinor = parseMoneyToMinor(navRaw);
+    } catch {
+      continue;
+    }
+    if (navMinor <= 0) continue;
+
+    const date = normaliseDate(rest.find((f) => normaliseDate(f) !== null) ?? null);
+
+    for (const isin of isins) {
+      const key = isin.toUpperCase();
+      // Same ISIN can appear twice (dividend-payout / growth variants): keep the
+      // entry with the newer date when both carry one.
+      const prev = out.get(key);
+      if (prev === undefined || (date !== null && (prev.date === null || date > prev.date))) {
+        out.set(key, { isin: key, navMinor, date });
+      }
+    }
+  }
+  return out;
+}
+
+export async function fetchAmfiNav(): Promise<{ nav: Map<string, AmfiNav>; asOf: string | null }> {
+  const res = await fetch(AMFI_NAV_URL, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'text/plain,*/*' },
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`AMFI NAV feed HTTP ${res.status}`);
+  const nav = parseAmfiNav(await res.text());
+  if (nav.size === 0) throw new Error('AMFI NAV feed parsed to 0 entries');
+  let asOf: string | null = null;
+  for (const entry of nav.values()) {
+    if (entry.date !== null && (asOf === null || entry.date > asOf)) asOf = entry.date;
+  }
+  return { nav, asOf };
+}
+
+/**
+ * Browser-like Yahoo request with retry.
+ *
+ * VERIFIED from this machine: Yahoo answers HTTP 429 in bursts regardless of
+ * headers, but requests carrying `Origin`/`Referer` from finance.yahoo.com get
+ * through, and a bare request (no User-Agent) also gets through when Yahoo is
+ * throttling by UA. So this tries, in order: query1 (full browser headers, one
+ * backoff retry), query2 (same), then query1 with the UA dropped. Each failure
+ * is returned as a concise diagnostic (`Yahoo 429 (query1)`) instead of thrown.
+ */
+const YAHOO_PLANS: { host: string; label: string; headers: Record<string, string>; retries: number }[] = [
+  { host: YAHOO_HOSTS[0], label: 'query1', retries: 2, headers: {
+      'User-Agent': USER_AGENT,
+      Accept: 'application/json',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Origin: 'https://finance.yahoo.com',
+      Referer: 'https://finance.yahoo.com/',
+    } },
+  { host: YAHOO_HOSTS[1], label: 'query2', retries: 2, headers: {
+      'User-Agent': USER_AGENT,
+      Accept: 'application/json',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Origin: 'https://finance.yahoo.com',
+      Referer: 'https://finance.yahoo.com/',
+    } },
+  // Last resort: no User-Agent at all (verified 200 while the UA was throttled).
+  { host: YAHOO_HOSTS[0], label: 'query1 no-UA', retries: 1, headers: {
+      Accept: 'application/json',
+      Origin: 'https://finance.yahoo.com',
+      Referer: 'https://finance.yahoo.com/',
+    } },
+];
+
+export async function yahooGetJson(
+  path: string,
+): Promise<{ json: unknown; error: string | null }> {
+  let error = 'Yahoo request failed';
+  for (const plan of YAHOO_PLANS) {
+    for (let attempt = 0; attempt < plan.retries; attempt += 1) {
+      if (attempt > 0) await sleep(attempt * 800);
+      try {
+        const res = await fetch(`${plan.host}${path}`, {
+          headers: plan.headers,
+          cache: 'no-store',
+        });
+        error = `Yahoo ${res.status} (${plan.label})`;
+        if (res.ok) {
+          try {
+            return { json: (await res.json()) as unknown, error: null };
+          } catch {
+            error = `Yahoo unreadable body (${plan.label})`;
+            continue;
+          }
+        }
+        if (res.status !== 429 && res.status < 500) break;
+      } catch (err) {
+        error = `Yahoo network error (${plan.label}): ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+      }
+    }
+  }
+  return { json: null, error };
+}
+
+/**
+ * Resolve a ticker for an instrument. Prefers `.NS` (NSE) over `.BO` (BSE),
+ * and prefers EQUITY/ETF quote types. Returns null when nothing usable is found
+ * — the caller keeps the snapshot price and reports the row as unresolved.
+ */
+export async function searchNseSymbol(query: string): Promise<string | null> {
+  const q = query.trim();
+  if (!q) return null;
+  const { json } = await yahooGetJson(
+    `/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=5&newsCount=0`,
+  );
+  const quotes = (json as { quotes?: { symbol?: string; quoteType?: string }[] } | null)?.quotes ?? [];
+  const usable = quotes.filter((r) => typeof r.symbol === 'string' && /\.(NS|BO)$/i.test(r.symbol));
+  const preferred = usable.filter(
+    (r) => typeof r.symbol === 'string' && /\.NS$/i.test(r.symbol),
+  );
+  const pool = preferred.length > 0 ? preferred : usable;
+  const best =
+    pool.find((r) => r.quoteType === 'EQUITY' || r.quoteType === 'ETF') ?? pool[0];
+  return typeof best?.symbol === 'string' ? best.symbol.trim() : null;
+}
+
+/**
+ * Live quote via the v8 chart endpoint (works without a Yahoo crumb).
+ * `meta.regularMarketPrice` + `meta.regularMarketTime`; the trading date is
+ * computed at UTC+5:30 (Asia/Kolkata) so it matches the exchange's calendar
+ * day, then formatted YYYY-MM-DD. Returns `{ quote: null, error }` on any
+ * upstream problem so the caller can push the diagnostic into `errors[]`.
+ */
+export async function fetchYahooQuote(
+  symbol: string,
+): Promise<{ quote: YahooQuote | null; error: string | null }> {
+  const { json, error } = await yahooGetJson(
+    `/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`,
+  );
+  if (error !== null) return { quote: null, error };
+  const meta = (json as {
+    chart?: { result?: { meta?: { regularMarketPrice?: number; regularMarketTime?: number } }[] };
+  })?.chart?.result?.[0]?.meta;
+  const price = meta?.regularMarketPrice;
+  if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
+    return { quote: null, error: 'Yahoo returned no usable price' };
+  }
+  const time = meta?.regularMarketTime;
+  // VERIFIED: normaliseDate() only accepts day-first/named dates, so a Yahoo
+  // epoch timestamp must be shifted to UTC+5:30 here instead (the NSE trading
+  // day), otherwise every quote came back with asOf = null.
+  let asOf: string | null = null;
+  if (typeof time === 'number' && Number.isFinite(time) && time > 0) {
+    const ist = new Date(time * 1000 + 5.5 * 60 * 60 * 1000);
+    asOf = `${pad4(String(ist.getUTCFullYear()))}-${pad2(String(ist.getUTCMonth() + 1))}-${pad2(
+      String(ist.getUTCDate()),
+    )}`;
+  }
+  return { quote: { priceMinor: parseMoneyToMinor(price), asOf }, error: null };
+}
+
+/** RFC-4180-ish CSV row split, so quoted `"A, B"` company names cannot shift columns. */
+function splitCsvRow(line: string): string[] {
+  const cells: string[] = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') { field += '"'; i += 1; continue; }
+        quoted = false; continue;
+      }
+      field += ch; continue;
+    }
+    if (ch === '"') { quoted = true; continue; }
+    if (ch === ',') { cells.push(field); field = ''; continue; }
+    field += ch;
+  }
+  cells.push(field);
+  return cells.map((c) => c.trim());
+}
+
+/**
+ * Parse NSE's EQUITY_L.csv into `UPPERCASE ISIN -> SYMBOL.NS`. Columns are
+ * matched by header NAME (not position) because NSE has re-ordered this file
+ * before: SYMBOL,NAME OF COMPANY,SERIES,DATE OF LISTING,PAID UP VALUE,MARKET
+ * LOT,ISIN NUMBER,FACE VALUE. Duplicate ISINs keep the first occurrence.
+ */
+export function parseEquityCsv(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const lines = text.split(/\r?\n/);
+  const header = lines.length > 0 ? splitCsvRow(lines[0]) : [];
+  const key = (s: string): string => s.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
+  const find = (wanted: string): number => {
+    for (let i = 0; i < header.length; i += 1) if (key(header[i]) === key(wanted)) return i;
+    return -1;
+  };
+  const symbolCol = find('SYMBOL');
+  const isinCol = find('ISIN NUMBER');
+  if (symbolCol < 0 || isinCol < 0) return out;
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const cells = splitCsvRow(line);
+    const symbol = cells[symbolCol] ?? '';
+    const isin = (cells[isinCol] ?? '').toUpperCase();
+    if (!symbol || !isin) continue;
+    if (out.has(isin)) continue;
+    out.set(isin, `${symbol.toUpperCase()}.NS`);
+  }
+  return out;
+}
+
+/**
+ * NSE equity master, fetched ONCE per refresh and cached 24h in module memory.
+ * Throws `NSE CSV fetch failed: HTTP <status>` when upstream refuses, so the
+ * caller can surface it once instead of per holding.
+ */
+export async function fetchNseEquitySymbols(): Promise<{ symbols: Map<string, string>; cached: boolean }> {
+  if (nseCache !== null && Date.now() - nseCache.at < NSE_CACHE_MS) {
+    return { symbols: nseCache.symbols, cached: true };
+  }
+  const res = await fetch(NSE_EQUITY_CSV_URL, {
+    headers: { 'User-Agent': USER_AGENT, Accept: 'text/csv,*/*' },
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`NSE CSV fetch failed: HTTP ${res.status}`);
+  const symbols = parseEquityCsv(await res.text());
+  if (symbols.size === 0) throw new Error('NSE CSV parsed to 0 symbols');
+  nseCache = { at: Date.now(), symbols };
+  return { symbols, cached: false };
+}
+
+/**
+ * Run `fn` over `items` with at most `limit` in flight (5 keeps 33 stocks fast
+ * without tripping Yahoo's rate limits). Results keep input order.
+ */
+export async function mapLimit<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker),
+  );
+  return out;
+}

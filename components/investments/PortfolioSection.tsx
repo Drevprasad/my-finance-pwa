@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import AssetClassCards from '@/components/investments/AssetClassCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
+import LivePricesButton from '@/components/investments/LivePricesButton';
+import PendingSyncBridge from '@/components/investments/PendingSyncBridge';
 import PortfolioSwitcher from '@/components/investments/PortfolioSwitcher';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
@@ -169,6 +171,17 @@ export default function PortfolioSection() {
         </div>
 
         {!loading && !loadError ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <LivePricesButton
+              owner={owner}
+              onDone={() => {
+                void loadAll();
+              }}
+            />
+          </div>
+        ) : null}
+
+        {!loading && !loadError ? (
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Sync status">
             {holdingsMissing ? (
               <button
@@ -209,7 +222,13 @@ export default function PortfolioSection() {
           <p className="text-sm text-gray-400">Loading portfolio…</p>
         ) : (
           <>
+            <PendingSyncBridge holdings={scopedHoldings} owner={owner} />
             <AssetClassCards holdings={scopedHoldings} txns={scopedTxns} owner={owner} />
+            <p className="text-xs text-slate-400">
+              Summary cards below report ledger cost-basis funds (Invested, Market Value at the
+              stored price). Net Worth and Wealth Trajectory are unchanged — they still count the
+              funds moved into the broker account, not live market value.
+            </p>
           </>
         )}
       </div>

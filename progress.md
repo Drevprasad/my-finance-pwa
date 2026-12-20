@@ -1090,3 +1090,80 @@ Owner browser testing of /import found 4 issues; all fixed (frontend-only):
   "Investment tracking tables" line superseded by `investment_holdings` /
   `investment_transactions`.
 - Committed: `Investments: Phase 1 — schema, VR holdings/transactions upload, dedup & holdings browser`.
+
+## Phase 2 build — LIVE PRICE REFRESH + PENDING ZERODHA SYNC BRIDGE
+- NEW `lib/investments/livePrices.ts`: AMFI NAV feed (both ISIN columns,
+  alphanumeric ISINs, numeric/day-first date normalisation) + Yahoo quote via
+  `v8/finance/chart` (browser UA, no crumb) with UTC+5:30 trading date;
+  `mapLimit` concurrency 5, order preserved.
+- NEW `lib/investments/nseSymbols.ts`: empty `ISIN_SYMBOL_OVERRIDES`,
+  `isNseSymbol`, `symbolOverride`, `cleanStockName`.
+- NEW `lib/investments/broker.ts`: `brokerAccounts()` — active accounts with
+  `subtype='investment'` + /zerodha/i minus /bhishi/i, ALL ids (never LIMIT 1).
+- NEW `app/api/holdings/refresh/route.ts`: bearer-JWT auth → per-request
+  `createClient` (RLS on the caller) → AMFI for `mf`, ticker resolution
+  (cached symbol → override → Yahoo search on ISIN → Yahoo search on cleaned
+  name) + Yahoo quote for `stock`, SGBs skipped, writes ONLY to
+  `investment_holdings` with `price_source` 'amfi'/'yahoo', never downgrades a
+  newer snapshot, misses left untouched and reported in `unresolved[]`.
+- NEW `components/investments/LivePricesButton.tsx`: posts the session JWT,
+  reloads via `loadAll()`, summary banner (updated / unchanged / unresolved /
+  new tickers / SGBs skipped), emerald/amber + `.tabular`, min-h-10 + focus ring.
+- NEW `components/investments/PendingSyncBridge.tsx`: Total Investment Value =
+  Live Holdings (priced MV) + Pending Zerodha Sync (signed broker-leg postings
+  after the scoped owner's latest `holdings_as_of_date`), Show/Hide breakdown,
+  excluded from P&L/XIRR, captions label the ledger tiles as cost-basis.
+- PortfolioSection: Refresh Live Prices button in the toolbar; bridge mounted
+  above `AssetClassCards`; cost-basis caption added.
+- HoldingsBrowser/HoldingsDetailTable: inline `SymbolEditor` for stock rows with
+  no resolved symbol → updates `investment_holdings.symbol` only.
+- Gates: `npx tsc --noEmit` clean · `npm run lint` 19 problems (13 err / 6 warn)
+  = baseline, 0 new · `npm run build` OK, 13 static routes + `ƒ /api/holdings/refresh`.
+- Status: `[~] BUILT (unverified)`. HARD STOP — owner must click
+  "Refresh Live Prices" on /investments and confirm 2 MF + 33 Stocks refresh
+  cleanly (0 unresolved expected), then check the Pending Sync bridge, before
+  committing `Investments: Phase 2 (…)`.
+
+## Phase 2 fix round — symbol resolution + Yahoo hardening (VERIFIED)
+- `lib/investments/nseSymbols.ts`: seeded `ISIN_SYMBOL_OVERRIDES` with the two verified
+  rows (`INE024F01011 → SHILCTECH.NS`, `INE155A01022 → TMPV.NS`); widened `isNseSymbol`
+  to accept `.BO`; added `stripLegalSuffix()` (drops Ltd/Limited/India/Corp/Corpn/
+  Corporation/Inc) with the regex tightened to word boundaries.
+- `lib/investments/livePrices.ts`: added `NSE_EQUITY_CSV_URL` (24h in-memory cache),
+  RFC-4180-aware `splitCsvRow` + header-name-matched `parseEquityCsv` (ISIN → `SYMBOL.NS`),
+  `fetchNseEquitySymbols()`; Yahoo requests moved behind `yahooGetJson()` (exported for
+  tests) with `Origin`/`Referer` and a 3-plan retry ladder (query1 full, query2 full,
+  query1 UA-less); `searchNseSymbol` prefers `.NS` and accepts `.BO`; `fetchYahooQuote`
+  returns `{ quote, error }` instead of throwing, and its `asOf` is now derived from
+  `meta.regularMarketTime` + 5.5h (fixes the `normaliseDate` null bug).
+- `app/api/holdings/refresh/route.ts`: resolution order cached symbol → curated override →
+  NSE master O(1) ISIN lookup → Yahoo search on ISIN → cleaned name → suffix-stripped name;
+  one NSE CSV fetch per request (error reported once, not per holding); concurrency lowered
+  to 4 for resolution/quotes (DB writes still 5); `patchById` + `touch()` so a symbol-only
+  change persists in the same UPDATE; Yahoo diagnostics collected into `errors[]`.
+- `components/investments/LivePricesButton.tsx`: local `Summary` banner with an amber tone
+  (error → red, unresolved → amber, clean → emerald); unresolved names collapse to
+  "Unresolved: N holdings …" behind a `Show list` / `Hide list` toggle when N > 3.
+- Gates: `npx tsc --noEmit` clean · `npm run lint` 19 problems (13 err / 6 warn) = baseline,
+  0 new · `npm run build` OK (14 routes, `ƒ /api/holdings/refresh`).
+- Status: `[~] BUILT (unverified)`. HARD STOP again — owner must re-test
+  "Refresh Live Prices" on /investments and confirm 2 MF + 33 Stocks & ETFs resolve
+  (0 unresolved) before Phase 2 is committed.
+
+## Phase 2 verification + counter fix (VERIFIED)
+- Owner browser test PASSED: 0 unresolved, all 33 NSE tickers resolved & cached into
+  `investment_holdings.symbol`, AMFI matched both mutual funds, Pending Zerodha Sync
+  wired up and included in Total Investment Value.
+- BUG FOUND (owner-reported): counters double-counted — a row whose ticker was newly
+  resolved while the price matched its snapshot incremented BOTH `updated` and
+  `unchanged` (`Updated 33 · unchanged 35` on 35 holdings).
+  FIX (app/api/holdings/refresh/route.ts): removed the per-branch `unchanged += 1`
+  counters; the write loop records successful ids in `writtenIds`, and a single tally
+  loop puts every holding in exactly one bucket —
+  `unresolved` (by instrument_key) first, then `updated` when its id is in
+  `writtenIds` (price OR symbol changed and the UPDATE succeeded), else `unchanged`.
+  `RefreshResult` doc comment now states the invariant.
+- Gates after the fix: `npx tsc --noEmit` clean · `npm run lint` 19 problems
+  (13 err / 6 warn) = baseline, 0 new · `npm run build` OK.
+- Docs: task_plan.md Phase 2 → `[x] DONE`; ROADMAP.md backlog entry records Phase 2.
+- Status: `[x] DONE` — commit `Investments: Phase 2 — live AMFI/NSE price refresh & pending Zerodha sync`.

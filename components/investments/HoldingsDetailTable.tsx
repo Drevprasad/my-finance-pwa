@@ -1,7 +1,72 @@
 'use client';
 
+import { useState } from 'react';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import type { InvestmentHoldingRow } from '@/lib/investments/types';
+
+const EDIT_CLS =
+  'inline-flex min-h-10 items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 text-xs text-gray-200 transition-colors hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+const SAVE_CLS =
+  'inline-flex min-h-10 items-center rounded-lg bg-blue-600 px-2 text-xs font-semibold text-white transition-colors hover:bg-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+const FIELD_CLS =
+  'min-h-10 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 text-sm text-gray-200 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+
+/**
+ * Inline NSE ticker editor for a stock whose symbol could not be resolved.
+ * The ticker is stored in investment_holdings.symbol so later live-price
+ * refreshes skip the Yahoo symbol search.
+ */
+function SymbolEditor({ name, onSave }: { name: string; onSave: (symbol: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState('');
+  if (!open) {
+    return (
+      <button
+        type="button"
+        className={`${EDIT_CLS} mt-1`}
+        onClick={() => setOpen(true)}
+        aria-label={`Set the NSE ticker for ${name}`}
+      >
+        Set NSE ticker
+      </button>
+    );
+  }
+  return (
+    <form
+      className="mt-1 flex flex-wrap items-center gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const trimmed = value.trim();
+        if (!trimmed) return;
+        onSave(trimmed);
+        setOpen(false);
+        setValue('');
+      }}
+    >
+      <label className="sr-only" htmlFor={`symbol-${name}`}>NSE ticker</label>
+      <input
+        id={`symbol-${name}`}
+        type="text"
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder="e.g. RELIANCE.NS"
+        className={`${FIELD_CLS} w-40`}
+      />
+      <button type="submit" className={SAVE_CLS}>Save</button>
+      <button
+        type="button"
+        className={EDIT_CLS}
+        onClick={() => {
+          setOpen(false);
+          setValue('');
+        }}
+      >
+        Cancel
+      </button>
+    </form>
+  );
+}
+
 
 /**
  * Read-only holdings detail table for one asset class / owner, fed by
@@ -10,13 +75,19 @@ import type { InvestmentHoldingRow } from '@/lib/investments/types';
  * Strict P&L math: a row contributes to Unrealised P&L ONLY when it has both
  * a purchase cost and a priced market value; otherwise the cell renders a
  * muted "—". Nothing is ever derived from transactions here.
+ *
+ * The only edit control is the optional inline NSE ticker editor for stock rows
+ * whose symbol could not be auto-resolved (`onSymbolSave`).
  */
 export default function HoldingsDetailTable({
   rows,
   owner,
+  onSymbolSave,
 }: {
   rows: InvestmentHoldingRow[];
   owner: string;
+  /** Persist a manually supplied NSE ticker; omitted when editing is unavailable. */
+  onSymbolSave?: (row: InvestmentHoldingRow, symbol: string) => Promise<void>;
 }) {
   if (rows.length === 0) {
     return (
@@ -84,7 +155,18 @@ export default function HoldingsDetailTable({
                     {owner === 'all' ? (
                       <span className="ml-2 text-xs text-slate-400">{labelOf(r.portfolio_owner)}</span>
                     ) : null}
-                    {r.symbol ? <span className="ml-2 text-xs text-slate-400">{r.symbol}</span> : null}
+                    {r.symbol ? (
+                      <span className="ml-2 text-xs text-slate-400">{r.symbol}</span>
+                    ) : onSymbolSave && r.asset_class === 'stock' ? (
+                      <span className="ml-2 inline-flex">
+                        <SymbolEditor
+                          name={r.name}
+                          onSave={(symbol) => {
+                            void onSymbolSave(r, symbol);
+                          }}
+                        />
+                      </span>
+                    ) : null}
                     {r.folio ? <span className="ml-2 text-xs text-slate-400">Folio {r.folio}</span> : null}
                     {r.category ? (
                       <span className="ml-2 text-xs text-slate-400">{r.category}</span>

@@ -58,8 +58,12 @@ function pnlOf(r: InvestmentHoldingRow): number | null {
  * set the initial selection. Owner discovery mirrors PortfolioSection (union of
  * holdings + transaction owners) and the Portfolio Switcher is HIDDEN while
  * only one owner exists, so it reappears automatically when a second family
- * member is saved. Read-only: no editing controls. Must be mounted inside a
- * <Suspense> boundary (useSearchParams + Next 16 static prerendering).
+ * member is saved.
+ *
+ * Read-only apart from the inline NSE ticker editor on stock rows with no
+ * resolved symbol — that writes investment_holdings.symbol only.
+ * Must be mounted inside a <Suspense> boundary (useSearchParams + Next 16
+ * static prerendering).
  */
 export default function HoldingsBrowser() {
   const params = useSearchParams();
@@ -73,6 +77,7 @@ export default function HoldingsBrowser() {
   });
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('market');
+  const [symbolError, setSymbolError] = useState<string | null>(null);
   const req = useRef(0);
 
   const load = useCallback(async () => {
@@ -102,6 +107,19 @@ export default function HoldingsBrowser() {
       await load();
     })();
   }, [load]);
+
+  /** Persist a manually supplied NSE ticker so live-price refreshes can quote it. */
+  const saveSymbol = useCallback(
+    async (row: InvestmentHoldingRow, symbol: string) => {
+      const { error } = await getSupabase()
+        .from('investment_holdings')
+        .update({ symbol, updated_at: new Date().toISOString() })
+        .eq('id', row.id);
+      setSymbolError(error?.message ?? null);
+      if (!error) await load();
+    },
+    [load],
+  );
 
   const scopedRows = rows === null
     ? []
@@ -152,6 +170,7 @@ export default function HoldingsBrowser() {
           </p>
         ) : (
           <>
+            {symbolError ? <Banner kind="error">{symbolError}</Banner> : null}
             <div className="flex flex-wrap items-center gap-3">
               <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
                 {available.map((c) => (
@@ -190,7 +209,12 @@ export default function HoldingsBrowser() {
               </select>
             </div>
 
-            <HoldingsDetailTable key={`${owner}:${activeAsset}`} rows={sorted} owner={owner} />
+            <HoldingsDetailTable
+              key={`${owner}:${activeAsset}`}
+              rows={sorted}
+              owner={owner}
+              onSymbolSave={saveSymbol}
+            />
           </>
         )}
       </div>

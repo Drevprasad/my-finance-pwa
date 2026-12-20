@@ -140,6 +140,7 @@ Guardrails: owner routes only (`/`, `/reports`, `/settings`); **do NOT touch `/l
 - `[-] DEFERRED` Read-only investigation of duplicate detection in `import_statement`
 - `[-] DEFERRED` Lite Manage panel (`NameList`): 48px Delete buttons + confirm dialog
 - `[x] DONE` Investment tracking tables — SUPERSEDED by `investment_holdings` + `investment_transactions` (`supabase/migrations/20261220_investment_holdings.sql`, owner-scoped RLS); shipped as Investments Phase 1
+- `[x] DONE` Investments Phase 2 — live AMFI NAV + Yahoo `.NS` price refresh (`app/api/holdings/refresh/route.ts`, `lib/investments/{livePrices,nseSymbols,broker}.ts`), deterministic ISIN→NSE-ticker resolution, inline ticker editor, Pending Zerodha Sync bridge; browser-verified by owner (0 unresolved, 33 tickers resolved & cached); commit `Investments: Phase 2 — live AMFI/NSE price refresh & pending Zerodha sync` (see `progress.md`). Frontend + route only; zero SQL/migration changes
 - `[-] DEFERRED` Investigate earlier unexplained Reports total (Sep–Dec categories 33, 34, 46)
 - `[-] DEFERRED` Upcoming credit-card due date, recurring bills, and budgets
 - `[-] PARKED` Owner phone lite view (later — do not touch Dad's `/lite` or `/dad` during desktop work)## Import: Dedicated /import Workspace + Triage Fixes
