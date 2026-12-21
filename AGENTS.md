@@ -87,6 +87,10 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - `account_balances` sums every non-voided posting of an account, including opening entries. There can be duplicate accounts with the same name (an inactive old "ICICI Bank" exists); always match accounts by id, not by name.
 - Home page search runs in the database via the SQL function `search_transaction_ids` (migration `supabase/migrations/20261206_search_transaction_ids.sql`). The account filter uses an aliased postings embed in `app/ledger-query.ts` so all legs of a transaction stay visible.
 - Mediclaim categories are ordinary categories; do not special-case them by name.
+- Tax harvester (`lib/investments/taxEngine.ts`): `'nps'` is excluded as both `asset_class` and `portfolio_owner` — NPS never gets a ₹1.25L PAN exemption bar.
+- `HarvestCandidate.buyTxnId` and `RealizedGainRow.buyTxnId` are `string` (paise-free ids); React/table keys MUST include `buyTxnId`/`sellTxnId` to prevent same-day FIFO lot collisions.
+- Tax `refDate` is set post-mount in client state for hydration safety (never during render); brought-forward STCL/LTCL losses live in `localStorage` under `my_finance_tax_bf_losses_v1` (zero SQL).
+- FY 2026-27 uses the leap-safe `+12M` equity holding check (Income-tax Act 2025: s.198 LTCG 12.5% above ₹1.25L/PAN, s.196 STCG 20%); `addMonthsISO` does UTC month arithmetic, never float-day maths.
 - There are two schema files (`database/database_schema.sql` and `database-schema.sql`) and two migration folders (`database/migrations` and `supabase/migrations`). Ask the user which is current before editing any of them.
 - Only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are used, so security depends on RLS policies. Never weaken or remove RLS policies without asking.
 - Baseline `npx tsc --noEmit` is clean; any error after an edit was introduced by the edit.
