@@ -4,9 +4,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import AssetClassCards from '@/components/investments/AssetClassCards';
+import DailyPulseStrip from '@/components/investments/DailyPulseStrip';
 import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import LivePricesButton from '@/components/investments/LivePricesButton';
+import MemberFilterBanner from '@/components/investments/MemberFilterBanner';
 import PendingSyncBridge from '@/components/investments/PendingSyncBridge';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
@@ -74,6 +76,32 @@ export default function PortfolioSection() {
     },
     [router, params],
   );
+  // Multi-select family members for the Overview summary metrics. An EMPTY set
+  // means All Family. Clicking a member card toggles that owner; the footer
+  // Holdings / Txns pills still navigate on their own. The URL `?owner=` is
+  // synced from the selection: exactly one member scopes the sub-nav / panels
+  // to that owner, otherwise (empty or 2+) the scope stays Family.
+  const [selectedOwners, setSelectedOwners] = useState<Set<string>>(new Set());
+  const syncScopeFromSelection = useCallback(
+    (set: Set<string>) => {
+      setOwner(set.size === 1 ? Array.from(set)[0] : 'all');
+    },
+    [setOwner],
+  );
+  const toggleOwner = useCallback(
+    (o: string) => {
+      const next = new Set(selectedOwners);
+      if (next.has(o)) next.delete(o);
+      else next.add(o);
+      setSelectedOwners(next);
+      syncScopeFromSelection(next);
+    },
+    [selectedOwners, syncScopeFromSelection],
+  );
+  const resetToFamily = useCallback(() => {
+    setSelectedOwners(new Set());
+    syncScopeFromSelection(new Set());
+  }, [syncScopeFromSelection]);
   // Held so the amber "Missing (click to upload)" status pills can trigger
   // the hidden file picker inside HoldingsUpload.
   const openPickerRef = useRef<(() => void) | null>(null);
@@ -104,6 +132,8 @@ export default function PortfolioSection() {
         if (page.length < PAGE) return { rows, error: null };
       }
     };
+    // `select('*')` deliberately keeps every column, including `prev_close_minor`
+    // (needed by computeDayChange for the Overview 1-Day change).
     const [holdingsRes, txnsRes] = await Promise.all([
       fetchAll<InvestmentHoldingRow>('investment_holdings', 'name'),
       fetchAll<InvestmentTransactionRow>('investment_transactions', 'txn_date'),
@@ -163,20 +193,28 @@ export default function PortfolioSection() {
     })();
   }, [loadAll]);
 
+  // URL-owner scope: drives the broker bridge and the live-price refresh only.
   const scopedHoldings =
     holdings === null
       ? []
       : owner === 'all'
         ? holdings
         : holdings.filter((r) => r.portfolio_owner === owner);
-  const scopedTxns =
-    txns === null
-      ? []
-      : owner === 'all'
-        ? txns
-        : txns.filter((r) => r.portfolio_owner === owner);
 
   const loading = holdings === null || txns === null;
+
+  // Summary scope for the Overview: the selected family members, or everyone
+  // when the selection is empty. Independent of the `?owner=` URL scope above,
+  // which only drives the sync pills, the broker bridge and the live refresh.
+  const selectionActive = selectedOwners.size > 0;
+  const summaryHoldings =
+    holdings === null || !selectionActive
+      ? (holdings ?? [])
+      : holdings.filter((r) => selectedOwners.has(r.portfolio_owner));
+  const summaryTxns =
+    txns === null || !selectionActive
+      ? (txns ?? [])
+      : txns.filter((t) => selectedOwners.has(t.portfolio_owner));
 
   // Per-owner sync stats: latest holdings as-of date + txn count/latest date.
   const ownerStats: Record<string, OwnerSyncStats> = {};
@@ -214,12 +252,12 @@ export default function PortfolioSection() {
   const holdingsMissing = sync.holdingsLatest === null;
   const historyMissing = sync.txnCount === 0;
 
-  // Selected-scope facts for the Family cards: the footer Holdings pill count,
-  // and the per-owner NPS-only flag — true only when EVERY holding of the
-  // selected owner's portfolio is `nps` (their statements are CRA .csv), which
-  // relabels that owner's Upload button to "Upload .csv".
+  // Selected-scope facts for the Family cards: the footer Holdings pill count
+  // (from the summary selection) and the NPS-only flag — true only when EVERY
+  // holding in scope is `nps` (their statements are CRA .csv), which relabels
+  // that owner's Upload button to "Upload .csv".
   const isNpsOnlyScope =
-    scopedHoldings.length > 0 && scopedHoldings.every((r) => r.asset_class === 'nps');
+    summaryHoldings.length > 0 && summaryHoldings.every((r) => r.asset_class === 'nps');
 
   return (
     <Card>
@@ -245,14 +283,15 @@ export default function PortfolioSection() {
             button relabels to "Upload .csv" when that scope is all NPS. */}
         <FamilyAccountCards
           owners={owners}
-          value={owner}
+          selectedOwners={selectedOwners}
           holdings={holdings ?? []}
           txns={txns ?? []}
-          onSelect={setOwner}
+          onToggleOwner={toggleOwner}
+          onSelectFamily={resetToFamily}
           onUploadForOwner={(o) => openUpload(o)}
           onAddPortfolio={() => openUpload(null)}
           hidden={loading || loadError !== null}
-          holdingCount={scopedHoldings.length}
+          holdingCount={summaryHoldings.length}
           isNpsOnly={isNpsOnlyScope}
         />
         {/* HoldingsUpload stays mounted in controlled mode so the card Upload
@@ -317,7 +356,18 @@ export default function PortfolioSection() {
         ) : (
           <>
             <PendingSyncBridge holdings={scopedHoldings} owner={owner} />
-            <AssetClassCards holdings={scopedHoldings} txns={scopedTxns} owner={owner} />
+            {selectionActive ? (
+              <MemberFilterBanner
+                selectedOwners={selectedOwners}
+                onReset={resetToFamily}
+              />
+            ) : null}
+            <DailyPulseStrip holdings={summaryHoldings} txns={summaryTxns} />
+            <AssetClassCards
+              holdings={summaryHoldings}
+              txns={summaryTxns}
+              owner={owner}
+            />
             <p className="text-xs text-slate-400">
               Summary cards below report ledger cost-basis funds (Invested, Market Value at the
               stored price). Net Worth and Wealth Trajectory are unchanged — they still count the

@@ -71,6 +71,8 @@ interface PendingWrite {
   price_minor?: number;
   price_as_of?: string | null;
   price_source?: 'amfi' | 'yahoo' | 'npsnav';
+  /** Previous session close in paise; written only when the feed supplies it. */
+  prev_close_minor?: number | null;
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
@@ -110,7 +112,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   let query = sb
     .from('investment_holdings')
     .select(
-      'id, portfolio_owner, instrument_key, asset_class, name, symbol, units, avg_cost_minor, purchase_cost_minor, price_minor, price_as_of, price_source',
+      'id, portfolio_owner, instrument_key, asset_class, name, symbol, units, avg_cost_minor, purchase_cost_minor, price_minor, price_as_of, price_source, prev_close_minor',
     );
   if (owner) query = query.eq('portfolio_owner', owner);
   const { data: holdings, error: holdingsError } = await query;
@@ -167,6 +169,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           continue;
         }
         const patch = touch(row);
+        // Roll the stored price forward as the previous close ONLY when the
+        // feed date strictly advanced; same-day re-refreshes leave it untouched.
+        if (
+          row.price_as_of !== null &&
+          asOfDate !== null &&
+          row.price_as_of < asOfDate &&
+          row.price_minor !== null
+        ) {
+          patch.prev_close_minor = row.price_minor;
+        }
         patch.price_minor = entry.navMinor;
         patch.price_as_of = asOfDate;
         patch.price_source = 'amfi';
@@ -240,6 +252,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
     const asOfDate = quote.asOf ?? row.price_as_of;
     if (row.price_minor === quote.priceMinor && row.price_as_of === asOfDate) {
+      // Price unchanged — but the row is STILL written to backfill prev_close
+      // when it is missing (null) or stale, so the Overview 1-Day change can
+      // light up on weekends when the close is otherwise identical. The write is
+      // skipped only when price_minor, price_as_of AND prev_close_minor are all
+      // already current.
+      if (quote.prevCloseMinor !== null && row.prev_close_minor !== quote.prevCloseMinor) {
+        touch(row).prev_close_minor = quote.prevCloseMinor;
+      }
       continue;
     }
     // Same time guard as the AMFI path: never overwrite a newer snapshot with
@@ -253,6 +273,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       continue;
     }
     const patch = touch(row);
+    if (quote.prevCloseMinor !== null) patch.prev_close_minor = quote.prevCloseMinor;
     patch.price_minor = quote.priceMinor;
     patch.price_as_of = asOfDate;
     patch.price_source = 'yahoo';
@@ -297,6 +318,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           continue;
         }
         const patch = touch(row);
+        // Same roll-forward rule as AMFI: only when the feed date advanced.
+        if (
+          row.price_as_of !== null &&
+          asOfDate !== null &&
+          row.price_as_of < asOfDate &&
+          row.price_minor !== null
+        ) {
+          patch.prev_close_minor = row.price_minor;
+        }
         patch.price_minor = entry.navMinor;
         patch.price_as_of = asOfDate;
         patch.price_source = 'npsnav';
@@ -324,6 +354,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       patch.price_minor = write.price_minor;
       patch.price_as_of = write.price_as_of ?? null;
       patch.price_source = write.price_source ?? 'yahoo';
+    }
+    if (write.prev_close_minor !== undefined) {
+      patch.prev_close_minor = write.prev_close_minor;
     }
     const { error } = await sb.from('investment_holdings').update(patch).eq('id', write.id);
     if (error) errors.push(`${write.name}: ${error.message}`);

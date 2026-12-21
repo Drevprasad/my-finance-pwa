@@ -112,6 +112,13 @@ export interface InvestmentHoldingRow {  id: number;
   price_minor: number | null;
   price_as_of: string | null;
   price_source: string;
+  /**
+   * Previous session close in paise, captured during live price refresh.
+   * Stocks/SGBs: Yahoo `chartPreviousClose`/`regularMarketPreviousClose`.
+   * AMFI & NPS: the prior stored `price_minor` rolled forward when the feed's
+   * `price_as_of` strictly advanced. Optional: predates this column.
+   */
+  prev_close_minor?: number | null;
   source: string;
   /** Owner-written free-text note (investment_holdings.notes text). Optional:
    * rows predating the column read as undefined. */

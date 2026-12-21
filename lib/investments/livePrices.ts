@@ -55,6 +55,12 @@ export interface YahooQuote {
   priceMinor: number;
   /** NSE trading date (YYYY-MM-DD) of the quote, or null. */
   asOf: string | null;
+  /**
+   * Previous session close in paise: the second-to-last valid daily close from
+   * Yahoo's bar series (on `range=5d`, `chartPreviousClose` is ~4 sessions back,
+   * so it is only a fallback), or null when neither source is usable.
+   */
+  prevCloseMinor: number | null;
 }
 
 const MONTHS: Record<string, string> = {
@@ -259,9 +265,21 @@ export async function fetchYahooQuote(
     `/v8/finance/chart/${encodeURIComponent(symbol)}?range=5d&interval=1d`,
   );
   if (error !== null) return { quote: null, error };
-  const meta = (json as {
-    chart?: { result?: { meta?: { regularMarketPrice?: number; regularMarketTime?: number } }[] };
-  })?.chart?.result?.[0]?.meta;
+  const result = (json as {
+    chart?: {
+      result?: {
+        meta?: {
+          regularMarketPrice?: number;
+          regularMarketTime?: number;
+          /** Fallback previous close (see below — NOT the prior session on 5d). */
+          chartPreviousClose?: number;
+          regularMarketPreviousClose?: number;
+        };
+        indicators?: { quote?: { close?: (number | null)[] }[] };
+      }[];
+    };
+  })?.chart?.result?.[0];
+  const meta = result?.meta;
   const price = meta?.regularMarketPrice;
   if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) {
     return { quote: null, error: 'Yahoo returned no usable price' };
@@ -277,7 +295,39 @@ export async function fetchYahooQuote(
       String(ist.getUTCDate()),
     )}`;
   }
-  return { quote: { priceMinor: parseMoneyToMinor(price), asOf }, error: null };
+  // VERIFIED (2026-12-21, TCS.NS/RELIANCE.NS probes): on `range=5d` Yahoo's
+  // `chartPreviousClose` is the close BEFORE the window starts (~4 sessions
+  // back), NOT yesterday's close. The daily close series ends with today's
+  // (live) bar, so the SECOND-TO-LAST valid close is the prior session's
+  // close — both intraday (last bar = today) and pre-market (last bar = the
+  // session regularMarketPrice represents). Fall back to the meta fields only
+  // when the series has fewer than two valid closes.
+  const closes = result?.indicators?.quote?.[0]?.close;
+  const validCloses = Array.isArray(closes)
+    ? closes.filter((c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0)
+    : [];
+  let prevClose: number | null =
+    validCloses.length >= 2 ? validCloses[validCloses.length - 2] : null;
+  if (prevClose === null) {
+    prevClose =
+      typeof meta?.chartPreviousClose === 'number' &&
+      Number.isFinite(meta.chartPreviousClose) &&
+      meta.chartPreviousClose > 0
+        ? meta.chartPreviousClose
+        : typeof meta?.regularMarketPreviousClose === 'number' &&
+            Number.isFinite(meta.regularMarketPreviousClose) &&
+            meta.regularMarketPreviousClose > 0
+          ? meta.regularMarketPreviousClose
+          : null;
+  }
+  return {
+    quote: {
+      priceMinor: parseMoneyToMinor(price),
+      asOf,
+      prevCloseMinor: prevClose === null ? null : parseMoneyToMinor(prevClose),
+    },
+    error: null,
+  };
 }
 
 /** RFC-4180-ish CSV row split, so quoted `"A, B"` company names cannot shift columns. */

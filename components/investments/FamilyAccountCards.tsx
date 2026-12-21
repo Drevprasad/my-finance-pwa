@@ -126,10 +126,11 @@ const CARD_IDLE = 'border-slate-700/80 cursor-pointer hover:border-slate-500/90'
 const CARD_ACTIVE = 'border-blue-500/70 bg-blue-500/5 cursor-pointer';
 
 /** Selected marker — text, not colour alone. */
-function SelectedMark() {
+function SelectedMark({ label = 'Selected' }: { label?: string }) {
   return (
-    <span className="inline-flex items-center rounded-full border border-blue-500/70 bg-blue-500/10 px-2 py-0.5 text-xs font-semibold text-blue-400">
-      Selected
+    <span className="inline-flex items-center gap-1 rounded-full border border-blue-500/70 bg-blue-500/10 px-2 py-0.5 text-xs font-semibold text-blue-400">
+      <span aria-hidden="true">✓</span>
+      {label}
     </span>
   );
 }
@@ -177,12 +178,14 @@ function FooterLinks({
 interface Props {
   /** Discovered `portfolio_owner` slugs (sorted, never includes 'all'). */
   owners: string[];
-  /** Selected scope: 'all' (Family) or an owner slug. */
-  value: string;
+  /** Selected family member slugs. An EMPTY set means All Family. */
+  selectedOwners: Set<string>;
   holdings: InvestmentHoldingRow[];
   txns: InvestmentTransactionRow[];
-  /** Switch the scope (URL `?owner=` sync happens in the parent). */
-  onSelect: (owner: string) => void;
+  /** Toggle one family member in/out of the multi-selection. */
+  onToggleOwner: (owner: string) => void;
+  /** Clear the selection back to All Family. */
+  onSelectFamily: () => void;
   /** Per-owner "Upload .xls" trigger. */
   onUploadForOwner: (owner: string) => void;
   /** Dashed card — opens the upload with no pre-selected portfolio. */
@@ -200,8 +203,12 @@ interface Props {
  * portfolio (a combined "Family" card when there is more than one owner, then
  * a card per `portfolio_owner`), plus a dashed "+ Add Portfolio" card.
  *
- * Clicking a card selects that scope (`?owner=` sync in the parent); each owner
- * card carries its own "Upload .xls" button that opens the same
+ * Multi-select scope: clicking a card's body toggles that family member in or
+ * out of `selectedOwners` (an empty set = All Family); the Family card clears
+ * the selection. The footer Holdings / Txns pills still navigate straight to
+ * their pages (`stopPropagation`), so a pill click never toggles the card.
+ *
+ * Each owner card carries its own "Upload .xls" button that opens the same
  * HoldingsUpload flow targeted at that owner, and "+ Add Portfolio" opens it
  * with no pre-selected portfolio (zero empty DB records are created).
  *
@@ -213,10 +220,11 @@ interface Props {
  */
 export default function FamilyAccountCards({
   owners,
-  value,
+  selectedOwners,
   holdings,
   txns,
-  onSelect,
+  onToggleOwner,
+  onSelectFamily,
   onUploadForOwner,
   onAddPortfolio,
   hidden = false,
@@ -226,18 +234,23 @@ export default function FamilyAccountCards({
   const today = useToday();
   if (hidden) return null;
 
-  const cardProps = (o: string) => ({
-    role: 'button' as const,
-    tabIndex: 0,
-    'aria-pressed': value === o,
-    onClick: () => onSelect(o),
-    onKeyDown: (e: KeyboardEvent) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        onSelect(o);
-      }
-    },
-  });
+  const cardProps = (o: string) => {
+    const on = selectedOwners.has(o);
+    return {
+      role: 'button' as const,
+      tabIndex: 0,
+      'aria-pressed': on,
+      onClick: () => onToggleOwner(o),
+      onKeyDown: (e: KeyboardEvent) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onToggleOwner(o);
+        }
+      },
+    };
+  };
+
+  const familyOn = selectedOwners.size === 0;
 
   const familyMetric = metricFor(holdings, txns, today);
 
@@ -247,12 +260,21 @@ export default function FamilyAccountCards({
       {owners.length > 1 ? (
         <div
           key="all"
-          {...cardProps('all')}
-          className={`${CARD_CLS} ${value === 'all' ? CARD_ACTIVE : CARD_IDLE}`}
+          role="button"
+          tabIndex={0}
+          aria-pressed={familyOn}
+          onClick={onSelectFamily}
+          onKeyDown={(e: KeyboardEvent) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onSelectFamily();
+            }
+          }}
+          className={`${CARD_CLS} ${familyOn ? CARD_ACTIVE : CARD_IDLE}`}
         >
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-gray-100">{ownerLabel('all')}</h3>
-            {value === 'all' ? <SelectedMark /> : null}
+            {familyOn ? <SelectedMark label="All Family" /> : null}
           </div>
           <p className="mt-2 text-xs text-slate-400">Market Value</p>
           <p className="text-xl font-semibold tabular text-gray-100">
@@ -298,15 +320,16 @@ export default function FamilyAccountCards({
           txns.filter((t) => t.portfolio_owner === o),
           today,
         );
+        const on = selectedOwners.has(o);
         return (
           <div
             key={o}
             {...cardProps(o)}
-            className={`${CARD_CLS} ${value === o ? CARD_ACTIVE : CARD_IDLE}`}
+            className={`${CARD_CLS} ${on ? CARD_ACTIVE : CARD_IDLE}`}
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-gray-100">{ownerLabel(o)}</h3>
-              {value === o ? <SelectedMark /> : null}
+              {on ? <SelectedMark /> : null}
             </div>
             <p className="mt-2 text-xs text-slate-400">Market Value</p>
             <p className="text-xl font-semibold tabular text-gray-100">
