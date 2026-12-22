@@ -1,5 +1,181 @@
 # Task Plan
 
+## Shipped phase: Item 3 Fix — Clubbed Stock XIRR & Exited Stocks in Tab XIRR
+Status: [x] VERIFIED — owner browser check PASSED (MF 8/8 1D change, Stocks
+76/76 incl. MCX/FCL clubbed XIRR, tab XIRR 14.7%, clean console).
+Committed in `feat(investments): add 1D change rollup, mfapi prev-NAV fallback, clubbed stock XIRR and refresh timestamps`.
+- [~] `components/investments/HoldingsDetailTable.tsx`: removed the
+  `isStockGroup ? null` gate (and the now-unused `isStockGroup` const) on the
+  grouped parent row — it now renders `xirr={group.xirr}` /
+  `showXirr={group.xirr !== null}`, so clubbed STOCK groups (MCX, FCL) show
+  the merged XIRR instead of a hard-coded em dash. Stale comment updated.
+- [~] `components/investments/HoldingsBrowser.tsx`: the Stock-tab (per asset
+  tab) aggregate XIRR no longer filters transactions by `classKeys`
+  (current-holdings instrument_key membership) — it now filters by
+  `t.asset_class === activeAsset` + owner (mirroring AssetClassCards), so
+  fully-exited positions' buys/sells/dividends are included; the inline
+  flow-building loop was replaced with `aggregateXirrMinor(classTxns,
+  classRows, today)`. `TxnLite` gained `asset_class`; the PostgREST select
+  list includes it. `today` remains hydration-safe (null until mounted ⇒ XIRR
+  null).
+- Untouched: vrExcelParser.ts, xirr.ts, /dad, /lite, WealthTrajectory,
+  FutureSimulator, CSV import. Zero new npm packages; zero SQL/schema changes.
+Gates (exact): `npx tsc --noEmit` exit 0 ✓; `npm run lint` 19 problems
+(13 errors, 6 warnings) = baseline with 0 hits on HoldingsBrowser /
+HoldingsDetailTable ✓; `npm run build` exit 0, `/investments/holdings`
+prerendered static (○) ✓.
+Owner browser verification PASSED: MCX/FCL parent + child XIRR rendered;
+Stocks & ETFs tab XIRR shows the merged rate.
+
+## Shipped phase: Refresh Timestamp pass ("Last Refreshed" captions)
+Status: [x] VERIFIED — owner browser check PASSED on /investments,
+/investments/holdings, /investments/benchmark (timestamps + clean console).
+Committed in `feat(investments): add 1D change rollup, mfapi prev-NAV fallback, clubbed stock XIRR and refresh timestamps`.
+- [~] NEW `lib/investments/formatRefreshTime.ts` ('use client'): `formatRefreshDateTime`
+  (en-IN + pinned Asia/Kolkata, formatToParts → `22 Dec, 09:38 AM`, null on
+  invalid), `latestUpdatedAt` (max updated_at among priced rows),
+  `readLastRefreshAt`/`writeLastRefreshAt` (localStorage
+  `my_finance_prices_refreshed_at_v1`, try/catch guarded) and
+  `useLastManualRefreshAt` (useSyncExternalStore, server snapshot null →
+  hydration-safe, same pattern as the persisted holdings sort).
+- [~] `app/api/holdings/refresh/route.ts`: `RefreshResult` += `refreshedAt: string`
+  (reuses the existing `stampedAt` server clock; additive response field only —
+  no SQL/schema change).
+- [~] `LivePricesButton.tsx`: on success prefers server `refreshedAt` (falls back
+  to local clock), writes the localStorage stamp, and shows a muted
+  `Refreshed 22 Dec, 09:38 AM` caption beside the button (post-mount only).
+- [~] `HoldingsBrowser.tsx`: Current Value subline now
+  `Prices as of 22 Dec · Refreshed 22 Dec, 09:38 AM` — newer of
+  `latestUpdatedAt(scopedRows)` and the localStorage stamp; hidden until
+  hydration since rows are null during SSR.
+- [~] `BenchmarkBrowser.tsx`: now captures `fetchedAt` from
+  /api/investments/benchmark (was discarded) and shows an
+  `Index data: 22 Dec, 09:38 AM` muted pill (min-h-10, slate-700 border) in the
+  controls strip after the PME pill.
+Gates (exact): `npx tsc --noEmit` exit 0 ✓; `npm run lint` 19 problems
+(13 errors, 6 warnings) = baseline, grep of touched files → 0 hits ✓
+(one transient exhaustive-deps warning on the new HoldingsBrowser useMemo
+was removed by computing inline — back to baseline); `npm run build` exit 0,
+all routes as before (/investments/* static, both APIs dynamic) ✓.
+Zero new npm packages; zero SQL/schema changes; /dad, /lite, WealthTrajectory,
+FutureSimulator, CSV import untouched.
+Owner browser verification PASSED (refresh timestamps visible on all three pages).
+
+## Shipped phase: Holdings Desktop Polish Pass 2 (sort bar, 4-card strip, 1D change + freshness columns)
+Status: [x] VERIFIED — owner browser check PASSED on /investments/holdings
+(sorted persistence across reload, stale-price captions, 1D change values;
+MF 8/8 + Stocks 76/76 rows priced).
+Committed in `feat(investments): add 1D change rollup, mfapi prev-NAV fallback, clubbed stock XIRR and refresh timestamps`.
+- [~] `components/investments/HoldingsDetailTable.tsx`:
+  - New helpers: `STALE_PRICE_DAYS = 7`, `isStalePrice` (UTC date diff),
+    `rowDayChangeOf` (wraps `computeRowDayChange`; pct base =
+    `Math.round(prev_close_minor * units)`), `daysBetweenISO`.
+  - `NumericCells`: new always-visible **1D change** cell (signed ₹ + one-decimal
+    % subline, slate/emerald/red tone) and reworked **LTP** cell (₹ + `shortDate`
+    caption, amber when stale >7 days); freshness suppressed when `today` is null.
+  - New sort columns: `dayChange` and `name` (Instrument header now sortable,
+    `left`-aligned); `SORT_METRICS` may return strings for the name column.
+  - Sort persists across reloads in localStorage `my_finance_holdings_sort_v1`
+    via `useSyncExternalStore` (no setState-in-effect; cross-tab `storage`
+    listener); default `{ col: 'value', desc: true }`. Removed the incoming-order
+    fallback sort — the table always applies its own ordering now.
+  - New optional `today?: string | null` prop, threaded through GroupRow/FlatRow/
+    ChildRow. All pre-existing exported props/types kept.
+- [~] `components/investments/HoldingsBrowser.tsx`:
+  - Removed legacy `SortKey`/`SORT_OPTIONS`/sort `<select>` (column headers own
+    sorting now); table receives `perfFiltered` rows directly.
+  - Scoped 4-card strip (owner + asset class, ignoring search/chips):
+    Current Value (+ "Prices as of" caption) | Unrealised P&L (% pill + XIRR
+    subline via `formatXirr`) | 1D Change (`computeDayChange` from
+    overviewMetrics: signed ₹ + % pill + "N of M holdings priced") | Invested.
+  - Passes `today` (from `useToday`) to the detail table.
+Gates: `npx tsc --noEmit` exit 0 ✓; `npm run lint` 19 problems (13e/6w) =
+baseline, 0 hits on HoldingsBrowser/HoldingsDetailTable ✓; `npm run build`
+OK, `/investments/holdings` prerendered static ✓.
+Owner browser verification PASSED (sorted persistence across reload,
+stale-price captions, 1D change values vs portfolio page).
+
+## Shipped phase: Holdings Desktop Polish Pass 1 (1D Change & Freshness Rollup, pure TS)
+Status: [x] VERIFIED — exercised by the owner browser check of Pass 2;
+committed in `feat(investments): add 1D change rollup, mfapi prev-NAV fallback, clubbed stock XIRR and refresh timestamps`.
+- [~] `lib/investments/groupHoldings.ts` (ONLY file edited):
+  - `GroupableHoldingInput`: added optional `prev_close_minor?: number | null`
+    (back-compat — InvestmentHoldingRow already has it, types.ts line 121).
+  - NEW export `computeRowDayChange(row): number | null` —
+    `Math.round(units * (price_minor - prev_close_minor))`, null when either
+    price is missing (shared math for parent groups AND expanded children).
+  - `GroupedHolding` gained: `dayChangeMinor` (sum over children with BOTH
+    price+prev; null when no child has prev_close), `dayChangePct` (ratio
+    dayChangeMinor/prevMarketMinor when base > 0, else null — ratio not %),
+    `latestPriceMinor` + `latestPriceAsOf` (newest non-null price_as_of and
+    its matching price_minor; null when no dated price).
+  - All pre-existing exports/fields untouched (ltpMinor/priceAsOf kept as-is).
+- Read-only notes for Pass 2: HoldingsBrowser (no props — internal state only,
+  passes rows/xirrBy/computeGroupXirr to HoldingsDetailTable); detail table
+  columns Instrument/Qty/Avg. cost/LTP/Invested/Cur. value/% of port./P&L/
+  XIRR/⋮; SortCol union 'value'|'share'|'invested'|'pnl'|'xirr' (a 1D-change
+  sort column would extend this in Pass 2).
+Gates: `npx tsc --noEmit` exit 0 ✓; `npm run lint` 19 problems
+(13e/6w) = baseline, 0 hits on groupHoldings.ts ✓.
+HARD STOP: no UI edits, no commit. Pass 2 (HoldingsDetailTable/Browser wiring) pending.
+
+## Shipped phase: Benchmark & Health Signals Pass 3 (UI: BenchmarkBrowser + HealthSignalsPanel + 4th nav tab)
+Status: [x] VERIFIED — owner browser check PASSED on /investments/benchmark
+(benchmark loading, Recharts, Health Signals; clean console).
+Committed in `feat(investments): add PME benchmark comparison and portfolio health signals (/investments/benchmark)`.
+- [~] `InvestmentsSubNav.tsx`: added `'benchmark'` to `InvestmentsSection` + Benchmark
+  segment (preserves `?owner=`/`?asset=`, min-h-10 single bar).
+- [~] NEW `app/investments/benchmark/page.tsx`: AppShell wide + Suspense wrapping
+  `<BenchmarkBrowser />` (mirrors tax page).
+- [~] NEW `components/investments/HealthSignalsPanel.tsx` ('use client', pure
+  presentation): score badge (emerald ≥80 / amber 60–79 / red <60), severity
+  filter pills All/Action/Watch/OK with counts, signal cards (severity pill,
+  category, title, metricLabel .tabular, detail, collapsible affected items),
+  muted benchmarkLoading note for Alpha Laggards, AMC concentration horizontal
+  bars with formatINR + % of MF (amber >35%).
+- [~] NEW `components/investments/BenchmarkBrowser.tsx` ('use client'):
+  fetchAll holdings+txns, ?owner= URL sync (TaxHarvesterBrowser pattern),
+  post-mount `today` via toISODate; ONE bearer-JWT fetch of
+  `/api/investments/benchmark?from=<earliest txn_date>` (seriesMap/fetchedAt/
+  loading/error state, Retry on error, per-symbol amber warning chips); scope
+  pills Equity Only (Fair) default | All Assets + PME info pill; memoized
+  computeBenchmarkComparison (only once today set + ≥1 series with points) +
+  computeHealthSignals (runs while benchmark loading, comparison null); two-tab
+  switcher (Benchmark & Alpha default | Health Signals + score pill). Tab 1:
+  hero strip (Portfolio XIRR formatXirr/xirrTone, Net Invested, Current Value,
+  skippedTxnCount note), 3 benchmark cards (TRI proxy pill, Benchmark XIRR,
+  Alpha ±X.X% p.a., Wealth Diff with ahead/behind), price-return footnote,
+  Recharts ComposedChart h-280 (dashed slate Net Invested vs solid blue PME,
+  emerald/amber ReferenceDot for actual value, dark-slate formatINR tooltip),
+  per-holding alpha >1Y table (desktop) / cards (mobile) with Laggards/
+  Outperformers sort toggle and Owner column in Family view; keys include
+  owner|instrumentKey|name; empty state for <365-day holdings.
+Gates: tsc exit 0 ✓; lint 19 (13e/6w) = baseline, 0 hits on touched files ✓;
+build OK, /investments/benchmark static ✓. Owner browser verification PASSED
+(benchmark loading, Recharts chart, Health Signals; clean console).
+
+## Shipped phase: Benchmark & Health Signals Pass 2 (engine + API, pure TS)
+Status: [x] VERIFIED — exercised by the owner browser check of Pass 3;
+committed in `feat(investments): add PME benchmark comparison and portfolio health signals (/investments/benchmark)`.
+- [~] NEW `app/api/investments/benchmark/route.ts` (GET): bearer-JWT auth mirroring
+  holdings/refresh; `from` (YYYY-MM-DD, default 10y ago) + `symbols` whitelist ONLY
+  `^NSEI`,`^BSESN`,`NIFTYBEES.NS` (400 on unknown); yahooGetJson v8 chart with
+  period1/period2/interval=1d (7-day buffer before `from`); adjclose → quote fallback;
+  UTC+5:30 date keys, deduped ascending; 6h in-memory cache keyed `${symbol}|${from}` +
+  `Cache-Control: private, max-age=3600`; per-symbol `error`, never a 500 for one failure.
+- [~] NEW `lib/investments/benchmarkEngine.ts` (pure TS): BenchmarkSymbol/BenchmarkScope/
+  BenchmarkPoint/BenchmarkSeries types; lookupCloseOnOrBefore (binary search + 7-day
+  after-fallback); computeBenchmarkComparison (scope filter, Portfolio XIRR via
+  aggregateXirrMinor, per-symbol PME simulation, alpha, wealth diff, month-end timeline,
+  per-holding alphas for holdings held >365 days).
+- [~] NEW `lib/investments/healthSignals.ts` (pure TS): computeHealthSignals → 8 Indian-
+  portfolio checks (stock/fund/AMC concentration, regular-plan drag, allocation balance,
+  stale prices, clutter, 1Y alpha laggards), 0–100 score, amcBreakdown, regularPlanHoldings,
+  staleHoldings.
+- `livePrices.ts` UNCHANGED (yahooGetJson was already exported at line 200).
+Gates: tsc exit 0 ✓; lint 19 (13e/6w) = baseline with 0 hits on the 3 new files ✓.
+Owner browser verification PASSED via Pass 3.
+
 ## Shipped phase: Tax UI Pass 3C (90-Day Radar & Losses tab, Schedule CG Q1–Q5, CSV export, print view)
 Status: [x] VERIFIED — owner browser check PASSED on /investments/tax
 (clean console, CSV export OK, print preview OK). Committed as
@@ -108,6 +284,13 @@ Gate: owner browser verification PASSED — marked DONE and committed.
   (unverified); pending owner browser check; uncommitted.
 
 ## Completed phases (collapsed)
+- MF 1D change fallback ("mfapi prev-NAV fallback"): [x] VERIFIED — owner
+  browser check passed (MF 8/8 rows carry 1D change). NOTE: no `mfapi.in`
+  source exists in the codebase (repo-wide grep: 0 hits); the actual mechanism
+  is the refresh-route roll-forward — the stored `price_minor` becomes
+  `prev_close_minor` when the AMFI feed date strictly advances
+  (`app/api/holdings/refresh/route.ts` AMFI + NPS sections) — committed in
+  `feat(investments): add 1D change rollup, mfapi prev-NAV fallback, clubbed stock XIRR and refresh timestamps`.
 - Per-Row `⋮` menu Parts 1–3 (portal menu, HoldingTxnModal, HoldingTxnDrawer,
   Undo toast): [x] DONE — owner browser check PASSED.
 - Phase 7A — NPS asset class migration + parsers + live NPS NAV: [x] DONE
@@ -123,3 +306,26 @@ Gate: owner browser verification PASSED — marked DONE and committed.
 - Import: Excel Statements & Transfer Validation UX: [x] DONE (a36b195).
 
 Zero new npm packages; zero SQL/schema changes in the active phase.
+## Quick links: Tax & Benchmark on /investments Overview header
+Status: [x] VERIFIED — covered by the owner browser check of /investments.
+Committed in `feat(investments): add PME benchmark comparison and portfolio health signals (/investments/benchmark)`.
+- [~] `PortfolioSection.tsx`: two quick links (Tax, Benchmark) added to the
+  Overview CardTitle right-slot next to LivePricesButton; dark slate pill style
+  (min-h-10, focus:ring-2 focus:ring-blue-400/60), `?owner=` preserved
+  (encodeURIComponent; dropped for 'all' = Family), matching SubNav pattern.
+Gates: tsc exit 0; lint 19 (13e/6w) = baseline, 0 hits on PortfolioSection.
+Owner browser verification PASSED.
+
+## Shipped fix: duplicate key in HealthSignalsPanel + multi-owner affectedItems
+Status: [x] VERIFIED — owner browser check of /investments/benchmark PASSED
+(zero console errors after reload). Committed in `feat(investments): add PME benchmark comparison and portfolio health signals (/investments/benchmark)`.
+- [~] `HealthSignalsPanel.tsx`: affected-item <li> key is now
+  `${signal.id}-${idx}-${item}` (was `item` — React duplicate-key when the
+  same string appears twice in one list).
+- [~] `lib/investments/healthSignals.ts`: added `isMultiOwner` / `labeledName`
+  / `dedupe`. In the Family view (holdings span >1 portfolio_owner),
+  holding-level affected lists (single-stock, regular plans, stale, tiny,
+  alpha laggards) render `${name} (${ownerLabel})`; fund-level lists stay
+  bare names but every affectedItems list is order-preserving deduped.
+Gates: tsc exit 0; lint 19 (13e/6w) = baseline, 0 hits on touched files;
+build OK. Owner browser verification PASSED (zero console errors).

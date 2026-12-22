@@ -1,5 +1,103 @@
 # Progress Log (fresh — history in docs/progress-archive.md)
 
+## Refresh Timestamp pass — [~] BUILT (unverified), gates green, NOT committed
+Adds "Last Refreshed" captions wherever live data shows. Touched ONLY:
+NEW lib/investments/formatRefreshTime.ts, app/api/holdings/refresh/route.ts
+(additive `refreshedAt` response field reusing the existing `stampedAt` clock —
+no SQL/schema change), LivePricesButton.tsx, HoldingsBrowser.tsx,
+BenchmarkBrowser.tsx. Zero new packages.
+- formatRefreshDateTime: en-IN + PINNED Asia/Kolkata via formatToParts →
+  "22 Dec, 09:38 AM"; null on empty/invalid. latestUpdatedAt: max updated_at
+  among rows with finite non-null price_minor. localStorage key
+  `my_finance_prices_refreshed_at_v1` with try/catch read/write +
+  useSyncExternalStore hook (server snapshot null = hydration-safe; same
+  pattern as the persisted holdings sort in HoldingsDetailTable).
+- LivePricesButton: on success prefers server `refreshedAt`, falls back to
+  local clock; writes stamp + shows `Refreshed …` caption beside the button.
+- HoldingsBrowser: Current Value subline →
+  `Prices as of … · Refreshed …` (newer of latestUpdatedAt(scopedRows) and the
+  localStorage stamp).
+- BenchmarkBrowser: was DISCARDING the API's `fetchedAt` (only payload.series
+  read); now stores it and shows `Index data: …` muted pill in the controls
+  strip (client-only state → null during SSR, no mismatch).
+Gate note: first lint run after the edit showed 20 problems — the new
+HoldingsBrowser useMemo deps on per-render `scopedRows` (exhaustive-deps
+warning); fixed by computing the max inline (no memo) → back to 19 baseline.
+Gates (exact): `npx tsc --noEmit` exit 0; `npm run lint` → 19 problems
+(13 errors, 6 warnings) = baseline, 0 hits on all 5 touched files; `npm run
+build` exit 0, 16/16 pages generated, /investments/* static, APIs dynamic.
+HARD STOP: no commit — owner to verify the three captions in the browser
+(/investments refresh button, /investments/holdings Current Value card,
+/investments/benchmark Index data pill).
+
+## Holdings Desktop Polish Pass 1 (groupHoldings rollup)
+Status: [~] BUILT (unverified) — pure-TS only, no UI wired yet.
+- VERIFIED: `InvestmentHoldingRow.prev_close_minor?: number | null` exists
+  (lib/investments/types.ts line 121) — optional field on
+  `GroupableHoldingInput` accepts it unchanged (back-compat).
+- VERIFIED: `computeDayChange` convention (lib/investments/overviewMetrics.ts
+  lines 24–40): per row `(price - prev) * units` summed only over rows with
+  BOTH price>0 and prev>0; pct = dayChange/base (×100 there; the new group
+  field is a raw RATIO per spec, e.g. -0.0084).
+- EDITED `lib/investments/groupHoldings.ts` ONLY:
+  - `GroupableHoldingInput` += `prev_close_minor?: number | null`.
+  - NEW export `computeRowDayChange(row): number | null` —
+    `Math.round(units * (price_minor - prev_close_minor))`, null if either
+    missing (finite-checked); shared by group rollup and (in Pass 2) child rows.
+  - `GroupedHolding` += `dayChangeMinor: number | null` (sum over children
+    with BOTH prices; null iff no child has prev_close),
+    `dayChangePct: number | null` (dayChangeMinor/prevMarketMinor when
+    prevMarketMinor>0, else null — ratio),
+    `latestPriceMinor: number | null` + `latestPriceAsOf: string | null`
+    (newest non-null price_as_of and its matching price_minor; null when no
+    dated price — reuses existing freshestPricedAmong).
+  - Pre-existing exports/fields (ltpMinor, priceAsOf, xirr, etc.) untouched.
+Gates: `npx tsc --noEmit` exit 0 ✓; `npm run lint` = 19 problems
+(13 errors / 6 warnings) = baseline ✓, 0 lint hits on groupHoldings.ts ✓.
+HARD STOP honored: no UI files edited, no commit.
+
+## Benchmark & Health Signals Pass 2 (engine + API)
+Status: [~] BUILT (unverified) — 2026-12-28.
+- VERIFIED: `yahooGetJson` was ALREADY exported in lib/investments/livePrices.ts
+  (line 200) — no edit needed there; livePrices untouched.
+- NEW `app/api/investments/benchmark/route.ts`: GET; bearer-JWT per-request
+  Supabase client (mirrors holdings/refresh lines 66–95), auth-only, reads
+  nothing from Supabase; `from` param (YYYY-MM-DD, default 10y ago), 7-day
+  Yahoo buffer before `from`; `symbols` whitelist ONLY ^NSEI/^BSESN/
+  NIFTYBEES.NS → 400 on unknown; v8 chart period1/period2/interval=1d via
+  yahooGetJson (retry/Origin/Referer plans reused); prefers
+  indicators.adjclose[0].adjclose (split-adjusted, matters for NIFTYBEES),
+  falls back to indicators.quote[0].close; nulls skipped; epoch→IST UTC+5:30
+  date keys, deduped ascending; 6h module cache keyed `${symbol}|${from}` +
+  `Cache-Control: private, max-age=3600`; mapLimit(…,3); returns
+  `{ series, fetchedAt }` with per-symbol `error`; one failed symbol never 500s.
+- NEW `lib/investments/benchmarkEngine.ts` (pure TS, no React/Supabase/network):
+  types BenchmarkSymbol/BenchmarkScope/BenchmarkPoint/BenchmarkSeries/
+  BenchmarkSeriesMap/BenchmarkComparison + BENCHMARK_SYMBOLS +
+  isBenchmarkSymbol; lookupCloseOnOrBefore (binary search, 7-day after-fallback);
+  computeBenchmarkComparison → portfolio XIRR (aggregateXirrMinor), net invested,
+  priced market value, per-symbol PME simulation (outflows buy virtual units at
+  close-on-or-before; inflows redeem capped at units with excess banked into
+  virtualCashMinor; terminal = round(units×latestClose)+cash), Benchmark XIRR
+  via xirrOf, Alpha, Wealth Diff, skipped counts, month-end timeline for the
+  primary symbol (+ final point at `today`), holdingAlphas (holdingsXirrBy vs.
+  exact-date PME XIRR, held >365 days, sorted by alpha ascending).
+- NEW `lib/investments/healthSignals.ts` (pure TS): computeHealthSignals →
+  score 0–100 (−12 action / −5 watch), counts, signals[] (8 checks: stock
+  concentration >10/>15%, single-fund >25/>35%, AMC concentration >35% of MF
+  value via 21-prefix AMC inference, Regular-plan drag, allocation balance via
+  computeAssetMix Equity>90/Gold>20, stale/unpriced holdings, clutter long tail,
+  1Y alpha laggards >3% p.a. below primary PME), amcBreakdown,
+  regularPlanHoldings, staleHoldings; also exports inferAmc/isRegularPlan.
+Gates: `npx tsc --noEmit` exit 0 ✓; `npm run lint` 19 problems (13 err/6 warn)
+= baseline, 0 hits on the 3 new files ✓ (one transient unused-var warning in
+benchmarkEngine.ts caught and fixed before finishing). Zero new packages; zero
+SQL/schema changes; /dad, /lite, WealthTrajectory, FutureSimulator, CSV import
+untouched. HARD STOP honoured: NO UI, NO InvestmentsSubNav.tsx change, NO commit.
+Browser check NOT run (engine only — no page exists yet).
+Next: Pass 3 UI (BenchmarkPanel + /investments/benchmark + 4th nav tab) awaits
+owner "go" + exact signatures listed in the session summary.
+
 ## Action-First Tax & ₹1.25L LTCG Harvester (Part 1 of 2)
 Status: [~] BUILT (unverified). Created `lib/investments/taxEngine.ts` ONLY —
 pure FIFO tax engine: getIndianFY / getAvailableFYs, equity-vs-non_equity-vs-nps
@@ -150,3 +248,116 @@ in task_plan.md; Tax Harvester moved to shipped/verified in ROADMAP.md.
 Committed: `feat(investments): add FY 2026-27 tax harvester, radar, schedule
 CG and exports (/investments/tax)`.
 Next queued milestone: Benchmark — XIRR vs. Nifty 50 / Sensex & Health Signals.
+
+## Benchmark Pass 3 — BUILT (unverified), gates green, NOT committed
+Pass 3 UI built on top of the Pass 2 engine/API:
+1. [~] InvestmentsSubNav.tsx: 'benchmark' added to InvestmentsSection + 4th
+   Benchmark segment (preserves ?owner=/ ?asset=).
+2. [~] NEW app/investments/benchmark/page.tsx: AppShell wide + Suspense
+   wrapping <BenchmarkBrowser /> (mirrors tax page).
+3. [~] NEW components/investments/HealthSignalsPanel.tsx: score badge,
+   severity filter pills, signal cards with collapsible affected items,
+   benchmarkLoading note, AMC concentration bars (amber >35%).
+4. [~] NEW components/investments/BenchmarkBrowser.tsx: fetchAll + ?owner= URL
+   sync; single bearer-JWT fetch of /api/investments/benchmark?from=<earliest
+   txn_date> with Retry; scope pills (equity_only default | all_assets); PME
+   info pill + per-symbol error chips; memoized computeBenchmarkComparison /
+   computeHealthSignals; two-tab switcher; hero strip; 3 benchmark cards with
+   TRI proxy pill + Alpha + Wealth Diff ahead/behind; price-return footnote;
+   Recharts ComposedChart (280px, dashed slate net-invested vs blue PME,
+   emerald/amber ReferenceDot for actual value, dark-slate formatINR tooltip);
+   per-holding alpha >1Y desktop table + mobile cards with sort toggle.
+Gate results (exact):
+- `npx tsc --noEmit` → exit 0, no output.
+- `npm run lint` → 19 problems (13 errors, 6 warnings) = baseline; grep over
+  full lint output shows 0 hits on BenchmarkBrowser / HealthSignalsPanel /
+  InvestmentsSubNav / investments/benchmark.
+- `npm run build` → compiled successfully; `/investments/benchmark` prerendered
+  as static (○); /api/investments/benchmark dynamic (ƒ) as before.
+HARD STOP: no commit. Awaiting owner browser verification of
+/investments/benchmark (Yahoo benchmark loading, Recharts rendering, Health
+Signals tab).
+
+## Quick links on /investments Overview — BUILT (unverified), gates green
+PortfolioSection CardTitle header now links to /investments/tax and
+/investments/benchmark, preserving ?owner= (encoded, dropped for 'all').
+- `npx tsc --noEmit` → exit 0, clean.
+- `npm run lint` → 19 problems (13 errors, 6 warnings) = baseline; 0 hits on
+  PortfolioSection.
+HARD STOP: not committed; awaiting owner browser verification.
+
+## Health signals duplicate-key fix — BUILT (unverified), gates green
+- HealthSignalsPanel: <li> key includes signal.id + index + item.
+- healthSignals.ts: owner context (ownerLabel) on holding-level affected
+  items in the Family view; dedupe on every affectedItems list.
+- `npx tsc --noEmit` → exit 0 (after fixing two call sites: signal-1 reduce
+  seed {label}, signal-2 topItems name→label map).
+- `npm run lint` → 19 problems (13 errors, 6 warnings) = baseline; 0 hits on
+  HealthSignalsPanel/healthSignals.
+- `npm run build` → compiled successfully; all routes as before.
+HARD STOP: not committed; owner to reload /investments/benchmark and confirm
+zero console errors.
+
+## Holdings Desktop Polish Pass 2 — BUILT (unverified), gates green
+Scoped 4-card strip + column-owned sorting + 1D change / price-freshness cells
+on /investments/holdings. Zero new packages, zero SQL changes; only
+HoldingsBrowser.tsx + HoldingsDetailTable.tsx touched.
+- HoldingsDetailTable: `rowDayChangeOf` / `isStalePrice` (7-day staleness, UTC
+  day diff) helpers; NumericCells gains an always-visible 1D change cell
+  (signed ₹ + % subline) and an LTP cell with `shortDate` caption (amber when
+  stale); sort extended with `dayChange` + `name` columns; sort state persisted
+  in localStorage `my_finance_holdings_sort_v1` via `useSyncExternalStore`
+  (SSR-safe, cross-tab sync, no setState-in-effect); default sort Cur. value
+  desc; new optional `today` prop threaded to Flat/Group/Child rows.
+- HoldingsBrowser: legacy sort dropdown (SortKey/SORT_OPTIONS) removed — column
+  headers own sorting; strip rebuilt as Current Value (+ prices-as-of caption) |
+  Unrealised P&L (% pill + XIRR subline) | 1D Change (overviewMetrics.
+  computeDayChange: signed ₹ + % pill + "N of M holdings priced") | Invested;
+  `today` passed to the table.
+Gate results (exact):
+- `npx tsc --noEmit` → exit 0, no output.
+- `npm run lint` → 19 problems (13 errors, 6 warnings) = baseline; grep of full
+  output → 0 hits on HoldingsBrowser/HoldingsDetailTable.
+- `npm run build` → compiled successfully; `/investments/holdings` prerendered
+  static (○).
+HARD STOP: not committed. Awaiting owner browser verification (sort persists
+across reload, stale-price amber captions, 1D change matches portfolio page).
+
+## Item 3 Fix — Clubbed Stock XIRR & Exited Stocks in Tab XIRR — BUILT (unverified), gates green
+Only HoldingsDetailTable.tsx + HoldingsBrowser.tsx touched (+ planning files).
+- HoldingsDetailTable: dropped `isStockGroup ? null` gate on GroupRow XIRR —
+  stock groups (MCX, FCL) now display the merged XIRR from computeGroupXirr
+  instead of a hard-coded em dash; unused `isStockGroup` const removed.
+- HoldingsBrowser: tab aggregate XIRR scope changed from
+  current-holdings `instrument_key` membership (which silently dropped
+  fully-exited stocks deleted on re-upload) to `asset_class === activeAsset`
+  + owner filter, and the inline flow loop replaced with
+  `aggregateXirrMinor(classTxns, classRows, today)` (same math as the
+  portfolio cards); TxnLite + PostgREST select gained `asset_class`.
+Gate results (exact):
+- `npx tsc --noEmit` → exit 0, no output.
+- `npm run lint` → 19 problems (13 errors, 6 warnings) = baseline; grep of
+  full output → 0 hits on HoldingsBrowser/HoldingsDetailTable.
+- `npm run build` → exit 0; `/investments/holdings` prerendered static (○).
+HARD STOP: not committed. Awaiting owner browser verification: MCX/FCL parent
++ expanded child XIRR on /investments/holdings?asset=stock, and Stock tab XIRR
+vs Value Research 16.3%.
+
+## Browser verification PASSED — Benchmark, Health Signals, Holdings Polish, Timestamps, XIRR Fix
+Owner reloaded and verified across /investments, /investments/holdings and
+/investments/benchmark (clean console on all three).
+- Holdings: MF 8/8 rows carry 1D change; Stocks 76/76 rows priced incl. clubbed
+  MCX/FCL group XIRR on parent AND expanded child rows; Stocks & ETFs tab
+  aggregate XIRR now 14.7% (asset_class-scoped flows incl. exited positions,
+  via aggregateXirrMinor).
+- Refresh timestamps ("Last Refreshed" / "Prices as of … · Refreshed …" /
+  "Index data …") render on /investments, /investments/holdings and
+  /investments/benchmark.
+- Benchmark: page loads, benchmark series fetch + Recharts chart clean,
+  Health Signals panel with zero console errors (duplicate-key fix confirmed).
+Governance: task_plan.md phases marked [x] VERIFIED; ROADMAP.md moved Benchmark
+& Health Signals + Holdings Desktop Polish to [x] DONE; AGENTS.md gotchas
+added. NOTE (VERIFIED): no `mfapi.in` source exists anywhere in the codebase
+(repo-wide grep: 0 hits) — MF prev_close is guaranteed by the refresh-route
+roll-forward of the stored NAV when the AMFI feed date advances; the commit
+message keeps the owner's wording per instruction.

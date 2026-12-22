@@ -12,7 +12,13 @@ import { getSupabase } from '@/lib/supabase';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 import { useToday } from '@/lib/use-today';
 import type { GroupableHoldingInput } from '@/lib/investments/groupHoldings';
-import { holdingsXirrBy, xirrOf, formatXirr, xirrTone, type XirrFlow } from '@/lib/investments/xirr';
+import { holdingsXirrBy, aggregateXirrMinor, xirrOf, formatXirr, xirrTone, type XirrFlow } from '@/lib/investments/xirr';
+import { computeDayChange } from '@/lib/investments/overviewMetrics';
+import {
+  formatRefreshDateTime,
+  latestUpdatedAt,
+  useLastManualRefreshAt,
+} from '@/lib/investments/formatRefreshTime';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import type {
   InvestmentHoldingRow,
@@ -22,7 +28,7 @@ import type {
 
 type TxnLite = Pick<
   InvestmentTransactionRow,
-  'portfolio_owner' | 'instrument_key' | 'txn_date' | 'amount_minor' | 'txn_type'
+  'portfolio_owner' | 'instrument_key' | 'txn_date' | 'amount_minor' | 'txn_type' | 'asset_class'
 >;
 
 const TAB_LABEL: Record<VrAssetClass, string> = {
@@ -37,21 +43,6 @@ const TAB_CLS = {
   active: 'bg-blue-600 text-white',
   idle: 'bg-gray-800 text-gray-300 hover:text-white',
 };
-
-type SortKey = 'market' | 'pnl' | 'invested' | 'name' | 'weight';
-
-// 'weight' orders identically to 'market' (weight = row market / portfolio
-// total), but is offered as its own labelled option. Default stays 'market'.
-const SORT_OPTIONS: { key: SortKey; label: string }[] = [
-  { key: 'market', label: 'Market Value (high → low)' },
-  { key: 'pnl', label: 'Unrealised P&L (high → low)' },
-  { key: 'invested', label: 'Invested (high → low)' },
-  { key: 'weight', label: 'Weight (high → low)' },
-  { key: 'name', label: 'Name (A → Z)' },
-];
-
-const selectCls =
-  'min-h-10 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
 // Compact All | Gainers | Losers filter chips (rows without a strict P&L are
 // excluded from Gainers/Losers).
@@ -110,7 +101,6 @@ export default function HoldingsBrowser() {
     return a === 'stock' || a === 'sgb' || a === 'nps' ? (a as VrAssetClass) : 'mf';
   });
   const [query, setQuery] = useState('');
-  const [sort, setSort] = useState<SortKey>('market');
   const [perf, setPerf] = useState<PerfFilter>('all');
   const [symbolError, setSymbolError] = useState<string | null>(null);
   /** The holding whose "add a transaction" modal is open (null = closed). */
@@ -155,7 +145,7 @@ export default function HoldingsBrowser() {
       fetchAllInvestmentRows<InvestmentHoldingRow>('investment_holdings', '*', 'name'),
       fetchAllInvestmentRows<TxnLite>(
         'investment_transactions',
-        'portfolio_owner, instrument_key, txn_date, amount_minor, txn_type',
+        'portfolio_owner, instrument_key, txn_date, amount_minor, txn_type, asset_class',
       ),
     ]);
     if (my !== req.current) return;
@@ -216,15 +206,6 @@ export default function HoldingsBrowser() {
         return perf === 'gainers' ? p >= 0 : p < 0;
       });
 
-  const metricOf = (r: InvestmentHoldingRow): number | null =>
-    sort === 'invested' ? investedOf(r) : sort === 'pnl' ? pnlOf(r) : pricedMarketOf(r);
-  const sorted = [...perfFiltered].sort((a, b) => {
-    if (sort === 'name') return a.name.localeCompare(b.name);
-    const va = metricOf(a);
-    const vb = metricOf(b);
-    return (vb ?? Number.NEGATIVE_INFINITY) - (va ?? Number.NEGATIVE_INFINITY);
-  });
-
   const loading = rows === null;
 
   // Per-holding XIRR (null until mounted or when not computable); keyed by
@@ -263,8 +244,10 @@ export default function HoldingsBrowser() {
     [txnRows, today, owner],
   );
 
-  // Kite-style KPI strip for the active tab: Invested | Current Value |
-  // Unrealised P&L (with % pill) | XIRR. Strict P&L math unchanged.
+  // Scoped KPI strip for the active tab (owner + asset class, ignoring the
+  // search box and Gainers/Losers chips): Current Value | Unrealised P&L (+XIRR
+  // subline) | 1D change | Invested. Strict P&L math unchanged; the 1D figure
+  // sums rows that have BOTH price and previous close (same rule as the table).
   let kInvested = 0;
   let kMarket = 0;
   let kPnl = 0;
@@ -284,18 +267,37 @@ export default function HoldingsBrowser() {
   const kPnlPct = kPricedInvested > 0 ? (kPnl / kPricedInvested) * 100 : null;
   const pricesAsOf = shortDate(latestPriceIso || null);
 
-  const classKeys = new Set(classRows.map((r) => r.instrument_key));
+  // "Refreshed …" caption: the newer of the freshest DB `updated_at` among
+  // priced rows and the last manual-refresh stamp. The localStorage read is
+  // SSR-safe (server snapshot null → hidden until hydrated), and the formatter
+  // pins Asia/Kolkata, so server and client markup agree.
+  const lastManualRefresh = useLastManualRefreshAt();
+  const dbRefreshIso = latestUpdatedAt(scopedRows);
+  const refreshedAtIso =
+    lastManualRefresh !== null &&
+    dbRefreshIso !== null &&
+    Date.parse(lastManualRefresh) > Date.parse(dbRefreshIso)
+      ? lastManualRefresh
+      : (dbRefreshIso ?? lastManualRefresh);
+  const refreshedCaption = formatRefreshDateTime(refreshedAtIso);
+
+  // Tab aggregate XIRR: EVERY transaction of this asset class + owner — including
+  // fully-exited positions whose holdings rows were removed on re-upload — plus
+  // one terminal inflow of the priced market value (latest price_as_of, fallback
+  // today), mirroring aggregateXirrMinor on the portfolio cards.
   const classTxns = txnRows === null
     ? []
     : txnRows.filter(
-        (t) => (owner === 'all' || t.portfolio_owner === owner) && classKeys.has(t.instrument_key),
+        (t) => (owner === 'all' || t.portfolio_owner === owner) && t.asset_class === activeAsset,
       );
-  let tabXirr: number | null = null;
-  if (today !== null && classTxns.length > 0 && kMarket > 0) {
-    const flows: XirrFlow[] = classTxns.map((t) => ({ date: t.txn_date, amountMinor: t.amount_minor }));
-    flows.push({ date: latestPriceIso || today, amountMinor: kMarket });
-    tabXirr = xirrOf(flows);
-  }
+  const tabXirr =
+    today !== null && classTxns.length > 0 && kMarket > 0
+      ? aggregateXirrMinor(classTxns as InvestmentTransactionRow[], classRows, today)
+      : null;
+  const day = computeDayChange(classRows);
+  const dayTone =
+    day.dayChangeMinor === 0 ? 'text-gray-100' : day.dayChangeMinor > 0 ? 'text-emerald-400' : 'text-red-400';
+  const dayPct = day.dayChangePct;
   const kPnlTone = kPnl >= 0 ? 'text-emerald-400' : 'text-red-400';
   const kPnlPill =
     kPnlPct === null ? '' : kPnl >= 0 ? 'bg-emerald-500/10 text-emerald-400' : 'bg-red-500/10 text-red-400';
@@ -356,13 +358,17 @@ export default function HoldingsBrowser() {
             ) : null}
 
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-blue-400 bg-slate-900/80 px-4 py-3">
-                <p className="text-xs text-slate-400">Invested</p>
-                <p className="mt-0.5 text-lg font-bold tabular text-gray-100">{formatINR(kInvested)}</p>
-              </div>
               <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-emerald-400 bg-slate-900/80 px-4 py-3">
                 <p className="text-xs text-slate-400">Current Value</p>
                 <p className="mt-0.5 text-lg font-bold tabular text-gray-100">{formatINR(kMarket)}</p>
+                {pricesAsOf !== null ? (
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Prices as of {pricesAsOf}
+                    {refreshedCaption !== null ? (
+                      <> · Refreshed <span className="tabular">{refreshedCaption}</span></>
+                    ) : null}
+                  </p>
+                ) : null}
               </div>
               <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-blue-400 bg-slate-900/80 px-4 py-3">
                 <p className="text-xs text-slate-400">Unrealised P&L</p>
@@ -374,12 +380,31 @@ export default function HoldingsBrowser() {
                     </span>
                   ) : null}
                 </p>
+                <p className={`mt-0.5 text-xs tabular ${kXirrCls}`}>
+                  XIRR {tabXirr !== null ? formatXirr(tabXirr) : '\u2014'}
+                </p>
               </div>
               <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-amber-400 bg-slate-900/80 px-4 py-3">
-                <p className="text-xs text-slate-400">XIRR</p>
-                <p className={`mt-0.5 text-lg font-bold tabular ${kXirrCls}`}>
-                  {tabXirr !== null ? formatXirr(tabXirr) : '\u2014'}
+                <p className="text-xs text-slate-400">1D Change</p>
+                <p className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span className={`text-lg font-bold tabular ${dayTone}`}>{formatINRSigned(day.dayChangeMinor)}</span>
+                  {day.pricedCount > 0 ? (
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-xs font-semibold tabular ${
+                        dayPct >= 0 ? 'bg-emerald-500/10 text-emerald-400' : 'bg-red-500/10 text-red-400'
+                      }`}
+                    >
+                      {`${dayPct >= 0 ? '+' : ''}${dayPct.toFixed(1)}%`}
+                    </span>
+                  ) : null}
                 </p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {day.pricedCount} of {day.totalCount} holdings priced
+                </p>
+              </div>
+              <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-slate-500 bg-slate-900/80 px-4 py-3">
+                <p className="text-xs text-slate-400">Invested</p>
+                <p className="mt-0.5 text-lg font-bold tabular text-gray-100">{formatINR(kInvested)}</p>
               </div>
             </div>
 
@@ -408,27 +433,14 @@ export default function HoldingsBrowser() {
                 placeholder="Search name, symbol, folio, ISIN…"
                 className={`min-h-10 flex-1 min-w-40 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm text-gray-200 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60`}
               />
-              <label className="sr-only" htmlFor="holdings-sort">Sort holdings</label>
-              <select
-                id="holdings-sort"
-                value={sort}
-                onChange={(e) => setSort(e.target.value as SortKey)}
-                className={selectCls}
-              >
-                {SORT_OPTIONS.map((o) => (
-                  <option key={o.key} value={o.key}>{o.label}</option>
-                ))}
-              </select>
-              {pricesAsOf !== null ? (
-                <span className="ml-auto text-xs text-slate-400">Prices as of {pricesAsOf}</span>
-              ) : null}
             </div>
 
             <HoldingsDetailTable
               key={`${owner}:${activeAsset}`}
-              rows={sorted}
+              rows={perfFiltered}
               owner={owner}
               ownersCount={owners.length}
+              today={today}
               onSymbolSave={saveSymbol}
               xirrBy={xirrBy ?? undefined}
               computeGroupXirr={computeGroupXirr}

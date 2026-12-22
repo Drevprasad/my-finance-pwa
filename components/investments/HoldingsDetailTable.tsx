@@ -1,12 +1,12 @@
 'use client';
 
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useState, useSyncExternalStore } from 'react';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import HoldingRowMenu from '@/components/investments/HoldingRowMenu';
 import { holdingXirrKey, xirrDisplayable, xirrTone } from '@/lib/investments/xirr';
 import {
+  computeRowDayChange,
   groupHoldings,
-  groupKeyOf,
   type GroupableHoldingInput,
   type GroupedHolding,
   type GroupXirrCompute,
@@ -34,6 +34,42 @@ export function shortDate(iso: string | null): string | null {
   const parts = iso.slice(0, 10).split('-').map(Number);
   if (parts.length !== 3 || Number.isNaN(parts[0])) return null;
   return `${parts[2]} ${MONTHS[parts[1] - 1] ?? ''}`;
+}
+
+/** Whole days between two YYYY-MM-DD dates (UTC math; DST cannot shift it). */
+function daysBetweenISO(from: string, to: string): number {
+  const a = Date.parse(`${from}T00:00:00Z`);
+  const b = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 86_400_000);
+}
+
+/** A price is stale when its "as of" date is more than 7 days before today. */
+const STALE_PRICE_DAYS = 7;
+function isStalePrice(priceAsOf: string | null, today: string | null): boolean {
+  if (!priceAsOf || !today) return false;
+  return daysBetweenISO(priceAsOf, today) > STALE_PRICE_DAYS;
+}
+
+/**
+ * Row-level 1-day change: paise via the shared `computeRowDayChange`, plus the
+ * percent as a RATIO (dayChange / prev-close market value). Nulls when the row
+ * carries no prev close or no units.
+ */
+function rowDayChangeOf(r: InvestmentHoldingRow): { minor: number | null; pct: number | null } {
+  const minor = computeRowDayChange(r);
+  if (minor === null || typeof r.prev_close_minor !== 'number' || r.units <= 0) {
+    return { minor, pct: null };
+  }
+  const baseMinor = Math.round(r.prev_close_minor * r.units);
+  return { minor, pct: baseMinor > 0 ? minor / baseMinor : null };
+}
+
+/** Signed one-decimal percent label from a RATIO (e.g. -0.0084 → '-0.8%'). */
+function pctRatioLabel(pct: number | null): string | null {
+  if (pct === null || !Number.isFinite(pct)) return null;
+  const v = pct * 100;
+  return `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
 }
 
 /** Units with class-appropriate precision: 2 decimals for MF and NPS, whole for stocks. */
@@ -118,6 +154,10 @@ function NumericCells({
   investedMinor,
   avgCostMinor,
   ltpMinor,
+  priceAsOf,
+  today,
+  dayChangeMinor,
+  dayChangePct,
   currentValueMinor,
   portfolioPct,
   pnlMinor,
@@ -128,6 +168,14 @@ function NumericCells({
   investedMinor: number | null;
   avgCostMinor: number | null;
   ltpMinor: number | null;
+  /** `price_as_of` behind the price, for the freshness caption. */
+  priceAsOf: string | null;
+  /** Today's YYYY-MM-DD; staleness is suppressed when null. */
+  today: string | null;
+  /** 1-day change in paise; null when no prev close exists. */
+  dayChangeMinor: number | null;
+  /** 1-day change as a RATIO (-0.0084 = -0.84%); null when unknown. */
+  dayChangePct: number | null;
   currentValueMinor: number | null;
   portfolioPct: number | null;
   pnlMinor: number | null;
@@ -136,14 +184,40 @@ function NumericCells({
 }) {
   const pct = pnlPctLabel(pnlMinor ?? 0, investedMinor);
   const xTone = xirrTone(xirr);
+  const dayTone =
+    dayChangeMinor === null || dayChangeMinor === 0
+      ? 'text-slate-400'
+      : dayChangeMinor > 0
+        ? 'text-emerald-400'
+        : 'text-red-400';
+  const dayPctLabel = pctRatioLabel(dayChangePct);
   return (
     <>
       <td className="py-3 pr-3 text-right tabular hidden sm:table-cell">{unitsText}</td>
       <td className="py-3 pr-3 text-right tabular hidden lg:table-cell">
         {avgCostMinor !== null ? formatINR(avgCostMinor) : '\u2014'}
       </td>
+      <td className="py-3 pr-3 text-right tabular">
+        <span className={dayTone}>
+          {dayChangeMinor !== null ? formatINRSigned(dayChangeMinor) : '\u2014'}
+        </span>
+        {dayPctLabel !== null ? (
+          <span className="block text-xs text-slate-500">{dayPctLabel}</span>
+        ) : null}
+      </td>
       <td className="py-3 pr-3 text-right tabular hidden md:table-cell">
-        {ltpMinor !== null ? formatINR(ltpMinor) : '\u2014'}
+        {ltpMinor !== null ? (
+          <span className="block">
+            <span>{formatINR(ltpMinor)}</span>
+            <span
+              className={`block text-xs ${isStalePrice(priceAsOf, today) ? 'text-amber-400' : 'text-slate-500'}`}
+            >
+              {shortDate(priceAsOf) ?? '\u2014'}
+            </span>
+          </span>
+        ) : (
+          <span className="text-slate-400">{'\u2014'}</span>
+        )}
       </td>
       <td className="py-3 pr-3 text-right tabular hidden md:table-cell">
         {investedMinor !== null ? formatINR(investedMinor) : '\u2014'}
@@ -201,15 +275,44 @@ function NumericCells({
  * `share` and `value` are the same monotonic metric (share = value / tab total),
  * kept as two labelled options because the UI names them differently.
  */
-type SortCol = 'value' | 'share' | 'invested' | 'pnl' | 'xirr';
+type SortCol = 'value' | 'share' | 'invested' | 'pnl' | 'xirr' | 'dayChange' | 'name';
 
-const SORT_METRICS: Record<SortCol, (g: GroupedHolding<InvestmentHoldingRow>) => number> = {
+const SORT_METRICS: Record<SortCol, (g: GroupedHolding<InvestmentHoldingRow>) => number | string> = {
   value: (g) => g.currentValueMinor,
   share: (g) => g.portfolioPct,
   invested: (g) => g.investedMinor,
   pnl: (g) => g.pnlMinor,
   xirr: (g) => (g.xirr === null ? Number.NEGATIVE_INFINITY : g.xirr),
+  dayChange: (g) => g.dayChangeMinor ?? Number.NEGATIVE_INFINITY,
+  name: (g) => (g.children[0]?.name ?? '').toUpperCase(),
 };
+
+type SortState = { col: SortCol; desc: boolean };
+
+/** Default sort: Cur. value, descending. */
+const DEFAULT_SORT: SortState = { col: 'value', desc: true };
+
+/** Persisted sort choice; localStorage is optional, so reads are defensive. */
+const SORT_STORE_KEY = 'my_finance_holdings_sort_v1';
+
+/** Re-render on cross-tab storage changes; the read itself happens in the component. */
+function subscribeToSortStore(onStoreChange: () => void): () => void {
+  window.addEventListener('storage', onStoreChange);
+  return () => window.removeEventListener('storage', onStoreChange);
+}
+
+/** Parse a stored sort value; unknown/corrupt entries fall back to the default. */
+function parseStoredSort(raw: string | null): SortState {
+  if (!raw) return DEFAULT_SORT;
+  try {
+    const parsed = JSON.parse(raw) as { col?: unknown; desc?: unknown };
+    const col =
+      typeof parsed.col === 'string' && parsed.col in SORT_METRICS ? (parsed.col as SortCol) : null;
+    return col === null ? DEFAULT_SORT : { col, desc: parsed.desc !== false };
+  } catch {
+    return DEFAULT_SORT;
+  }
+}
 
 /** Right-aligned sortable column header with a ▲/▼ indicator. */
 function SortHeader({
@@ -220,6 +323,7 @@ function SortHeader({
   desc,
   onSort,
   hideClass,
+  left,
 }: {
   col: SortCol;
   label: string;
@@ -228,8 +332,10 @@ function SortHeader({
   desc: boolean;
   onSort: (col: SortCol) => void;
   hideClass?: string;
+  /** Left-align the header (used by the Instrument column). */
+  left?: boolean;
 }) {
-  const cls = `pb-2 pr-3 text-right font-medium${hideClass ?? ''}`;
+  const cls = `pb-2 pr-3 font-medium ${left ? 'text-left' : 'text-right'}${hideClass ?? ''}`;
 
   return (
     <th className={cls} aria-sort={active ? (desc ? 'descending' : 'ascending') : 'none'}>
@@ -314,6 +420,7 @@ function FlatRow({
   showOwner,
   isFamilyView,
   tabTotalMarket,
+  today,
   xirrBy,
   onSymbolSave,
   onMutated,
@@ -324,6 +431,7 @@ function FlatRow({
   showOwner: boolean;
   isFamilyView: boolean;
   tabTotalMarket: number;
+  today: string | null;
   xirrBy?: Map<string, number | null>;
   onSymbolSave?: (row: InvestmentHoldingRow, symbol: string) => Promise<void>;
   onMutated?: () => Promise<void> | void;
@@ -334,6 +442,7 @@ function FlatRow({
   onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
   const fig = figuresOf(row, tabTotalMarket);
+  const day = rowDayChangeOf(row);
   const ticker = row.asset_class === 'stock' ? tickerOf(row.symbol) : null;
   return (
     <tr className="border-t border-slate-800/70 transition-colors hover:bg-slate-800/40">
@@ -361,6 +470,10 @@ function FlatRow({
         investedMinor={fig.investedMinor}
         avgCostMinor={fig.avgCostMinor}
         ltpMinor={row.price_minor}
+        priceAsOf={row.price_as_of ?? null}
+        today={today}
+        dayChangeMinor={day.minor}
+        dayChangePct={day.pct}
         currentValueMinor={fig.currentValueMinor}
         portfolioPct={fig.portfolioPct}
         pnlMinor={fig.pnlMinor}
@@ -391,6 +504,7 @@ function GroupRow({
   expanded,
   onToggle,
   tabTotalMarket,
+  today,
   xirrBy,
   onMutated,
   onAddTxn,
@@ -401,13 +515,13 @@ function GroupRow({
   expanded: boolean;
   onToggle: () => void;
   tabTotalMarket: number;
+  today: string | null;
   xirrBy?: Map<string, number | null>;
   onMutated?: () => Promise<void> | void;
   onAddTxn?: (row: InvestmentHoldingRow) => void;
   onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
   const first = group.children[0];
-  const isStockGroup = first.asset_class === 'stock';
 
   return (
     <Fragment key={group.groupKey}>
@@ -454,13 +568,17 @@ function GroupRow({
           investedMinor={group.investedMinor}
           avgCostMinor={group.avgCostMinor}
           ltpMinor={group.ltpMinor}
+          priceAsOf={group.latestPriceAsOf}
+          today={today}
+          dayChangeMinor={group.dayChangeMinor}
+          dayChangePct={group.dayChangePct}
           currentValueMinor={group.currentValueMinor}
           portfolioPct={group.portfolioPct}
           pnlMinor={group.pnlMinor}
           // Grouped rows only ever show the combined XIRR; the table never
-          // averages child XIRRs. No merged figure wired ⇒ em dash.
-          xirr={isStockGroup ? null : group.xirr}
-          showXirr={group.xirr !== null || isStockGroup}
+          // averages child XIRRs. Nothing computable ⇒ em dash.
+          xirr={group.xirr}
+          showXirr={group.xirr !== null}
         />
       </tr>
       {expanded
@@ -471,6 +589,7 @@ function GroupRow({
               index={i}
               isFamilyView={isFamilyView}
               tabTotalMarket={tabTotalMarket}
+              today={today}
               xirrBy={xirrBy}
               onMutated={onMutated}
               onAddTxn={onAddTxn}
@@ -492,6 +611,7 @@ function ChildRow({
   index,
   isFamilyView,
   tabTotalMarket,
+  today,
   xirrBy,
   onMutated,
   onAddTxn,
@@ -501,12 +621,14 @@ function ChildRow({
   index: number;
   isFamilyView: boolean;
   tabTotalMarket: number;
+  today: string | null;
   xirrBy?: Map<string, number | null>;
   onMutated?: () => Promise<void> | void;
   onAddTxn?: (row: InvestmentHoldingRow) => void;
   onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
   const fig = figuresOf(row, tabTotalMarket);
+  const day = rowDayChangeOf(row);
   return (
     <tr className="border-t border-slate-800/70 border-l-2 border-l-blue-500/40 bg-slate-900/60">
       <td className="py-2.5 pl-7 pr-3 align-top">
@@ -529,6 +651,10 @@ function ChildRow({
         investedMinor={fig.investedMinor}
         avgCostMinor={fig.avgCostMinor}
         ltpMinor={row.price_minor}
+        priceAsOf={row.price_as_of ?? null}
+        today={today}
+        dayChangeMinor={day.minor}
+        dayChangePct={day.pct}
         currentValueMinor={fig.currentValueMinor}
         portfolioPct={fig.portfolioPct}
         pnlMinor={fig.pnlMinor}
@@ -640,6 +766,7 @@ export default function HoldingsDetailTable({
   rows,
   owner,
   ownersCount,
+  today,
   onSymbolSave,
   onMutated,
   onAddTxn,
@@ -651,6 +778,8 @@ export default function HoldingsDetailTable({
   owner: string;
   /** Number of distinct owners — the family-view owner tag shows only when > 1. */
   ownersCount?: number;
+  /** Today's YYYY-MM-DD (from useToday); price-freshness captions need it. */
+  today?: string | null;
   /** Persist a manually supplied NSE ticker; omitted when editing is unavailable. */
   onSymbolSave?: (row: InvestmentHoldingRow, symbol: string) => Promise<void>;
   /** Per-row '⋮' menu refetch handler (note edit / remove). Omitted hides the
@@ -673,7 +802,24 @@ export default function HoldingsDetailTable({
 }) {
   // Clubbed rows start COLLAPSED: nothing is expanded on mount or on re-sort.
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
-  const [sort, setSort] = useState<{ col: SortCol; desc: boolean } | null>(null);
+  // Sort persists across reloads. useSyncExternalStore reads localStorage
+  // without a setState-in-effect and stays SSR-safe (server snapshot: null).
+  const [sortOverride, setSortOverride] = useState<SortState | null>(null);
+  const storedRaw = useSyncExternalStore(
+    subscribeToSortStore,
+    () => {
+      try {
+        return window.localStorage.getItem(SORT_STORE_KEY);
+      } catch {
+        return null;
+      }
+    },
+    () => null,
+  );
+  const sort = useMemo(
+    () => (sortOverride !== null ? sortOverride : parseStoredSort(storedRaw)),
+    [sortOverride, storedRaw],
+  );
 
   const isFamilyView = owner === 'all';
 
@@ -692,34 +838,22 @@ export default function HoldingsDetailTable({
     [rows, tabTotalMarket, computeGroupXirr],
   );
 
-  // Position of each group's FIRST row, so the incoming (browser-sorted) order
-  // is preserved until a column header overrides it.
-  const incomingOrder = useMemo(() => {
-    const map = new Map<string, number>();
-    rows.forEach((r, i) => {
-      const key = groupKeyOf(r);
-      if (!map.has(key)) map.set(key, i);
-    });
-    return map;
-  }, [rows]);
-
   // Sorting applies to TOP-LEVEL rows only; children keep their own ordering.
+  // Numeric metrics sort by value; the name metric sorts by upper-cased text.
   const orderedGroups = useMemo(() => {
     const list = [...groups];
-    if (sort) {
-      const metric = SORT_METRICS[sort.col];
-      list.sort(
-        (a, b) =>
-          (sort.desc ? metric(b) - metric(a) : metric(a) - metric(b)) ||
-          a.groupKey.localeCompare(b.groupKey),
-      );
-    } else {
-      list.sort(
-        (a, b) => (incomingOrder.get(a.groupKey) ?? 0) - (incomingOrder.get(b.groupKey) ?? 0),
-      );
-    }
+    const metric = SORT_METRICS[sort.col];
+    list.sort((a, b) => {
+      const av = metric(a);
+      const bv = metric(b);
+      const cmp =
+        typeof av === 'string' || typeof bv === 'string'
+          ? String(av).localeCompare(String(bv))
+          : (av as number) - (bv as number);
+      return (sort.desc ? -cmp : cmp) || a.groupKey.localeCompare(b.groupKey);
+    });
     return list;
-  }, [groups, sort, incomingOrder]);
+  }, [groups, sort]);
 
   const toggleExpand = (key: string) => {
     setExpandedKeys((prev) => {
@@ -731,9 +865,14 @@ export default function HoldingsDetailTable({
   };
 
   const changeSort = (col: SortCol) => {
-    setSort((prev) =>
-      prev !== null && prev.col === col ? { col, desc: !prev.desc } : { col, desc: true },
-    );
+    const next: SortState =
+      sort.col === col ? { col, desc: !sort.desc } : { col, desc: true };
+    setSortOverride(next);
+    try {
+      window.localStorage.setItem(SORT_STORE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage unavailable: the in-memory sort still applies this session.
+    }
   };
 
   if (rows.length === 0) {
@@ -773,9 +912,25 @@ export default function HoldingsDetailTable({
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-xs text-slate-400">
-              <th className="pb-2 pr-3 font-medium">Instrument</th>
+              <SortHeader
+                col="name"
+                label="Instrument"
+                title="Sort this column by name"
+                active={sort.col === 'name'}
+                desc={sort.desc}
+                onSort={changeSort}
+                left
+              />
               <th className="pb-2 pr-3 text-right font-medium hidden sm:table-cell">Qty</th>
               <th className="pb-2 pr-3 text-right font-medium hidden lg:table-cell">Avg. cost</th>
+              <SortHeader
+                col="dayChange"
+                label="1D change"
+                title="Sort this column by 1-day change"
+                active={sort?.col === 'dayChange'}
+                desc={sort?.desc ?? true}
+                onSort={changeSort}
+              />
               <th className="pb-2 pr-3 text-right font-medium hidden md:table-cell">LTP</th>
               <SortHeader
                 col="invested"
@@ -836,6 +991,7 @@ export default function HoldingsDetailTable({
                   expanded={expandedKeys.has(g.groupKey)}
                   onToggle={() => toggleExpand(g.groupKey)}
                   tabTotalMarket={tabTotalMarket}
+                  today={today ?? null}
                   xirrBy={xirrBy}
                   onMutated={onMutated}
                   onAddTxn={onAddTxn}
@@ -848,6 +1004,7 @@ export default function HoldingsDetailTable({
                   showOwner={showOwner}
                   isFamilyView={isFamilyView}
                   tabTotalMarket={tabTotalMarket}
+                  today={today ?? null}
                   xirrBy={xirrBy}
                   onSymbolSave={onSymbolSave}
                   onMutated={onMutated}
@@ -864,6 +1021,7 @@ export default function HoldingsDetailTable({
               </td>
               <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden sm:table-cell" />
               <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden lg:table-cell" />
+              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular" />
               <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden md:table-cell" />
               <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden md:table-cell">
                 {formatINR(invested)}

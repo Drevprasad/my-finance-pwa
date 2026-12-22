@@ -60,6 +60,8 @@ export interface RefreshResult {
   resolvedSymbols: { instrument_key: string; symbol: string }[];
   skipped: number;
   priceAsOf: { amfi: string | null; yahoo: string | null; nps: string | null };
+  /** Server clock when the refresh finished — the "Last Refreshed" caption. */
+  refreshedAt: string;
   errors: string[];
 }
 
@@ -393,6 +395,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     resolvedSymbols,
     skipped,
     priceAsOf: { amfi: amfiAsOf, yahoo: yahooAsOf, nps: npsAsOf },
+    refreshedAt: stampedAt,
     errors,
   };
   return NextResponse.json(result);

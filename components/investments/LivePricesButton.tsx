@@ -3,6 +3,11 @@
 import { useState, type ReactNode } from 'react';
 import { Banner } from '@/components/ui';
 import { getSupabase } from '@/lib/supabase';
+import {
+  formatRefreshDateTime,
+  useLastManualRefreshAt,
+  writeLastRefreshAt,
+} from '@/lib/investments/formatRefreshTime';
 import type { RefreshResult } from '@/app/api/holdings/refresh/route';
 
 const BTN_CLS =
@@ -59,6 +64,10 @@ export default function LivePricesButton({
   const [result, setResult] = useState<RefreshResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showUnresolved, setShowUnresolved] = useState(false);
+  // Last manual refresh (survives reloads via localStorage; SSR snapshot null,
+  // so the caption never renders during prerender).
+  const lastRefreshedAt = useLastManualRefreshAt();
+  const refreshedCaption = formatRefreshDateTime(lastRefreshedAt);
 
   const run = async () => {
     setBusy(true);
@@ -83,6 +92,13 @@ export default function LivePricesButton({
         return;
       }
       setResult(payload);
+      // Stamp the caption immediately: prefer the server clock from the route,
+      // fall back to the local clock when it is missing/unparseable.
+      const stamped =
+        typeof payload.refreshedAt === 'string' && Number.isFinite(Date.parse(payload.refreshedAt))
+          ? payload.refreshedAt
+          : new Date().toISOString();
+      writeLastRefreshAt(stamped);
       onDone();
     } catch {
       setError('Network error — live prices were not refreshed.');
@@ -93,9 +109,16 @@ export default function LivePricesButton({
 
   return (
     <div className="space-y-2">
-      <button type="button" className={busy ? BTN_BUSY_CLS : BTN_CLS} onClick={() => void run()} disabled={busy}>
-        {busy ? 'Refreshing…' : 'Refresh Live Prices'}
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={busy ? BTN_BUSY_CLS : BTN_CLS} onClick={() => void run()} disabled={busy}>
+          {busy ? 'Refreshing…' : 'Refresh Live Prices'}
+        </button>
+        {refreshedCaption !== null ? (
+          <p className="text-xs text-slate-500">
+            Refreshed <span className="tabular">{refreshedCaption}</span>
+          </p>
+        ) : null}
+      </div>
       {result ? (
         <Summary
           tone={
