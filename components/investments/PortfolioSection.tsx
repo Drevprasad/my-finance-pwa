@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import AssetClassCards from '@/components/investments/AssetClassCards';
@@ -15,6 +16,11 @@ import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/inves
 
 const PILL_CLS =
   'inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/80 px-3 text-xs';
+// Quick links to the Tax & Benchmark pages in the Overview header: same dark
+// slate pill language as the sync pills, 48px tap target, focus ring per
+// docs/DESIGN_MASTER.md.
+const QUICK_LINK_CLS =
+  'inline-flex min-h-10 items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm font-semibold text-gray-200 transition-colors hover:border-slate-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** YYYY-MM-DD → "18 Dec 2026" (locale-independent, no Date parsing needed). */
@@ -264,7 +270,15 @@ export default function PortfolioSection() {
       <CardTitle
         right={
           !loading && !loadError ? (
-            <div className="ml-auto">
+            <div className="ml-auto flex flex-wrap items-center gap-2">
+              {/* Quick links carry the active ?owner= scope (dropped for
+                  'all' = Family), matching the InvestmentsSubNav pattern. */}
+              <Link href={`/investments/tax${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>
+                Tax
+              </Link>
+              <Link href={`/investments/benchmark${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>
+                Benchmark
+              </Link>
               <LivePricesButton
                 owner={owner}
                 onDone={() => {

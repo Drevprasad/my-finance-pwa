@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { ownerLabel } from '@/lib/investments/owners';
 
-export type InvestmentsSection = 'overview' | 'holdings' | 'transactions' | 'tax';
+export type InvestmentsSection = 'overview' | 'holdings' | 'transactions' | 'tax' | 'benchmark';
 
 const SEG_ACTIVE = 'bg-blue-600 text-white';
 const SEG_IDLE = 'bg-gray-800 text-gray-300 hover:text-white';
@@ -13,7 +13,7 @@ const SEG_IDLE = 'bg-gray-800 text-gray-300 hover:text-white';
  * Left: `← Overview` ghost link to /investments plus, ONLY when `owners` and
  * `onOwnerChange` are supplied, a quiet owner dropdown (Family + each owner)
  * styled in dark slate. Right: a 3-option segment switch —
- * Holdings (N) | Transactions (N) | Tax — preserving BOTH `?owner=` and `?asset=`
+ * Holdings (N) | Transactions (N) | Tax | Benchmark — preserving BOTH `?owner=` and `?asset=`
  * so flipping between views stays scoped to the same card + asset class.
  * Counts render only when supplied. `?owner=` is dropped for 'all' (Family).
  */
@@ -67,6 +67,11 @@ export default function InvestmentsSubNav({
       key: 'tax',
       href: `/investments/tax${suffix}`,
       label: 'Tax',
+    },
+    {
+      key: 'benchmark',
+      href: `/investments/benchmark${suffix}`,
+      label: 'Benchmark',
     },
   ];
 
