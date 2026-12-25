@@ -26,17 +26,17 @@ const navBtnCls =
 const KIND_BADGE_CLS: Record<TxnRow['kind'], string> = {
   income: 'bg-emerald-950/60 text-emerald-300',
   expense: 'bg-rose-950/60 text-rose-300',
-  transfer: 'bg-purple-950/60 text-purple-300',
+  transfer: 'bg-blue-950/60 text-blue-300',
   reversal: 'bg-slate-800 text-slate-300',
   opening: 'bg-slate-800 text-slate-300',
   trade: 'bg-blue-950/60 text-blue-300',
   dividend: 'bg-emerald-950/60 text-emerald-300',
   fee: 'bg-amber-950/60 text-amber-300',
-  refund: 'bg-teal-950/60 text-teal-300',
+  refund: 'bg-emerald-950/60 text-emerald-300',
 };
 
 /** Mirrors the PostingAmounts convention in app/page.tsx: system legs muted,
-    negative red, positive emerald, all amounts formatINRSigned (paise). */
+    negative rose, positive emerald, all amounts formatINRSigned (paise). */
 function PostingLines({ postings }: { postings: TxnRow['postings'] }) {
   // Hide the balancing system leg ("Expense"/"Income" type accounts) so each row
   // shows only real bank/card accounts; if nothing matches, fall back to all
@@ -52,7 +52,7 @@ function PostingLines({ postings }: { postings: TxnRow['postings'] }) {
         const cls = isSystem
           ? 'text-slate-400'
           : p.amount_minor < 0
-            ? 'text-red-400'
+            ? 'text-rose-400'
             : 'text-emerald-400';
         return (
           <div key={p.id} className="flex items-baseline justify-between gap-3">
@@ -185,7 +185,7 @@ export default function LedgerCalendar({
             {formatINRSigned(summary.netMinor)}
           </span>
         </span>
-        <span className="text-slate-500">
+        <span className="text-slate-400">
           {summary.activeDays} active day{summary.activeDays === 1 ? '' : 's'}
           {summary.transferCount > 0 ? ` · ${summary.transferCount} transfer${summary.transferCount === 1 ? '' : 's'}` : ''}
         </span>
@@ -199,7 +199,7 @@ export default function LedgerCalendar({
       {/* Mon–Sun grid */}
       <div className="grid grid-cols-7 gap-1 border-t border-gray-800 p-2 sm:gap-1.5 sm:p-3">
         {WEEKDAY_LABELS.map(w => (
-          <div key={w} className="pb-1 text-center text-xs font-semibold text-gray-400">
+          <div key={w} className="pb-1 text-center text-[11px] font-semibold uppercase tracking-wide text-slate-400">
             {w}
           </div>
         ))}
@@ -222,33 +222,39 @@ export default function LedgerCalendar({
               onClick={() => setSelectedDate(cell.date)}
               aria-label={`${longDateLabel(cell.date)}${bucket ? `, ${bucket.txns.length} transactions` : ', no transactions'}`}
               aria-pressed={isSelected}
-              className={`flex min-h-[84px] cursor-pointer flex-col gap-0.5 rounded-lg border p-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${cls}`}
+              className={`flex min-h-[84px] cursor-pointer flex-col rounded-lg border p-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${cls}`}
             >
-              <span
-                className={`text-xs font-semibold ${
-                  isToday
-                    ? 'inline-flex w-fit items-center rounded-full bg-blue-500/15 px-1.5 text-blue-300 ring-1 ring-blue-500/40'
-                    : cell.inMonth
-                      ? 'text-gray-300'
-                      : 'text-slate-600'
-                }`}
-              >
-                {cell.dayOfMonth}
-              </span>
-              {bucket && bucket.incomeMinor > 0 ? (
-                <span className="tabular text-[11px] font-semibold leading-tight text-emerald-400">
-                  +{formatINRCompact(bucket.incomeMinor)}
+              <div className="flex items-center justify-between gap-1">
+                <span
+                  className={`text-xs font-semibold ${
+                    isToday
+                      ? 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-500 text-white'
+                      : cell.inMonth
+                        ? 'text-gray-300'
+                        : 'text-slate-300'
+                  }`}
+                >
+                  {cell.dayOfMonth}
                 </span>
-              ) : null}
-              {bucket && bucket.expenseMinor > 0 ? (
-                <span className="tabular text-[11px] font-semibold leading-tight text-rose-400">
-                  -{formatINRCompact(bucket.expenseMinor)}
-                </span>
-              ) : null}
-              {bucket && bucket.transferCount > 0 ? (
-                <span className="tabular text-[10px] leading-tight text-slate-400">
-                  ⇄ {bucket.transferCount}
-                </span>
+                {bucket && bucket.transferCount > 0 ? (
+                  <span className="tabular text-[11px] leading-tight text-slate-400">
+                    ⇄ {bucket.transferCount}
+                  </span>
+                ) : null}
+              </div>
+              {bucket && (bucket.incomeMinor > 0 || bucket.expenseMinor > 0) ? (
+                <div className="mt-auto flex flex-col items-end gap-0.5">
+                  {bucket.incomeMinor > 0 ? (
+                    <span className="tabular text-xs font-semibold leading-tight text-emerald-400">
+                      +{formatINRCompact(bucket.incomeMinor)}
+                    </span>
+                  ) : null}
+                  {bucket.expenseMinor > 0 ? (
+                    <span className="tabular text-xs font-semibold leading-tight text-rose-400">
+                      -{formatINRCompact(bucket.expenseMinor)}
+                    </span>
+                  ) : null}
+                </div>
               ) : null}
             </button>
           );

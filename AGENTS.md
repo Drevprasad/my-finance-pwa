@@ -93,6 +93,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - Refresh timestamps (`lib/investments/formatRefreshTime.ts`): `en-IN` + pinned `Asia/Kolkata` via `useSyncExternalStore` + localStorage `my_finance_prices_refreshed_at_v1` (server snapshot null → hydration-safe; captions only post-mount).
 - Mediclaim categories are ordinary categories; do not special-case them by name.
 - Tailwind v4 buttons do NOT get a pointer cursor by default: always add `cursor-pointer` to clickable buttons (house pattern, `LedgerCalendar.tsx`). Toggle/selected states use `aria-pressed` (day-cell buttons); icon buttons use monochrome text glyphs (e.g. `✎`, `‹`, `×`), never emoji, so `hover:text-*` recoloring works.
+- `rose-400` is the canonical expense/negative semantic token on owner dark surfaces (`docs/DESIGN_MASTER.md` §1) — do not mix `red-400` and `rose-400` for the same meaning.
 - Tax harvester (`lib/investments/taxEngine.ts`): `'nps'` is excluded as both `asset_class` and `portfolio_owner` — NPS never gets a ₹1.25L PAN exemption bar.
 - `HarvestCandidate.buyTxnId` and `RealizedGainRow.buyTxnId` are `string` (paise-free ids); React/table keys MUST include `buyTxnId`/`sellTxnId` to prevent same-day FIFO lot collisions.
 - Tax `refDate` is set post-mount in client state for hydration safety (never during render); brought-forward STCL/LTCL losses live in `localStorage` under `my_finance_tax_bf_losses_v1` (zero SQL).

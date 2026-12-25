@@ -1,5 +1,34 @@
 # Progress Log (fresh — history in docs/progress-archive.md)
 
+## Ledger Calendar Visual Craft Audit — [x] VERIFIED, committed
+Applied Deft audit fixes #1–#6 + screenshot polish to components/LedgerCalendar.tsx
+ONLY (+ docs/DESIGN_MASTER.md §1 expense token red-400 → rose-400).
+- #1 contrast: summary-strip meta text-slate-500 → text-slate-400.
+- #2 canonical expense token: PostingLines text-red-400 → text-rose-400;
+  DESIGN_MASTER §1 aligned to rose-400.
+- #3 badges: KIND_BADGE_CLS transfer purple → blue ramp, refund teal →
+  emerald ramp (approved ramps only).
+- #4 type floor: ⇄ pill text-[10px] → text-[11px]; cell subtotals
+  text-[11px] → text-xs.
+- #5 ghost tier: out-of-month day number text-slate-600 → text-slate-300
+  (cell opacity-40 is the single dimming mechanism).
+- #6 weekday headers: text-[11px] uppercase tracking-wide text-slate-400.
+- Screenshot polish: today = tight circular badge (w-6 h-6 rounded-full
+  bg-blue-500 text-white); cell re-anchored (day + ⇄ pill top row via
+  flex justify-between, income/expense subtotals mt-auto bottom-right);
+  day-detail formatINR + PostingLines system-leg hiding were already in
+  place — verified, no change needed.
+- lib/ledgerCalendar.ts, app/page.tsx, /dad, /lite, WealthTrajectory,
+  FutureSimulator, CSV import untouched; zero new packages.
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems (≤ 19 baseline,
+  0 hits on LedgerCalendar.tsx); `npm run build` exit 0, all 15 routes.
+- Owner browser verification PASSED on `/` (LedgerCalendar.tsx looks clean).
+- Committed as `polish(ledger): refine calendar typography, color tokens
+  and cell layout` — staged ONLY components/LedgerCalendar.tsx,
+  docs/DESIGN_MASTER.md, progress.md, AGENTS.md. AGENTS.md gained the
+  rose-400 canonical-token gotcha (cursor/aria-pressed/glyph rule already
+  present).
+
 ## Ledger Calendar Pass 2 + 3 — [x] VERIFIED, committed
 Owner browser verification PASSED on `/` (Ledger Calendar View: month nav,
 day cells with In/Out + transfer pills, today ring; day-detail panel; and the

@@ -15,7 +15,7 @@ Scope: owner pages only (`/`, `/reports`, `/settings`, `/login`). Never applies 
 | Muted text | slate-400/gray-400 | secondary labels, axis ticks |
 | Primary text | gray-100/white | values, headings |
 | Income / positive | emerald-400 | semantic |
-| Expense / negative | red-400 | semantic |
+| Expense / negative | rose-400 | semantic |
 | Warning / projected | amber-400 | semantic |
 | Info / active focus | blue-400 (ring-2) | selection, active KPI |
 | Chart line — liquid/net | existing `COLORS` constants per chart | keep |
