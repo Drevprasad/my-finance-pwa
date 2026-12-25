@@ -433,3 +433,7 @@ added. NOTE (VERIFIED): no `mfapi.in` source exists anywhere in the codebase
 (repo-wide grep: 0 hits) — MF prev_close is guaranteed by the refresh-route
 roll-forward of the stored NAV when the AMFI feed date advances; the commit
 message keeps the owner's wording per instruction.
+
+HoldingsDetailTable polish (VERIFIED in browser on /investments/holdings, owner-confirmed): sticky opaque
+thead/tfoot inside a max-h scroll wrapper, border-separate with td-level hairlines, rotating sort chevron
+with hover affordance, and blue first-child accent on clubbed child rows; tsc clean, lint 19/0-on-file.

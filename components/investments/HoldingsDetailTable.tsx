@@ -335,7 +335,7 @@ function SortHeader({
   /** Left-align the header (used by the Instrument column). */
   left?: boolean;
 }) {
-  const cls = `pb-2 pr-3 font-medium ${left ? 'text-left' : 'text-right'}${hideClass ?? ''}`;
+  const cls = `sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 font-medium ${left ? 'text-left' : 'text-right'}${hideClass ?? ''}`;
 
   return (
     <th className={cls} aria-sort={active ? (desc ? 'descending' : 'ascending') : 'none'}>
@@ -343,11 +343,16 @@ function SortHeader({
         type="button"
         title={title}
         onClick={() => onSort(col)}
-        className="cursor-pointer rounded text-xs font-medium text-slate-400 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+        className="group cursor-pointer rounded text-xs font-medium text-slate-400 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
       >
         {label}
-        <span className="ml-1 tabular" aria-hidden="true">
-          {active ? (desc ? '\u25be' : '\u25b4') : '\u00a0'}
+        <span
+          className={`ml-1 inline-block transition-transform duration-200${
+            active ? '' : ' opacity-0 group-hover:opacity-40'
+          }${active && !desc ? ' rotate-180' : ''}`}
+          aria-hidden="true"
+        >
+          {'\u25be'}
         </span>
       </button>
     </th>
@@ -445,7 +450,7 @@ function FlatRow({
   const day = rowDayChangeOf(row);
   const ticker = row.asset_class === 'stock' ? tickerOf(row.symbol) : null;
   return (
-    <tr className="border-t border-slate-800/70 transition-colors hover:bg-slate-800/40">
+    <tr className="[&>td]:border-t [&>td]:border-slate-800/70 transition-colors hover:bg-slate-800/40">
       <td className="py-3 pr-3 align-top">
         <div className="flex flex-wrap items-center gap-x-2">
           <NameCell row={row} />
@@ -535,7 +540,7 @@ function GroupRow({
         }}
         tabIndex={0}
         aria-expanded={expanded}
-        className={`cursor-pointer border-t border-slate-800/70 transition-colors hover:bg-slate-800/40 focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+        className={`cursor-pointer [&>td]:border-t [&>td]:border-slate-800/70 transition-colors hover:bg-slate-800/40 focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
           expanded ? 'bg-slate-800/40' : ''
         }`}
       >
@@ -630,7 +635,7 @@ function ChildRow({
   const fig = figuresOf(row, tabTotalMarket);
   const day = rowDayChangeOf(row);
   return (
-    <tr className="border-t border-slate-800/70 border-l-2 border-l-blue-500/40 bg-slate-900/60">
+    <tr className="[&>td]:border-t [&>td]:border-slate-800/70 [&>td:first-child]:border-l-2 [&>td:first-child]:border-l-blue-500/40 bg-slate-900/60">
       <td className="py-2.5 pl-7 pr-3 align-top">
         {isFamilyView ? (
           <div className="flex flex-wrap items-center gap-x-2">
@@ -908,8 +913,8 @@ export default function HoldingsDetailTable({
 
   return (
     <div className="min-w-0">
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto max-h-[calc(100vh-260px)] overflow-y-auto">
+        <table className="w-full border-separate border-spacing-0 text-sm">
           <thead>
             <tr className="text-left text-xs text-slate-400">
               <SortHeader
@@ -921,8 +926,8 @@ export default function HoldingsDetailTable({
                 onSort={changeSort}
                 left
               />
-              <th className="pb-2 pr-3 text-right font-medium hidden sm:table-cell">Qty</th>
-              <th className="pb-2 pr-3 text-right font-medium hidden lg:table-cell">Avg. cost</th>
+              <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden sm:table-cell">Qty</th>
+              <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden lg:table-cell">Avg. cost</th>
               <SortHeader
                 col="dayChange"
                 label="1D change"
@@ -931,7 +936,7 @@ export default function HoldingsDetailTable({
                 desc={sort?.desc ?? true}
                 onSort={changeSort}
               />
-              <th className="pb-2 pr-3 text-right font-medium hidden md:table-cell">LTP</th>
+              <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden md:table-cell">LTP</th>
               <SortHeader
                 col="invested"
                 label="Invested"
@@ -977,7 +982,7 @@ export default function HoldingsDetailTable({
                 hideClass=" hidden xl:table-cell"
               />
               {onMutated ? (
-                <th className="w-12 pb-2 pr-1 font-medium" aria-label="Row actions" />
+                <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 w-12 pb-2 pr-1 font-medium" aria-label="Row actions" />
               ) : null}
             </tr>
           </thead>
@@ -1016,31 +1021,31 @@ export default function HoldingsDetailTable({
           </tbody>
           <tfoot>
             <tr className="text-gray-100">
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-sm font-semibold">
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-sm font-semibold">
                 Total
               </td>
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden sm:table-cell" />
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden lg:table-cell" />
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular" />
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden md:table-cell" />
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden md:table-cell">
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden sm:table-cell" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden lg:table-cell" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden md:table-cell" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden md:table-cell">
                 {formatINR(invested)}
               </td>
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular font-semibold">
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular font-semibold">
                 {formatINR(market)}
               </td>
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden sm:table-cell text-slate-400">
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden sm:table-cell text-slate-400">
                 {tabTotalMarket > 0 ? '100.0%' : '—'}
               </td>
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden sm:table-cell">
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden sm:table-cell">
                 <span className={pnlTone(pnl)}>{formatINRSigned(pnl)}</span>
                 {totalPct !== null ? (
                   <span className={`ml-1.5 ${PILL_CLS} ${pnlPillCls(pnl)}`}>{totalPct}</span>
                 ) : null}
               </td>
-              <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 text-right hidden xl:table-cell" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 text-right hidden xl:table-cell" />
               {onMutated ? (
-                <td className="sticky bottom-0 border-t border-slate-700/80 bg-gray-900 py-3 pr-1" />
+                <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-1" />
               ) : null}
             </tr>
           </tfoot>
