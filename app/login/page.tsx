@@ -25,7 +25,7 @@ export default function Login() {
   return (
     <div className="flex min-h-dvh items-center justify-center bg-gray-900 px-4 py-10 text-gray-100">
       <div className="w-full max-w-sm">
-        <h1 className="mb-1 text-2xl font-bold text-white">My Finance</h1>
+        <h1 className="mb-1 text-2xl font-semibold text-white">My Finance</h1>
         <p className="mb-6 text-sm text-gray-400">Sign in to your ledger.</p>
 
         <Card>
@@ -45,7 +45,7 @@ export default function Login() {
           </form>
         </Card>
 
-        <p className="mt-4 text-xs leading-relaxed text-gray-500">
+        <p className="mt-4 text-xs leading-relaxed text-gray-400">
           There is no sign-up here on purpose. Create your single user in Supabase →
           Authentication → Users → “Add user”, then sign in. Every table is protected by
           row-level security scoped to that user.

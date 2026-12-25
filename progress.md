@@ -473,3 +473,18 @@ title="Edit transaction"; P2 title tooltip on truncated posting account names; P
 text-[10px]→text-xs. Final polish: today pill hugs content (inline-flex w-fit); day-detail subheader uses exact
 formatINR (compact kept in grid cells); PostingLines hides the balancing system leg (fallback to all postings).
 Gates: tsc clean; lint 19 problems, 0 on LedgerCalendar.tsx; build succeeded.
+
+## Module #1 Shell & Auth + ui.tsx Design Audit — [x] VERIFIED, committed
+Branch polish/shell-auth. Applied approved Deft findings P1-1…P2-5:
+P1-1 cursor-pointer added to shared btn primitive (components/ui.tsx);
+P1-2 focus:ring-2 ring-blue-400/60 added to inputCls (components/ui.tsx);
+P2-3 emoji nav icons 🏠📊⚙️👨📥📈 → inline monochrome stroke SVGs (w-4 h-4,
+currentColor, aria-hidden) in components/AppShell.tsx (all 4 render sites);
+P2-4 text-gray-500 → text-gray-400 on Field hint (ui.tsx) + /login footer;
+P2-5 shell/page titles font-bold → font-semibold (AppShell.tsx ×2, /login h1);
+brand mark weight kept bold. Card bg, /dad, /lite untouched.
+Gates: npx tsc --noEmit clean; npm run lint 19 problems (13 errors, 6 warnings)
+= baseline, 0 hits on touched files; npm run build succeeded.
+Browser check by owner on polish/shell-auth PASSED (nav bar, buttons, /login).
+Committed `polish(shell): add monochrome nav icons, btn cursor and input focus ring`
+and merged to main; branch deleted.

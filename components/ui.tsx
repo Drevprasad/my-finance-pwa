@@ -36,7 +36,7 @@ const VARIANTS: Record<Variant, string> = {
 
 /** min-h-11 = 44px touch target. */
 export function btn(variant: Variant = 'primary', extra = ''): string {
-  return `inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${extra}`;
+  return `inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${extra}`;
 }
 
 export function Banner({ kind, children }: { kind: 'info' | 'error' | 'success'; children: ReactNode }) {
@@ -59,10 +59,10 @@ export function Field({
     <div className={`min-w-0 ${className}`}>
       <label htmlFor={htmlFor} className="mb-1 block text-xs font-medium text-gray-400">{label}</label>
       {children}
-      {hint ? <p className="mt-1 text-[11px] text-gray-500">{hint}</p> : null}
+      {hint ? <p className="mt-1 text-[11px] text-gray-400">{hint}</p> : null}
     </div>
   );
 }
 
 export const inputCls =
-  'w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-white placeholder:text-gray-500 focus:border-blue-500 focus:outline-none';
+  'w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-white placeholder:text-gray-500 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60';

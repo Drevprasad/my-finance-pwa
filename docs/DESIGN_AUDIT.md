@@ -8,7 +8,7 @@
 
 | # | Module | Key Files | Suggested Deft Skill(s) | Status | Notes |
 |---|--------|-----------|------------------------|--------|-------|
-| 1 | Shell & Auth (nav, layout, login gate) | `app/layout.tsx`, `app/login/page.tsx`, `components/AppShell.tsx`, `components/AuthGate.tsx` | `swiss-design`, `audit-ai-design-slop` | [ ] PENDING | Global chrome — affects every page; audit nav shell + login first for shared wins |
+| 1 | Shell & Auth (nav, layout, login gate) | `app/layout.tsx`, `app/login/page.tsx`, `components/AppShell.tsx`, `components/AuthGate.tsx` | `swiss-design`, `audit-ai-design-slop` | [x] DONE | `ui.tsx`: btn `cursor-pointer`, inputCls focus ring, hint/footer gray-400 contrast; `AppShell.tsx`: monochrome SVG nav icons + semibold titles; `/login` semibold title. Owner browser-verified |
 | 2 | Core Ledger (home) | `app/page.tsx`, `app/ledger-query.ts`, `components/AccountCards.tsx`, `components/EditTxnModal.tsx`, `components/DeleteAccountDialog.tsx`, `components/CategoryCombobox.tsx` | `table-behaviors`, `accessibility-audit` | [ ] PENDING | Txn list/search + edit/delete modals & combobox (form a11y focus) |
 | 2b | Ledger Calendar | `components/LedgerCalendar.tsx` | `audit-ai-design-slop`, `swiss-design`, `visual-design-foundations` | [x] DONE | `LedgerCalendar.tsx` audited (skills run: `audit-ai-design-slop`, `swiss-design`, `visual-design-foundations`) |
 | 3 | Reports | `app/reports/page.tsx`, `components/ReportFilters.tsx`, `components/reports/SnapshotStrip.tsx`, `PeriodKpiRow.tsx`, `CashflowCombo.tsx`, `SpendingBreakdown.tsx`, `SpendingDonutBackup.tsx`, `SpendingPace.tsx` | `swiss-design`, `visual-design-foundations` | [ ] PENDING | KPI strips, charts, filter bar; dashboard composition |

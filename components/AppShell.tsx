@@ -5,15 +5,33 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { getSupabase } from '@/lib/supabase';
 
+const ICON = {
+  viewBox: '0 0 24 24',
+  className: 'w-4 h-4 shrink-0',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.75,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': 'true',
+} as const;
+
+const HomeIcon = (<svg {...ICON}><path d="M3 10.5 12 3l9 7.5" /><path d="M5 9.5V21h14V9.5" /></svg>);
+const ReportsIcon = (<svg {...ICON}><path d="M4 20h16" /><path d="M7 20v-6" /><path d="M12 20V8" /><path d="M17 20v-9" /></svg>);
+const SettingsIcon = (<svg {...ICON}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" /><path d="M2 14h4M10 8h4M18 16h4" /></svg>);
+const DadIcon = (<svg {...ICON}><circle cx="12" cy="7" r="4" /><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /></svg>);
+const ImportIcon = (<svg {...ICON}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></svg>);
+const InvestmentsIcon = (<svg {...ICON}><path d="M3 17l6-6 4 4 8-8" /><path d="M15 7h6v6" /></svg>);
+
 const BASE_TABS = [
-  { href: '/', label: 'Home', icon: '🏠' },
-  { href: '/reports', label: 'Reports', icon: '📊' },
-  { href: '/settings', label: 'Settings', icon: '⚙️' },
+  { href: '/', label: 'Home', icon: HomeIcon },
+  { href: '/reports', label: 'Reports', icon: ReportsIcon },
+  { href: '/settings', label: 'Settings', icon: SettingsIcon },
 ];
 
-const DAD_TAB = { href: '/dad', label: 'Dad', icon: '👨' };
-const IMPORT_TAB = { href: '/import', label: 'Import', icon: '📥' };
-const INVESTMENTS_TAB = { href: '/investments', label: 'Investments', icon: '📈' };
+const DAD_TAB = { href: '/dad', label: 'Dad', icon: DadIcon };
+const IMPORT_TAB = { href: '/import', label: 'Import', icon: ImportIcon };
+const INVESTMENTS_TAB = { href: '/investments', label: 'Investments', icon: InvestmentsIcon };
 
 export default function AppShell({
   title, subtitle, actions, children, wide = false, contentWidth = 'max-w-[1440px]',
@@ -81,7 +99,7 @@ export default function AppShell({
                         active ? 'bg-blue-600 text-white' : 'text-gray-400 hover:bg-gray-800/60 hover:text-white'
                       }`}
                     >
-                      <span aria-hidden>{t.icon}</span>
+                      {t.icon}
                       {t.label}
                     </Link>
                   </li>
@@ -100,7 +118,7 @@ export default function AppShell({
           <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-gray-900/95 backdrop-blur">
             <div className={`mx-auto flex w-full ${contentWidth} items-center justify-between gap-4 px-6 py-3.5`}>
               <div className="min-w-0">
-                <h1 className="truncate text-lg font-bold text-white sm:text-xl">{title}</h1>
+                <h1 className="truncate text-lg font-semibold text-white sm:text-xl">{title}</h1>
                 {subtitle ? <p className="truncate text-xs text-gray-400 sm:text-sm">{subtitle}</p> : null}
               </div>
               {actions ? <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div> : null}
@@ -129,7 +147,7 @@ export default function AppShell({
                       active ? 'text-blue-400' : 'text-gray-400'
                     }`}
                   >
-                    <span aria-hidden className="text-lg leading-none">{t.icon}</span>
+                    {t.icon}
                     {t.label}
                   </Link>
                 </li>
@@ -148,7 +166,7 @@ export default function AppShell({
           wide ? 'px-6' : 'mx-auto max-w-6xl px-4 sm:px-6'
         }`}>
           <div className="min-w-0">
-            <h1 className="truncate text-lg font-bold text-white sm:text-xl">{title}</h1>
+            <h1 className="truncate text-lg font-semibold text-white sm:text-xl">{title}</h1>
             {subtitle ? <p className="truncate text-xs text-gray-400 sm:text-sm">{subtitle}</p> : null}
           </div>
 
@@ -165,7 +183,7 @@ export default function AppShell({
                         active ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                       }`}
                     >
-                      <span aria-hidden>{t.icon}</span>
+                      {t.icon}
                       {t.label}
                     </Link>
                   </li>
@@ -200,7 +218,7 @@ export default function AppShell({
                     active ? 'text-blue-400' : 'text-gray-400'
                   }`}
                 >
-                  <span aria-hidden className="text-lg leading-none">{t.icon}</span>
+                  {t.icon}
                   {t.label}
                 </Link>
               </li>
