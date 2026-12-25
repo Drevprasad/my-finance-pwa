@@ -49,6 +49,21 @@ export interface AmfiNav {
   navMinor: number;
   /** YYYY-MM-DD from the feed's date column, or null when absent. */
   date: string | null;
+  /** AMFI scheme code (first feed column, e.g. "119551"), or null when absent.
+   * Used as the mfapi.in `/mf/{schemeCode}` lookup key for true prior-day NAVs. */
+  schemeCode: string | null;
+}
+
+/**
+ * NAV string -> integer paise, ROUNDED to the nearest paisa (NOT truncated).
+ * AMFI/mfapi NAVs carry 4 decimals ("96.4192"); truncation via
+ * `parseMoneyToMinor` loses up to ₹0.01 and skews 1-Day deltas. Returns null
+ * for anything non-numeric, non-finite, or ≤ 0.
+ */
+export function navStringToMinor(navRaw: string): number | null {
+  const n = Number(navRaw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n * 100);
 }
 
 export interface YahooQuote {
@@ -126,15 +141,13 @@ export function parseAmfiNav(text: string): Map<string, AmfiNav> {
     }
     if (navRaw === null) continue;
 
-    let navMinor: number;
-    try {
-      navMinor = parseMoneyToMinor(navRaw);
-    } catch {
-      continue;
-    }
-    if (navMinor <= 0) continue;
+    const navMinor = navStringToMinor(navRaw);
+    if (navMinor === null) continue;
 
     const date = normaliseDate(rest.find((f) => normaliseDate(f) !== null) ?? null);
+    // Documented layout: rest = [schemeCode, schemeName, NAV, Date?]; best-effort
+    // scheme code for the mfapi.in lookup (null on malformed lines).
+    const schemeCode = rest.length > 0 ? rest[0].trim() || null : null;
 
     for (const isin of isins) {
       const key = isin.toUpperCase();
@@ -142,7 +155,7 @@ export function parseAmfiNav(text: string): Map<string, AmfiNav> {
       // entry with the newer date when both carry one.
       const prev = out.get(key);
       if (prev === undefined || (date !== null && (prev.date === null || date > prev.date))) {
-        out.set(key, { isin: key, navMinor, date });
+        out.set(key, { isin: key, navMinor, date, schemeCode });
       }
     }
   }
@@ -162,6 +175,75 @@ export async function fetchAmfiNav(): Promise<{ nav: Map<string, AmfiNav>; asOf:
     if (entry.date !== null && (asOf === null || entry.date > asOf)) asOf = entry.date;
   }
   return { nav, asOf };
+}
+
+// ---------------------------------------------------------------------------
+// mfapi.in — true prior-session NAV per scheme (Phase 8).
+// ---------------------------------------------------------------------------
+
+/** Community AMFI mirror; scheme code comes from the NAVAll.txt first column. */
+export const MFAPI_BASE_URL = 'https://api.mfapi.in';
+/** Hard cap per scheme request so one slow scheme cannot stall the refresh. */
+const MFAPI_TIMEOUT_MS = 5000;
+
+export interface MfApiNav {
+  /** Latest NAV, rounded to the nearest paisa. */
+  navMinor: number;
+  /** YYYY-MM-DD of the latest NAV, or null when the feed date is unreadable. */
+  date: string | null;
+  /** True PRIOR trading day's NAV (data[1]), rounded — or null when absent. */
+  prevNavMinor: number | null;
+  prevDate: string | null;
+  /**
+   * Dated sessions, NEWEST FIRST (feed order), top 3, each `{ date, navMinor }`
+   * with an ISO date. Lets the caller pick the latest session across the AMFI
+   * feed (NAVAll.txt may run 1 day AHEAD of this mirror) and find the newest
+   * entry strictly older than that date. Entries with an unparseable NAV are
+   * skipped; `entries[0]` always equals `{ date, navMinor }` of data[0].
+   */
+  entries: { date: string | null; navMinor: number }[];
+}
+
+/**
+ * Latest + true prior-session NAV for one scheme from mfapi.in
+ * (`GET /mf/{schemeCode}`, `data[0]` = latest, `data[1]` = prior session).
+ * Returns `null` on ANY problem (network, timeout, HTTP, bad payload) so the
+ * caller falls back to the NAVAll.txt feed — this helper never throws.
+ */
+export async function fetchMfApiLatestAndPrev(schemeCode: string): Promise<MfApiNav | null> {
+  const code = schemeCode.trim();
+  if (!code) return null;
+  try {
+    const res = await fetch(`${MFAPI_BASE_URL}/mf/${encodeURIComponent(code)}`, {
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(MFAPI_TIMEOUT_MS),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { data?: { date?: unknown; nav?: unknown }[] };
+    const rows = Array.isArray(json.data) ? json.data : [];
+    if (rows.length === 0) return null;
+    const navMinor = navStringToMinor(String(rows[0].nav ?? ''));
+    if (navMinor === null) return null;
+    const prev = rows.length >= 2 ? rows[1] : null;
+    // Dated top-3 sessions (newest first) for the AMFI/mfapi date-aware merge.
+    const entries: { date: string | null; navMinor: number }[] = [];
+    for (const r of rows) {
+      const m = navStringToMinor(String(r.nav ?? ''));
+      if (m === null) continue;
+      entries.push({ date: normaliseDate(r.date == null ? null : String(r.date)), navMinor: m });
+      if (entries.length >= 3) break;
+    }
+    return {
+      navMinor,
+      date: normaliseDate(rows[0].date == null ? null : String(rows[0].date)),
+      prevNavMinor: prev === null || prev === undefined ? null : navStringToMinor(String(prev.nav ?? '')),
+      prevDate: prev === null || prev === undefined ? null : normaliseDate(prev.date == null ? null : String(prev.date)),
+      entries,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

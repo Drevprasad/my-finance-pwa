@@ -331,6 +331,13 @@ Status: [x] DONE — owner browser check PASSED on `/investments` (1-Day Change
 Gate: owner browser verification PASSED — marked DONE and committed.
 
 ## In-progress (unverified, parked)
+- fix/mf-prev-close — MF true prev-session NAV (mfapi.in data[1]) + 4-decimal
+  NAV rounding (nearest paisa, not truncated): [~] BUILT (unverified) on branch
+  `fix/mf-prev-close` (tsc clean, lint 19 = baseline / 0 touched-file hits, build OK);
+  pending owner Refresh Prices check; uncommitted. NOTE: supersedes the old
+  "no mfapi.in source exists" note in Completed phases below — mfapi.in is now a
+  real source in `lib/investments/livePrices.ts` (`fetchMfApiLatestAndPrev`) with
+  NAVAll.txt roll-forward as the graceful fallback.
 - Phase 7B-1 Part B — .csv UI wiring (HoldingsUpload only): [~] BUILT
   (unverified); browser upload NOT run.
 - Phase 5 — Symmetric Family Aggregation & Cash Isolation (5A+5B): [~] BUILT

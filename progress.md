@@ -558,3 +558,40 @@ Gates: npx tsc --noEmit clean (exit 0); npm run lint 19 problems (13 errors, 6 w
 Owner browser check on /investments PASSED. Committed
 `polish(investments): unify overview tokens, remove dead switcher and fix nav landmark`;
 merged to `main`; branch `polish/investments-overview` deleted; `git status --short` clean.
+
+## fix/mf-prev-close — MF prev_close truth + NAV rounding — [~] BUILT (unverified)
+Branch `fix/mf-prev-close` off `main` @ 30d177d (polish/investments-overview confirmed
+merged; working tree was clean). Two files touched, zero new deps, zero SQL/schema changes.
+1) lib/investments/livePrices.ts — `navStringToMinor()` added: NAV string → paise via
+   `Math.round(Number(navRaw)*100)` (96.4192 → 9642, was truncated to 9641); returns null
+   for non-numeric/non-finite/≤0. `parseAmfiNav` now rounds instead of `parseMoneyToMinor`
+   and captures `schemeCode` (feed column 1) on `AmfiNav`. NPS parser left untouched.
+2) livePrices.ts — `fetchMfApiLatestAndPrev(schemeCode)` added: GET mfapi.in/mf/{code},
+   5s `AbortSignal.timeout`, data[0]=latest + data[1]=TRUE prior session NAV, both rounded;
+   returns null on any failure (never throws) so callers fall back.
+3) app/api/holdings/refresh/route.ts — MF block: ISIN→schemeCode map deduped (clubbed folios
+   hit mfapi.in once), bounded concurrency 5 via mapLimit; preferred path writes true
+   `prev_close_minor` + latest `price_minor` (time guard: never downgrade a newer snapshot;
+   skip-write only when price AND prev are current, so a stale/missing prev still backfills;
+   no data[1] → roll-forward rule as before). Graceful fallback to the existing NAVAll.txt
+   path unchanged (rounding now applied inside it). price_source stays 'amfi' (mirror).
+Gates: npx tsc --noEmit exit 0; npm run lint 19 problems (13 errors, 6 warnings) = baseline,
+0 hits on the 2 touched files; npm run build exit 0. External read-only check of mfapi
+scheme 122639 (PPFC Direct Growth): 23-12-2026 96.3245 / 22-12-2026 96.2368 → prev rounds
+to 9624 (truncate would give 9623), 1D +8p = +0.1%. NOTE: owner expects prev=9632 /
+price=9564 (−0.7%) from Refresh Prices; live mfapi today shows latest 9632 — owner's
+expected pair likely reflects a different feed date; re-check after real refresh.
+NOT committed / NOT merged — owner verifies locally first.
+
+## fix/mf-prev-close — AMFI+mfapi date-aware merge (mfapi 1-day lag) — [~] BUILT (unverified)
+Same branch, same 2 files. `MfApiNav` now exposes `entries: {date, navMinor}[]`
+(newest first, top 3, ISO dates, unparseable NAVs skipped) alongside data[0]/data[1].
+Route merge: latest = newer of NAVAll.txt vs mfapi[0] by date; prev_close = newest
+mfapi entry strictly < latestDate (AMFI 24th 9564 + mfapi 23rd 9632 → prev 9632
+immediately; when mfapi catches up its data[1] is picked by the same rule).
+Never-downgrade guard, roll-forward fallback, skip-write backfill logic and the
+api===null → NAVAll.txt fallback all preserved. Live-fed simulation (scheme 122639,
+AMFI 2026-12-24=9564 vs mfapi 23rd=9632/22nd=9624/21st=9642): latest 9564, prev 9632,
+−68p, −0.71% → toFixed(1) "-0.7%" — matches owner expectation.
+Gates: tsc clean; lint 19 (13e/6w) = baseline, 0 touched-file hits; build exit 0.
+NOT committed — owner verifies via local Refresh Prices.

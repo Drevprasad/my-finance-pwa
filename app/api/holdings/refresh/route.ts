@@ -38,12 +38,14 @@ import {
 } from '@/lib/investments/nseSymbols';
 import {
   fetchAmfiNav,
+  fetchMfApiLatestAndPrev,
   fetchNpsLatestNav,
   fetchNseEquitySymbols,
   fetchYahooQuote,
   mapLimit,
   normalizeSchemeName,
   searchNseSymbol,
+  type MfApiNav,
 } from '@/lib/investments/livePrices';
 
 export interface RefreshResult {
@@ -139,15 +141,38 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   // Row buckets are computed once at the end (see the tally below), so no branch
   // increments a counter here.
 
-  // --- Mutual funds: one AMFI fetch for the whole request ---------------------
+  // --- Mutual funds: one AMFI fetch + one mfapi.in fetch per held scheme -----
   const mfRows = rows.filter((r) => r.asset_class === 'mf');
   let amfiAsOf: string | null = null;
   if (mfRows.length > 0) {
     try {
       const { nav, asOf } = await fetchAmfiNav();
       amfiAsOf = asOf;
+
+      // ISIN -> AMFI scheme code (NAVAll.txt first column), DEDUPED so clubbed
+      // folios of one scheme only hit mfapi.in ONCE (bounded concurrency 5).
+      const codeByIsin = new Map<string, string>();
+      const distinctCodes: string[] = [];
+      const seenCodes = new Set<string>();
       for (const row of mfRows) {
-        const entry = nav.get(String(row.instrument_key).toUpperCase());
+        const isin = String(row.instrument_key).toUpperCase();
+        const code = nav.get(isin)?.schemeCode;
+        if (!code) continue;
+        const key = code.toUpperCase();
+        codeByIsin.set(isin, key);
+        if (!seenCodes.has(key)) {
+          seenCodes.add(key);
+          distinctCodes.push(key);
+        }
+      }
+      const mfApiByCode = new Map<string, MfApiNav | null>();
+      await mapLimit(distinctCodes, 5, async (code) => {
+        mfApiByCode.set(code, await fetchMfApiLatestAndPrev(code));
+      });
+
+      for (const row of mfRows) {
+        const isin = String(row.instrument_key).toUpperCase();
+        const entry = nav.get(isin);
         if (!entry) {
           unresolved.push({
             instrument_key: row.instrument_key,
@@ -157,6 +182,64 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           });
           continue;
         }
+        // Preferred path: merge mfapi.in with the AMFI snapshot so prev_close
+        // is the TRUE prior session even when one feed lags the other by a day
+        // (NAVAll.txt often runs 1 day ahead of the mfapi.in mirror).
+        const api = mfApiByCode.get(codeByIsin.get(isin) ?? '') ?? null;
+        if (api !== null) {
+          // Latest = newer of the two feeds by date (ties/unreadable → AMFI).
+          const amfiNewer = entry.date !== null && (api.date === null || entry.date > api.date);
+          const latestNav = amfiNewer ? entry.navMinor : api.navMinor;
+          const latestDate = amfiNewer ? entry.date : api.date;
+          // Prev close = newest mfapi session strictly older than latestDate.
+          // AMFI 24th + mfapi[0] 23rd → mfapi[0] becomes prev immediately;
+          // when mfapi catches up, its data[1] is chosen by the same rule.
+          let prevCloseMinor: number | null = null;
+          if (latestDate !== null) {
+            for (const e of api.entries) {
+              if (e.date !== null && e.date < latestDate) {
+                prevCloseMinor = e.navMinor;
+                break;
+              }
+            }
+          }
+          // Same time guard as every other feed: never downgrade a newer snapshot.
+          if (
+            row.price_as_of !== null &&
+            latestDate !== null &&
+            row.price_as_of > latestDate &&
+            row.price_minor !== null
+          ) {
+            continue;
+          }
+          const priceSame = row.price_minor === latestNav && row.price_as_of === latestDate;
+          // Skip the write only when BOTH the price and the true prev close are
+          // already current (a missing/stale prev close still backfills).
+          if (priceSame && (prevCloseMinor === null || row.prev_close_minor === prevCloseMinor)) {
+            continue;
+          }
+          const patch = touch(row);
+          if (prevCloseMinor !== null) {
+            patch.prev_close_minor = prevCloseMinor;
+          } else if (
+            row.price_as_of !== null &&
+            latestDate !== null &&
+            row.price_as_of < latestDate &&
+            row.price_minor !== null
+          ) {
+            // No older mfapi session exists: roll forward like the fallback path.
+            patch.prev_close_minor = row.price_minor;
+          }
+          if (!priceSame) {
+            patch.price_minor = latestNav;
+            patch.price_as_of = latestDate;
+            patch.price_source = 'amfi'; // both feeds are AMFI-sourced
+          }
+          continue;
+        }
+        // Graceful fallback: NAVAll.txt snapshot (rounding already applied in
+        // navStringToMinor) + roll price_minor -> prev_close_minor only when
+        // price_as_of strictly advances.
         const asOfDate = entry.date ?? row.price_as_of;
         if (row.price_minor === entry.navMinor && row.price_as_of === asOfDate) {
           continue;

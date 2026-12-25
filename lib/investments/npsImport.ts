@@ -11,10 +11,13 @@
  *     never double-counts contribution cost.
  *  2. Fetch existing `asset_class = 'nps'` holdings for `confirmedOwner`:
  *     - matched schemes (PFRDA scheme code -> scheme letter E/C/G -> normalized
- *       name; PRAN surfaced separately) get `units`, `price_minor`,
- *       `price_as_of`, `price_source: 'vr_snapshot'` and grow
+ *       name; PRAN surfaced separately) get `units` and grow
  *       `purchase_cost_minor` by ONLY the newly inserted 'buy' contribution
  *       amounts attributed to that scheme (via planNpsUpdates).
+ *     - `price_minor`/`price_as_of` move FORWARD ONLY: a CSV date newer than
+ *       the stored `price_as_of` applies the new NAV and rolls the stored
+ *       `price_minor` into `prev_close_minor` (same rule as the refresh
+ *       route); an older or undated CSV never downgrades a newer NAV.
  *     - unmatched schemes are inserted as new holdings from `schemeSummaries`,
  *       with the total NEW contribution apportioned by market-value weight
  *       (market values all zero -> the per-scheme attributed new cost).
@@ -49,6 +52,8 @@ interface NpsHoldingRecord {
   units: number;
   purchase_cost_minor: number | null;
   price_minor: number | null;
+  price_as_of: string | null;
+  prev_close_minor: number | null;
 }
 
 function normName(s: string): string {
@@ -83,7 +88,7 @@ async function fetchNpsHoldings(db: Db, owner: string): Promise<NpsHoldingRecord
     const { data, error } = await db
       .from('investment_holdings')
       .select(
-        'id, instrument_key, asset_class, name, symbol, folio, units, purchase_cost_minor, price_minor',
+        'id, instrument_key, asset_class, name, symbol, folio, units, purchase_cost_minor, price_minor, price_as_of, prev_close_minor',
       )
       .eq('portfolio_owner', owner)
       .eq('asset_class', 'nps')
@@ -162,17 +167,27 @@ export async function importNpsStatement(
       if (plan.matched_key !== null && plan.matched_name !== null) {
         const holding = byKey.get(plan.matched_key);
         if (holding) {
-          const { error } = await db
-            .from('investment_holdings')
-            .update({
-              units: plan.units ?? holding.units,
-              price_minor: plan.price_minor ?? holding.price_minor,
-              price_as_of: plan.price_as_of,
-              price_source: 'vr_snapshot',
-              purchase_cost_minor: (holding.purchase_cost_minor ?? 0) + plan.new_purchase_cost_minor,
-              updated_at: new Date().toISOString(),
-            })
-            .eq('id', holding.id);
+          const patch: Record<string, unknown> = {
+            units: plan.units ?? holding.units,
+            purchase_cost_minor: (holding.purchase_cost_minor ?? 0) + plan.new_purchase_cost_minor,
+            updated_at: new Date().toISOString(),
+          };
+          // Only move forward in time: apply the CSV NAV when its statement
+          // date strictly advances the stored price_as_of; never downgrade a
+          // newer NAV and never null the date for an undated statement.
+          const csvDate = plan.price_as_of;
+          const curDate = holding.price_as_of;
+          if (plan.price_minor !== null && (curDate === null || (csvDate !== null && csvDate > curDate))) {
+            // Roll the stored price forward as the previous close ONLY when
+            // the date strictly advanced (house rule, refresh route).
+            if (curDate !== null && csvDate !== null && curDate < csvDate && holding.price_minor !== null) {
+              patch.prev_close_minor = holding.price_minor;
+            }
+            patch.price_minor = plan.price_minor;
+            if (csvDate !== null) patch.price_as_of = csvDate;
+            patch.price_source = 'vr_snapshot';
+          }
+          const { error } = await db.from('investment_holdings').update(patch).eq('id', holding.id);
           if (error) throw new Error(error.message);
           holdingsUpdated += 1;
         }

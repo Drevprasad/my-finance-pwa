@@ -403,9 +403,14 @@ export function matchNpsHolding(
   const nps = holdings.filter((h) => h.asset_class === 'nps');
   if (nps.length === 0) return null;
 
-  // 1) PFRDA scheme code (SM008001) — the most stable identity.
+  // 1) PFRDA scheme code (SM008001) — the most stable identity; check both
+  // symbol and instrument_key so a seeded row is never duplicated.
   if (scheme.scheme_id) {
-    const byId = nps.find((h) => (h.symbol ?? '').toUpperCase() === scheme.scheme_id);
+    const byId = nps.find(
+      (h) =>
+        (h.symbol ?? '').toUpperCase() === scheme.scheme_id ||
+        h.instrument_key.toUpperCase() === scheme.scheme_id,
+    );
     if (byId) return byId;
   }
   // 2) Scheme letter E/C/G from the holding name/symbol.
