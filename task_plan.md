@@ -389,3 +389,21 @@ Status: [x] VERIFIED — owner browser check of /investments/benchmark PASSED
   bare names but every affectedItems list is order-preserving deduped.
 Gates: tsc exit 0; lint 19 (13e/6w) = baseline, 0 hits on touched files;
 build OK. Owner browser verification PASSED (zero console errors).
+
+## Active phase: SGB update flow (Sync API + Manual price API + SGBs-tab UI)
+**Status:** [~] BUILT (unverified) — tsc/lint/build clean
+Goal: dedicated SGB update flow — dev-only NSE sync route, manual price PATCH route,
+and SGBs-tab controls (Sync SGB (NSE) + Edit Price in dev; Update Price modal in prod).
+- [x] Phase 1: `app/api/holdings/sync-sgb/route.ts` (POST, nodejs runtime, dev-only 403
+  guard, execFile python 45s timeout, CDP-9222 hint on failure).
+- [x] Phase 2: `app/api/holdings/sgb-price/route.ts` (PATCH, bearer-JWT auth, validate
+  id/price/prev/date, INR→paise, update investment_holdings with price_source 'manual').
+  ⚠ KNOWN: deployed price_source CHECK likely rejects 'manual' (findings.md) — route
+  surfaces the DB error; schema widening requires owner approval (NOT done).
+- [x] Phase 3: NEW `components/investments/SgbUpdateControls.tsx` + wire into
+  HoldingsBrowser when activeAsset === 'sgb' (modal: row select if >1 row, LTP/prev/
+  date pre-filled; Escape/backdrop close; cursor-pointer + focus rings; SVG icons).
+- [x] Phase 4: gates — `npx tsc --noEmit`, `npm run lint` (baseline 24 problems per
+  AGENTS.md), `npm run build`. Mark [~] BUILT (unverified); owner browser check +
+  only-then [x] DONE.
+Next Step: owner browser check on /investments/holdings → SGBs tab; then owner may mark [x] DONE + commit.

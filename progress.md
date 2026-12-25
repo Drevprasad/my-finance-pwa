@@ -595,3 +595,25 @@ AMFI 2026-12-24=9564 vs mfapi 23rd=9632/22nd=9624/21st=9642): latest 9564, prev 
 −68p, −0.71% → toFixed(1) "-0.7%" — matches owner expectation.
 Gates: tsc clean; lint 19 (13e/6w) = baseline, 0 touched-file hits; build exit 0.
 NOT committed — owner verifies via local Refresh Prices.
+
+## 2026-12-27 — SGB update flow BUILT (unverified)
+- NEW app/api/holdings/sync-sgb/route.ts (POST, nodejs runtime): dev-only 403 guard;
+  execFile venv python scripts/sync_sgb.py --apply, 45s timeout; CDP-9222 hint; clear
+  errors for missing python/script. NOTE: sync_sgb.py does not exist yet in
+  ~/projects/portfolio-rebalancer (VERIFIED find 0 hits) — route fails with a clear
+  "Sync script not found" message until it is created there.
+- NEW app/api/holdings/sgb-price/route.ts (PATCH): bearer-JWT RLS-scoped client; validates
+  id/price_inr/prev_close_inr/price_as_of (ISO calendar-date round-trip check);
+  Math.round(val*100) → price_minor/prev_close_minor, price_source 'manual', updated_at.
+  ⚠ price_source CHECK ('vr_snapshot','amfi','yahoo','npsnav') in repo migrations does NOT
+  include 'manual' — deployed DB must be widened or Postgres will reject the update
+  (error surfaced to UI). Schema change deliberately NOT made (rules: ask first).
+- NEW components/investments/SgbUpdateControls.tsx: dev → "Sync SGB (NSE)" (spinner +
+  status banner, refetch on success) + "Edit Price"; prod → "Update Price". Modal:
+  portal, Escape (guarded by !busy), backdrop close, row select when >1 SGB row,
+  LTP/prev/date pre-filled, ui.tsx btn/Banner/Field/inputCls, cursor-pointer + focus rings.
+- EDIT components/investments/HoldingsBrowser.tsx: import + render SgbUpdateControls above
+  HoldingsDetailTable when activeAsset === 'sgb' (rows = classRows, onMutated = load).
+- Gates: `npx tsc --noEmit` clean; `npm run lint` 19 problems = baseline (0 on changed
+  files); `npm run build` exit 0 (both routes present as ƒ dynamic). NOT browser-tested;
+  no commit yet — awaiting owner verification.

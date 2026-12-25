@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card } from '@/components/ui';
 import HoldingsDetailTable, { shortDate } from '@/components/investments/HoldingsDetailTable';
+import SgbUpdateControls from '@/components/investments/SgbUpdateControls';
 import HoldingTxnModal from '@/components/investments/HoldingTxnModal';
 import HoldingTxnDrawer from '@/components/investments/HoldingTxnDrawer';
 import TxnUndoToast, { type TxnUndoPayload } from '@/components/investments/TxnUndoToast';
@@ -434,6 +435,12 @@ export default function HoldingsBrowser() {
                 className={`min-h-10 flex-1 min-w-40 rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm text-gray-200 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60`}
               />
             </div>
+
+            {activeAsset === 'sgb' ? (
+              <div className="mb-2">
+                <SgbUpdateControls rows={classRows} onMutated={load} />
+              </div>
+            ) : null}
 
             <HoldingsDetailTable
               key={`${owner}:${activeAsset}`}
