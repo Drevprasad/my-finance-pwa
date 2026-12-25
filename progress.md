@@ -1,5 +1,77 @@
 # Progress Log (fresh — history in docs/progress-archive.md)
 
+## Ledger Calendar Pass 2 + 3 — [x] VERIFIED, committed
+Owner browser verification PASSED on `/` (Ledger Calendar View: month nav,
+day cells with In/Out + transfer pills, today ring; day-detail panel; and the
+EditTxnModal opened from a calendar day). `npm run build` exit 0 (previously
+omitted from Pass 3 output; re-run clean, all routes as before).
+Committed as `feat(ledger): add calendar view and daily subtotals` —
+staged ONLY lib/ledgerCalendar.ts, components/LedgerCalendar.tsx,
+app/page.tsx + task_plan.md / progress.md / ROADMAP.md / AGENTS.md.
+`/dad`, `/lite`, WealthTrajectory.tsx, FutureSimulator.tsx and CSV import
+untouched.
+
+## Ledger Calendar Pass 3 — [~] BUILT (unverified), gates green, NOT committed
+Wires the Pass-2 engine into the ledger. Touched ONLY NEW
+components/LedgerCalendar.tsx + app/page.tsx. Engine untouched; zero new
+packages; zero SQL/schema changes; /dad, /lite untouched.
+- LedgerCalendar.tsx ('use client', pure presentation): props
+  `{ txns, today, loading, truncated }`; groupTxnsByDay → buildMonthGrid
+  (weekStartsOn=1) → summarizeMonthBuckets; month label via
+  `monthYearLabel(`${y}-${MM}-01`)` (lib/dates.ts takes an ISO string, NOT
+  (year, month) — first tsc run caught the parseYearMonth `{year;month}`
+  return shape too, fixed before gates).
+  - Day cells: min-h-10 buttons, out-of-month dimmed, In/Out formatINRCompact
+    lines, blue `⇄ N` transfer pill, today ring-blue-500 ring, selection
+    ring-blue-400 + bg-slate-800/60.
+  - Month summary strip (In/Out/Net formatINRSigned, transfers, active days,
+    txns) + amber truncated badge; day-detail panel lists the day's txns with
+    per-txn posting lines mirroring the PostingAmounts colour convention
+    (system slate-400 / negative red-400 / positive emerald-400).
+  - Callbacks onNavigate/onToday/onSelectDay — all month state lives in the
+    page; component fetches nothing.
+- app/page.tsx: `ledgerView` list|calendar toggle (aria-pressed, clears
+  selectedIds on switch); `calAnchor` + `calYearMonth` memo (anchor → today
+  via parseYearMonth); `stepCalMonth` clamps to the future via shiftAnchor +
+  today's month (same rule as stepPeriod); Today button resets calAnchor.
+  - `loadCalMonth` — separate month-scoped fetch (LEDGER_SELECT, voided +
+    opening excluded, firstIso…endOfMonthISO, `.range(0, 999)` with
+    CAL_MONTH_CAP=1000 ⇒ truncated), calReqSeq staleness guard mirroring
+    txnReqSeq/summaryReqSeq.
+  - Auto-load effect wraps `void loadCalMonth()` in setTimeout(…,0): the
+    direct call added a NEW react-hooks/set-state-in-effect error (20 problems
+    on first lint run); the timeout form matches the existing debounce effect
+    and drops back to baseline 19.
+  - Period summary / search / sort controls gated to `ledgerView === 'list'`.
+Gates (exact): `npx tsc --noEmit` exit 0, no output ✓; `npm run lint` → 19
+problems (13 errors, 6 warnings) = baseline ✓; eslint on the two touched files:
+0 hits in LedgerCalendar.tsx, page.tsx has only its 4 pre-existing
+set-state-in-effect hits (119/124/138/276, unchanged lines) ✓.
+HARD STOP: no commit. Owner browser check pending: month prev/next/Today
+(future clamp), day selection + detail panel, today ring, transfer pills,
+truncated badge, empty-month message.
+
+## Ledger Calendar Pass 2 — [~] BUILT (unverified), gates green, NOT committed
+NEW lib/ledgerCalendar.ts ONLY (pure TS engine, no UI yet).
+- Step 1 read-only checks (VERIFIED): lib/types.ts TxnRow/PostingRow/TxnKind;
+  lib/dates.ts addDaysISO/startOfMonthISO/endOfMonthISO/monthRange all pure UTC;
+  app/page.tsx lines 271–275 `getTxnAmount` = first posting with
+  `accounts?.type !== 'expense' && !== 'income'`, fallback `postings[0]`,
+  `Math.abs(... ?? 0)` — txnMagnitudeMinor mirrors it exactly (PostingAmounts
+  line ~973 uses the same isSystem predicate).
+- Exports: DayBucket / CalendarCell / MonthBucketSummary; txnMagnitudeMinor;
+  groupTxnsByDay (voided + opening skipped; transfer never touches
+  income/expense/net; netMinor recomputed after grouping); sortedDayBuckets;
+  buildMonthGrid (UTC getUTCDay on `${firstIso}T00:00:00Z`, weekStartsOn default
+  Monday, padded to 35/42 cells, bucket ?? null per cell); summarizeMonthBuckets
+  (strict `YYYY-MM` prefix); parseYearMonth (null-safe).
+- Hygiene: no argument-less `new Date()`, no local-tz reads; integer paise only;
+  local `pad` helper (lib/dates.ts does not export one). No new packages, no SQL.
+Gates (exact): `npx tsc --noEmit` exit 0 ✓; `npm run lint` → 19 problems
+(13 errors, 6 warnings) = baseline, grep → 0 hits on ledgerCalendar.ts ✓.
+HARD STOP: no app/page.tsx or UI edits, no commit. Next: Pass 3 UI wiring awaits
+owner "go".
+
 ## Refresh Timestamp pass — [~] BUILT (unverified), gates green, NOT committed
 Adds "Last Refreshed" captions wherever live data shows. Touched ONLY:
 NEW lib/investments/formatRefreshTime.ts, app/api/holdings/refresh/route.ts

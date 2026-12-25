@@ -1,5 +1,58 @@
 # Task Plan
 
+## Shipped phase: Ledger Calendar Pass 3 — Wire Ledger Calendar View & Daily Subtotals
+Status: [x] VERIFIED — owner browser check on `/` PASSED (Ledger Calendar
+View + day detail panel + EditTxnModal); `npm run build` exit 0. Committed as
+`feat(ledger): add calendar view and daily subtotals`. Touched ONLY: NEW
+`components/LedgerCalendar.tsx` + `app/page.tsx` edit. Engine
+`lib/ledgerCalendar.ts` (Pass 2) UNTOUCHED. Zero new npm packages; zero
+SQL/schema changes; /dad, /lite untouched.
+- [x] NEW `components/LedgerCalendar.tsx` ('use client', pure presentation —
+  NO fetching inside): props `{ txns, today, loading, truncated }`.
+  - All grouping via the engine: `groupTxnsByDay` → `buildMonthGrid`
+    (weekStartsOn=1) → `summarizeMonthBuckets`; `monthYearLabel(`${y}-${MM}-01`)
+    from lib/dates.ts (takes an ISO string, not y/m).
+  - Month grid: Mon–Sun header, 35/42 cells, out-of-month days dimmed; each
+    in-month day cell is a min-h-10+ button: day number, In `+₹` emerald /
+    Out `−₹` red `formatINRCompact` lines, blue transfer pill `⇄ N` when
+    transferCount > 0, today ringed with `ring-2 ring-blue-500`.
+  - Month summary strip: In / Out / Net (formatINRSigned) / transfers / active
+    days / txns; amber `truncated` badge ("first 1,000") when the page fetch
+    hit the cap.
+  - Day-detail panel (selected day): date header, In/Out/Net mini-stats,
+    transaction list with per-txn In/Out/transfer lines mirroring the
+    `PostingAmounts` colour convention (system legs slate-400, negative
+    red-400, positive emerald-400, `formatINRSigned`).
+  - `onNavigate(dir)` / `onToday` / `onSelectDay` callbacks — month state
+    lives in app/page.tsx; empty month shows a "no transactions" message.
+- [x] `app/page.tsx` wiring:
+  - `ledgerView: 'list' | 'calendar'` state; List/Calendar toggle buttons
+    (aria-pressed) in the Transactions header; switching view clears
+    `selectedIds`.
+  - `calAnchor: { year; month } | null` (null ⇒ derive from anchor/today via
+    `parseYearMonth`); `calYearMonth` memo; `stepCalMonth(dir)` via
+    `shiftAnchor('monthly', firstIso, dir)` with future-month clamp (never
+    beyond `today`'s month, same rule as `stepPeriod`); Today button resets
+    `calAnchor` to null.
+  - `loadCalMonth`: own month-scoped fetch (`LEDGER_SELECT`, voided +
+    `kind != 'opening'` excluded, txn_date between first-of-month and
+    `endOfMonthISO(from)`, txn_date desc, `.range(0, CAL_MONTH_CAP - 1)` with
+    `CAL_MONTH_CAP = 1000` ⇒ truncated flag); staleness guard via `calReqSeq`
+    ref (mirrors `txnReqSeq`/`summaryReqSeq`).
+  - Auto-load `useEffect` deferred by `setTimeout(…, 0)` so the loader's
+    setState is not synchronous in the effect body (avoids a NEW
+    `react-hooks/set-state-in-effect` hit; same pattern as the existing
+    debounce effect).
+  - Period summary (In/Out/Net), search input and sort controls gated to
+    `ledgerView === 'list'` — they don't apply to the month view.
+Gates (exact): `npx tsc --noEmit` → exit 0, no output ✓; `npm run lint` → 19
+problems (13 errors, 6 warnings) = baseline ✓; 0 hits on LedgerCalendar.tsx,
+page.tsx down to only its 4 pre-existing `react-hooks/set-state-in-effect`
+hits (119/124/138/276 — unchanged lines), no new hits on any line I touched ✓.
+Owner browser verification PASSED. Pass 2 (`lib/ledgerCalendar.ts`)
+[x] VERIFIED — exercised via the owner browser check of Pass 3; committed
+together with Pass 3 in `feat(ledger): add calendar view and daily subtotals`.
+
 ## Shipped phase: Item 3 Fix — Clubbed Stock XIRR & Exited Stocks in Tab XIRR
 Status: [x] VERIFIED — owner browser check PASSED (MF 8/8 1D change, Stocks
 76/76 incl. MCX/FCL clubbed XIRR, tab XIRR 14.7%, clean console).

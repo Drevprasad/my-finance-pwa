@@ -5,6 +5,7 @@ import AppShell from '@/components/AppShell';
 import Link from 'next/link';
 import EditTxnModal from '@/components/EditTxnModal';
 import AccountCards from '@/components/AccountCards';
+import LedgerCalendar from '@/components/LedgerCalendar';
 import type { CardSummary } from '@/lib/creditCard';
 import { Banner, CardTitle, Field, btn } from '@/components/ui';
 import {
@@ -18,6 +19,7 @@ import type {
   AccountRow, BalanceRow, CategoryRow, DashboardSummary, TxnRow,
 } from '@/lib/types';
 import { idsOrNull, rangesToPayload } from '@/lib/reportFilters';
+import { parseYearMonth } from '@/lib/ledgerCalendar';
 import { useToday } from '@/lib/use-today';
 
 const PAGE_SIZE = 100;
@@ -98,6 +100,14 @@ export default function Home() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+
+  // Calendar view: own month-scoped fetch (ledger rows are search/list scoped).
+  const [ledgerView, setLedgerView] = useState<'list' | 'calendar'>('list');
+  const [calAnchor, setCalAnchor] = useState<{ year: number; month: number } | null>(null);
+  const [calTxns, setCalTxns] = useState<TxnRow[]>([]);
+  const [calLoading, setCalLoading] = useState(false);
+  const [calTruncated, setCalTruncated] = useState(false);
+  const calReqSeq = useRef(0);
 
   // Request sequence counter: ignore stale (older/slower) responses.
   const txnReqSeq = useRef(0);
@@ -265,6 +275,69 @@ export default function Home() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  /* ---------------- Calendar view (month grid via lib/ledgerCalendar) ---------------- */
+
+  // Calendar month = explicit calendar anchor, else the list period anchor
+  // (daily/weekly/monthly/yearly), else the current month. Hydration-safe:
+  // only uses `today` from useToday().
+  const calYearMonth = useMemo(() => {
+    if (calAnchor) return calAnchor;
+    const fromAnchor = anchorIso ? parseYearMonth(anchorIso) : null;
+    if (fromAnchor) return fromAnchor;
+    return today ? parseYearMonth(today) : null;
+  }, [calAnchor, anchorIso, today]);
+
+  // One month of rows per fetch; exactly at the cap the month is truncated.
+  const CAL_MONTH_CAP = 1000;
+
+  const loadCalMonth = useCallback(async () => {
+    if (ledgerView !== 'calendar' || !calYearMonth) return;
+    const seq = ++calReqSeq.current;
+    setCalLoading(true);
+    const from = `${calYearMonth.year}-${String(calYearMonth.month).padStart(2, '0')}-01`;
+    const to = endOfMonthISO(from);
+    let q = supabase()
+      .from('transactions')
+      .select(LEDGER_SELECT)
+      .is('voided_at', null)
+      .neq('kind', 'opening')
+      .gte('txn_date', from)
+      .lte('txn_date', to)
+      .order('txn_date', { ascending: false })
+      .order('id', { ascending: false })
+      .range(0, CAL_MONTH_CAP - 1);
+    if (kindFilter !== 'all') q = q.eq('kind', kindFilter);
+    if (selectedAccountId !== null) q = q.eq('ledger_postings.account_id', selectedAccountId);
+    const { data, error } = await q;
+    if (seq !== calReqSeq.current) return; // a newer request superseded this one
+    setCalLoading(false);
+    if (error) {
+      setStatus({ kind: 'error', msg: `Calendar load failed: ${error.message}` });
+      setCalTxns([]);
+      setCalTruncated(false);
+      return;
+    }
+    const rows = (data ?? []) as unknown as TxnRow[];
+    setCalTxns(rows);
+    setCalTruncated(rows.length === CAL_MONTH_CAP);
+  }, [ledgerView, calYearMonth, kindFilter, selectedAccountId]);
+
+  useEffect(() => {
+    // Deferred by a timeout so the loader's setState calls don't fire
+    // synchronously inside the effect body (react-hooks/set-state-in-effect).
+    const id = window.setTimeout(() => { void loadCalMonth(); }, 0);
+    return () => window.clearTimeout(id);
+  }, [loadCalMonth]);
+
+  const stepCalMonth = useCallback((dir: 1 | -1) => {
+    if (!calYearMonth || !today) return;
+    const firstIso = `${calYearMonth.year}-${String(calYearMonth.month).padStart(2, '0')}-01`;
+    const next = shiftAnchor('monthly', firstIso, dir);
+    // Clamp: never step into a future month (same rule as stepPeriod).
+    if (next > today) return;
+    setCalAnchor(parseYearMonth(next));
+  }, [calYearMonth, today]);
 
   /* ---------------- Sorting (kind/account/search are applied server-side) ---------------- */
   const visibleTxns = useMemo(() => {
@@ -612,9 +685,26 @@ export default function Home() {
               {/* Header + Filter & Sort Controls */}
               <div className="flex flex-col gap-3 border-b border-gray-800 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-semibold text-gray-100 sm:text-lg">
-                    Transactions ({visibleTxns.length})
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <h2 className="text-base font-semibold text-gray-100 sm:text-lg">
+                      Transactions ({visibleTxns.length})
+                    </h2>
+                    <div className="flex rounded-lg border border-gray-700 bg-gray-900 p-0.5">
+                      {(['list', 'calendar'] as const).map(v => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => { setLedgerView(v); setSelectedIds([]); }}
+                          aria-pressed={ledgerView === v}
+                          className={`min-h-10 rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
+                            ledgerView === v ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
+                          }`}
+                        >
+                          {v}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   {selectedIds.length > 0 ? (
                     <button
                       type="button"
@@ -628,10 +718,18 @@ export default function Home() {
 
                 {/* Period summary (transfers excluded from In/Out) */}
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
-                  <span>In: <span className="tabular font-semibold text-emerald-300">{formatINR(periodTotals.income)}</span></span>
-                  <span>Out: <span className="tabular font-semibold text-red-300">{formatINR(periodTotals.expense)}</span></span>
-                  <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
-                  <span className="text-slate-400">for the selected period and account</span>
+                  {ledgerView === 'list' ? (
+                    <span>In: <span className="tabular font-semibold text-emerald-300">{formatINR(periodTotals.income)}</span></span>
+                  ) : null}
+                  {ledgerView === 'list' ? (
+                    <span>Out: <span className="tabular font-semibold text-red-300">{formatINR(periodTotals.expense)}</span></span>
+                  ) : null}
+                  {ledgerView === 'list' ? (
+                    <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
+                  ) : null}
+                  {ledgerView === 'list' ? (
+                    <span className="text-slate-400">for the selected period and account</span>
+                  ) : null}
                   {selectedAccountId !== null ? (
                     <button
                       type="button"
@@ -662,15 +760,18 @@ export default function Home() {
                     ))}
                   </div>
 
-                  <input
-                    type="search"
-                    placeholder="Search transactions..."
-                    value={searchQuery}
-                    onChange={e => setSearchQuery(e.target.value)}
-                    className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder:text-gray-400 sm:w-48"
-                  />
+                  {ledgerView === 'list' ? (
+                    <input
+                      type="search"
+                      placeholder="Search transactions..."
+                      value={searchQuery}
+                      onChange={e => setSearchQuery(e.target.value)}
+                      className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder:text-gray-400 sm:w-48"
+                    />
+                  ) : null}
 
-                  {/* Sort controls */}
+                  {/* Sort controls (list view only) */}
+                  {ledgerView === 'list' ? (
                   <div className="flex items-center gap-1.5">
                     <span className="text-xs text-gray-400">Sort:</span>
                     <select
@@ -693,11 +794,29 @@ export default function Home() {
                       {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                     </button>
                   </div>
+                  ) : null}
                 </div>
               </div>
 
               {isLoading ? (
                 <div className="p-8 text-center text-sm text-slate-400">Loading secure ledger…</div>
+              ) : ledgerView === 'calendar' ? (
+                calYearMonth ? (
+                  <LedgerCalendar
+                    year={calYearMonth.year}
+                    month={calYearMonth.month}
+                    txns={calTxns}
+                    today={today}
+                    loading={calLoading}
+                    truncated={calTruncated}
+                    onPrevMonth={() => stepCalMonth(-1)}
+                    onNextMonth={() => stepCalMonth(1)}
+                    onToday={() => setCalAnchor(null)}
+                    onEditTxn={setEditingTxn}
+                  />
+                ) : (
+                  <div className="p-8 text-center text-sm text-slate-400">Loading secure ledger…</div>
+                )
               ) : visibleTxns.length === 0 ? (
                 kindFilter === 'all' && !searchQuery.trim() && selectedAccountId === null && timeRange !== 'all' ? (
                   <div className="p-8 text-center text-sm text-slate-400">
