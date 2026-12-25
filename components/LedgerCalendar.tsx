@@ -21,7 +21,7 @@ const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 const navBtnCls =
-  'min-h-10 min-w-10 rounded-lg border border-gray-700 bg-gray-900 px-2 text-base font-bold text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+  'min-h-10 min-w-10 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2 text-base font-bold text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
 const KIND_BADGE_CLS: Record<TxnRow['kind'], string> = {
   income: 'bg-emerald-950/60 text-emerald-300',
@@ -38,9 +38,16 @@ const KIND_BADGE_CLS: Record<TxnRow['kind'], string> = {
 /** Mirrors the PostingAmounts convention in app/page.tsx: system legs muted,
     negative red, positive emerald, all amounts formatINRSigned (paise). */
 function PostingLines({ postings }: { postings: TxnRow['postings'] }) {
+  // Hide the balancing system leg ("Expense"/"Income" type accounts) so each row
+  // shows only real bank/card accounts; if nothing matches, fall back to all
+  // postings (keeps both transfer legs visible).
+  const real = postings.filter(
+    p => p.accounts?.type !== 'income' && p.accounts?.type !== 'expense',
+  );
+  const lines = real.length > 0 ? real : postings;
   return (
     <div className="space-y-0.5">
-      {postings.map(p => {
+      {lines.map(p => {
         const isSystem = p.accounts?.type === 'expense' || p.accounts?.type === 'income';
         const cls = isSystem
           ? 'text-slate-400'
@@ -49,7 +56,10 @@ function PostingLines({ postings }: { postings: TxnRow['postings'] }) {
             : 'text-emerald-400';
         return (
           <div key={p.id} className="flex items-baseline justify-between gap-3">
-            <span className="min-w-0 truncate text-xs text-gray-400">
+            <span
+              className="min-w-0 truncate text-xs text-gray-400"
+              title={p.accounts?.name ?? undefined}
+            >
               {p.accounts?.name ?? '—'}
             </span>
             <span className={`tabular shrink-0 text-xs font-medium ${cls}`}>
@@ -142,7 +152,7 @@ export default function LedgerCalendar({
             <button
               type="button"
               onClick={onToday}
-              className="min-h-10 shrink-0 rounded-lg px-2 text-xs font-semibold text-blue-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+              className="min-h-10 shrink-0 cursor-pointer rounded-lg px-2 text-xs font-semibold text-blue-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
             >
               Today
             </button>
@@ -211,12 +221,13 @@ export default function LedgerCalendar({
               disabled={!cell.inMonth}
               onClick={() => setSelectedDate(cell.date)}
               aria-label={`${longDateLabel(cell.date)}${bucket ? `, ${bucket.txns.length} transactions` : ', no transactions'}`}
-              className={`flex min-h-[84px] flex-col gap-0.5 rounded-lg border p-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${cls}`}
+              aria-pressed={isSelected}
+              className={`flex min-h-[84px] cursor-pointer flex-col gap-0.5 rounded-lg border p-1.5 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${cls}`}
             >
               <span
                 className={`text-xs font-semibold ${
                   isToday
-                    ? 'rounded-full bg-blue-500/15 px-1.5 text-blue-300 ring-1 ring-blue-500/40'
+                    ? 'inline-flex w-fit items-center rounded-full bg-blue-500/15 px-1.5 text-blue-300 ring-1 ring-blue-500/40'
                     : cell.inMonth
                       ? 'text-gray-300'
                       : 'text-slate-600'
@@ -262,10 +273,10 @@ export default function LedgerCalendar({
                 {selectedBucket.txns.length} transaction
                 {selectedBucket.txns.length === 1 ? '' : 's'}
                 {selectedBucket.incomeMinor > 0
-                  ? ` · +${formatINRCompact(selectedBucket.incomeMinor)} in`
+                  ? ` · +${formatINR(selectedBucket.incomeMinor)} in`
                   : ''}
                 {selectedBucket.expenseMinor > 0
-                  ? ` · -${formatINRCompact(selectedBucket.expenseMinor)} out`
+                  ? ` · -${formatINR(selectedBucket.expenseMinor)} out`
                   : ''}
                 {selectedBucket.transferCount > 0
                   ? ` · ${selectedBucket.transferCount} transfer${selectedBucket.transferCount === 1 ? '' : 's'}`
@@ -276,7 +287,7 @@ export default function LedgerCalendar({
               type="button"
               onClick={() => setSelectedDate(null)}
               aria-label="Close day detail"
-              className="min-h-10 min-w-10 rounded-lg text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+              className="min-h-10 min-w-10 cursor-pointer rounded-lg text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
             >
               ×
             </button>
@@ -292,7 +303,7 @@ export default function LedgerCalendar({
                         {t.payee || '—'}
                       </span>
                       <span
-                        className={`shrink-0 rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-semibold capitalize ${KIND_BADGE_CLS[t.kind]}`}
+                        className={`shrink-0 rounded-full bg-gray-900 px-1.5 py-0.5 text-xs font-semibold capitalize ${KIND_BADGE_CLS[t.kind]}`}
                       >
                         {t.kind}
                       </span>
@@ -310,9 +321,10 @@ export default function LedgerCalendar({
                     type="button"
                     onClick={() => onEditTxn(t)}
                     aria-label="Edit transaction"
-                    className="min-h-10 min-w-10 shrink-0 rounded text-gray-400 hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                    title="Edit transaction"
+                    className="min-h-10 min-w-10 shrink-0 cursor-pointer rounded text-gray-400 hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                   >
-                    ✏️
+                    ✎
                   </button>
                 </li>
               ))}

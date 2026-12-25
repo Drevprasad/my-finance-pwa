@@ -437,3 +437,10 @@ message keeps the owner's wording per instruction.
 HoldingsDetailTable polish (VERIFIED in browser on /investments/holdings, owner-confirmed): sticky opaque
 thead/tfoot inside a max-h scroll wrapper, border-separate with td-level hairlines, rotating sort chevron
 with hover affordance, and blue first-child accent on clubbed child rows; tsc clean, lint 19/0-on-file.
+
+LedgerCalendar anti-slop audit fixes ([x] VERIFIED, owner-confirmed): P1 cursor-pointer on
+nav/Today/day-cell/close/edit buttons; P1 aria-pressed={isSelected} on day cells; P2 edit ✏️ → ✎ glyph with
+title="Edit transaction"; P2 title tooltip on truncated posting account names; P2 kind badge rounded→rounded-full,
+text-[10px]→text-xs. Final polish: today pill hugs content (inline-flex w-fit); day-detail subheader uses exact
+formatINR (compact kept in grid cells); PostingLines hides the balancing system leg (fallback to all postings).
+Gates: tsc clean; lint 19 problems, 0 on LedgerCalendar.tsx; build succeeded.
