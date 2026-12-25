@@ -77,7 +77,6 @@ export default function InvestmentsSubNav({
 
   return (
     <nav
-      role="group"
       aria-label="Investment sections"
       className="flex flex-wrap items-center justify-between gap-3"
     >

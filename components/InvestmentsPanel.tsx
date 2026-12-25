@@ -27,16 +27,16 @@ export default function InvestmentsPanel({
       <CardTitle right={<span className="tabular text-sm font-bold text-blue-300">{formatINR(total)}</span>}>
         Investments
       </CardTitle>
-      <p className="-mt-2 mb-3 text-[11px] text-gray-500">
+      <p className="-mt-2 mb-3 text-[11px] text-slate-400">
         Month-end balances (cost basis = running sum of postings, not market value)
         {asOf ? ` · latest as of ${longDateLabel(asOf)}` : ''}. Transfers into these accounts are never counted as expenses.
         {categoryFilterActive ? ' Category filter does not apply to balances.' : ''}
       </p>
 
       {trend === null ? (
-        <div className="py-6 text-center text-sm text-gray-500">Loading…</div>
+        <div className="py-6 text-center text-sm text-slate-400">Loading…</div>
       ) : list.length === 0 ? (
-        <div className="py-6 text-center text-sm text-gray-500">
+        <div className="py-6 text-center text-sm text-slate-400">
           No investment / FD accounts match.
         </div>
       ) : (
@@ -58,7 +58,7 @@ export default function InvestmentsPanel({
                         <span className="tabular block font-semibold text-white">{formatINR(lastOf(a))}</span>
                         {canCompare ? (
                           <span className={`tabular block text-[11px] ${
-                            delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-red-400' : 'text-gray-500'}`}>
+                            delta > 0 ? 'text-emerald-400' : delta < 0 ? 'text-rose-400' : 'text-slate-400'}`}>
                             {formatINRSigned(delta)} since {periodLabel(months[0])}
                           </span>
                         ) : null}

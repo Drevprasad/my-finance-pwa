@@ -539,3 +539,22 @@ Gates: npx tsc --noEmit clean; npm run lint 19 problems (13 errors, 6 warnings) 
 Browser check by owner on polish/reports PASSED. Committed
 `polish(reports): monochrome row icons, rose tokens and contrast/a11y fixes`; merged to
 `main`; branch `polish/reports` deleted; `git status --short` clean.
+
+## Module #4 Investments overview Design Audit — [x] VERIFIED
+Branch polish/investments-overview. Applied approved Deft findings P1-1, P1-2, P1-3, P2-5,
+P2-6 (WealthTrajectory/FutureSimulator untouched):
+P1-1+P1-2 (components/InvestmentsPanel.tsx): delta red-400 → rose-400 and gray-500 →
+slate-400 (L61); cost-basis caption, "Loading…", empty state gray-500 → slate-400
+(L30/37/39); P1-3: deleted dead components/investments/PortfolioSwitcher.tsx (zero
+imports confirmed by grep; only the removal note in the PortfolioSection doc comment
+remains) and rewrote the stale Portfolio-Switcher comment block to describe the
+FamilyAccountCards multi-select (the audit cited :87–89; the actual stale lines were
+:41–42/:48–49); P2-5: "Live Investments" → "Live investments" (PortfolioSection L292);
+P2-6: removed role="group" from the InvestmentsSubNav <nav> (landmark restored, inner
+segments role="group" intact). P2-4 DEFERRED (CSS hide → hideTrigger prop needs
+HoldingsUpload.tsx, module #5): noted in docs/DESIGN_AUDIT.md Row 5.
+Gates: npx tsc --noEmit clean (exit 0); npm run lint 19 problems (13 errors, 6 warnings)
+= baseline, 0 hits on all touched files; npm run build exit 0, 16/16 static pages.
+Owner browser check on /investments PASSED. Committed
+`polish(investments): unify overview tokens, remove dead switcher and fix nav landmark`;
+merged to `main`; branch `polish/investments-overview` deleted; `git status --short` clean.

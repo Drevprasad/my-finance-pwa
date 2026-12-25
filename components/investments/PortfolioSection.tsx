@@ -38,15 +38,16 @@ interface OwnerSyncStats {
 /**
  * Live Investments block on /investments: owner discovery from BOTH
  * investment_holdings and investment_transactions (so owners who only have a
- * saved Transaction History still appear in the switcher) + Portfolio
- * Switcher + per-asset-class summary cards. The full holdings table now lives
- * on the dedicated /investments/holdings page (linked from the toolbar and
- * from each summary card). Transactions browsing lives on
- * /investments/transactions. Existing panels (WealthTrajectory /
+ * saved Transaction History still appear as family cards) + the
+ * FamilyAccountCards multi-select + per-asset-class summary cards. The full
+ * holdings table now lives on the dedicated /investments/holdings page
+ * (linked from the toolbar and from each summary card). Transactions browsing
+ * lives on /investments/transactions. Existing panels (WealthTrajectory /
  * InvestmentsPanel / FutureSimulator) stay untouched.
  *
- * The Portfolio Switcher is HIDDEN (not removed) while only one owner exists,
- * so it reappears automatically once a second family member is saved.
+ * Owner selection on the Overview is the FamilyAccountCards multi-select
+ * (empty selection = All Family); the standalone PortfolioSwitcher component
+ * was removed as dead code — it was no longer rendered anywhere.
  *
  * The selected scope is URL-synced through `?owner=` (default 'all' = Family)
  * so Overview, Holdings and Transactions stay in sync; the component is mounted
@@ -289,7 +290,7 @@ export default function PortfolioSection() {
           ) : null
         }
       >
-        Live Investments
+        Live investments
       </CardTitle>
       <div className="space-y-4">
         {/* Family portfolio cards: footers link straight to Holdings &
