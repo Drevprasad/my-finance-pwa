@@ -513,3 +513,29 @@ diff vs stashed baseline shows only line-number shifts on pre-existing page.tsx 
 npm run build 16/16 static pages.
 Browser check by owner on polish/core-ledger PASSED. Committed `polish(ledger): monochrome
 row icons, rose tokens and modal/combobox a11y`; merged to main; branch deleted.
+
+## Module #3 Reports Design Audit — [x] VERIFIED
+Branch polish/reports. Applied approved Deft findings #1–#7 across app/reports/page.tsx,
+components/ReportFilters.tsx, components/reports/PeriodKpiRow.tsx, CashflowCombo.tsx,
+SpendingBreakdown.tsx, SpendingPace.tsx (SnapshotStrip audited-clean, untouched;
+WealthTrajectory/FutureSimulator out of scope):
+#1 emoji ✏️🗑️ row icons → inline monochrome stroke SVGs (app/page.tsx ICON pattern,
+as const, w-4 h-4, currentColor, aria-hidden) in min-h-9/min-w-9 buttons;
+#2 expense/negative tokens red-300/400 → rose-300/400 (compact bar, list totals, negative
+postings, Kpi deltas/Expenses accent/Savings rate, over-pace badges bg-rose-900/50);
+error banners (SpendingPace:286) + destructive hovers (void, clear-all, chip ×) kept red;
+#3 cursor-pointer + focus:ring-2 ring-blue-400/60 on raw buttons (mode tabs, year picker,
+presets, month grid w/ disabled:cursor-not-allowed, year buttons, Change, Clear all, kind
+toggle, sort dir, row actions, chips; SpendingPace ‹ › movers, Show all, pace badge nav);
+#4 aria-pressed on the all/expense/income/transfer kind toggle (app/reports/page.tsx);
+#5 text-gray-500 → text-slate-400 on readable text (narration, system-account postings,
+SpendingBreakdown pct rows + payee rows, ReportFilters hint, CashflowCombo empty state);
+ReportFilters placeholder + CashflowCombo dashed Avg legend line left as-is;
+#6 text-[10px] → text-[11px] on category badge (page) + txn-count/active badges (breakdown);
+#7 chart expense #ef4444 → #fb7185 (CashflowCombo legend swatch + Expense bar fill,
+SpendingPace ACTUAL_OVER_COLOR). Zero logic/data changes, zero new deps.
+Gates: npx tsc --noEmit clean; npm run lint 19 problems (13 errors, 6 warnings) = baseline,
+0 hits on the 6 touched files; npm run build exit 0, 16/16 static pages.
+Browser check by owner on polish/reports PASSED. Committed
+`polish(reports): monochrome row icons, rose tokens and contrast/a11y fixes`; merged to
+`main`; branch `polish/reports` deleted; `git status --short` clean.

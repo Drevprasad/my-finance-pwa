@@ -191,7 +191,7 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
         </span>
       ) : undefined}>Cash flow</CardTitle>
       {raw.length === 0 ? (
-        <div className="flex h-40 items-center justify-center px-2 text-center text-sm text-gray-500">
+        <div className="flex h-40 items-center justify-center px-2 text-center text-sm text-slate-400">
           {`No transactions ${suffix}`}
         </div>
       ) : (
@@ -218,7 +218,7 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
               )}
               {side !== 'income' && (
                 <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#ef4444' }} /> Expense
+                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#fb7185' }} /> Expense
                 </span>
               )}
               {side === null && (
@@ -253,7 +253,7 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
                        label={sparse ? barLabel('Income') : undefined} />
                 )}
                 {side !== 'income' && (
-                  <Bar dataKey="Expense" fill="#ef4444" radius={[4, 4, 0, 0]} maxBarSize={44}
+                  <Bar dataKey="Expense" fill="#fb7185" radius={[4, 4, 0, 0]} maxBarSize={44}
                        label={sparse ? barLabel('Expense') : undefined} />
                 )}
                 {side === null && (

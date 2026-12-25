@@ -31,6 +31,21 @@ type SortField = 'date' | 'amount' | 'payee' | 'category';
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const LIST_LIMIT = 500;
 
+/* Monochrome stroke icons — same ICON pattern as app/page.tsx so the row-action
+   buttons' hover:text-* classes actually recolor them (emoji glyphs ignore color). */
+const ICON = {
+  viewBox: '0 0 24 24',
+  className: 'w-4 h-4 shrink-0',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.75,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': 'true',
+} as const;
+const PencilIcon = (<svg {...ICON}><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>);
+const TrashIcon = (<svg {...ICON}><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M10 11v6" /><path d="M14 11v6" /></svg>);
+
 /** Shift a 'YYYY-MM-01' string by whole months (calendar-safe, no Date math). */
 function shiftMonth(firstISO: string, delta: number): string {
   const y = Number(firstISO.slice(0, 4));
@@ -559,12 +574,12 @@ export default function Reports() {
             {periodChips.length || isFiltered ? (
               <button type="button"
                       onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
-                      className="text-xs text-slate-400 underline hover:text-red-400">
+                      className="cursor-pointer text-xs text-slate-400 underline hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                 Clear all
               </button>
             ) : null}
             <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
-                    className={`min-h-10 shrink-0 rounded-lg border px-3 text-xs font-semibold ${
+                    className={`min-h-10 shrink-0 cursor-pointer rounded-lg border px-3 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                       panelOpen ? 'border-blue-400 bg-blue-600 text-white'
                                 : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
                     }`}>
@@ -590,7 +605,7 @@ export default function Reports() {
                       type="button"
                       onClick={() => setMode(id)}
                       aria-pressed={mode === id}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+                      className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                         mode === id ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                       }`}
                     >
@@ -604,7 +619,7 @@ export default function Reports() {
                     {[nowYear - 2, nowYear - 1, nowYear, nowYear + 1].map(y => (
                       <button key={y} type="button" onClick={() => setPickerYear(y)}
                               aria-pressed={pickerYear === y}
-                              className={`rounded-md border px-2 py-1 text-xs font-bold ${
+                              className={`cursor-pointer rounded-md border px-2 py-1 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                                 pickerYear === y
                                   ? 'border-blue-400 bg-blue-600 text-white'
                                   : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
@@ -620,7 +635,7 @@ export default function Reports() {
                 {PRESETS.map(p => (
                   <button key={p.key} type="button" onClick={() => applyPreset(p)}
                           aria-pressed={activePreset === p.key}
-                          className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
+                          className={`shrink-0 cursor-pointer rounded-full border px-2.5 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                             activePreset === p.key
                               ? 'border-blue-400 bg-blue-600 text-white'
                               : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
@@ -641,8 +656,8 @@ export default function Reports() {
                     return (
                       <button key={m} type="button" onClick={() => toggleMonthRange(r)}
                               aria-pressed={on} disabled={future}
-                              className={`rounded-lg border py-1.5 text-xs font-semibold ${
-                                future ? 'cursor-not-allowed border-gray-800 bg-gray-900 text-gray-600 opacity-40'
+                              className={`cursor-pointer rounded-lg border py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed ${
+                                future ? 'border-gray-800 bg-gray-900 text-gray-600 opacity-40'
                                        : on ? 'border-blue-400 bg-blue-600 text-white'
                                             : 'border-gray-700 bg-gray-900 text-gray-400 hover:text-white'
                               }`}>
@@ -670,7 +685,7 @@ export default function Reports() {
                 <div className="flex flex-wrap gap-2">
                   {[nowYear - 4, nowYear - 3, nowYear - 2, nowYear - 1, nowYear, nowYear + 1].map(y => (
                     <button key={y} type="button" onClick={() => toggleYear(y)} aria-pressed={years.includes(y)}
-                            className={`rounded-lg border px-3 py-1.5 text-sm font-bold ${
+                            className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                               years.includes(y) ? 'border-blue-400 bg-blue-600 text-white'
                                                 : 'border-gray-700 bg-gray-900 text-gray-400'
                             }`}>
@@ -736,7 +751,7 @@ export default function Reports() {
                   {summaryText}
                 </span>
                 <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
-                        className={`shrink-0 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                        className={`shrink-0 cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                           panelOpen ? 'border-blue-400 bg-blue-600 text-white'
                                     : 'border-gray-700 bg-gray-900 text-gray-300 hover:text-white'
                         }`}>
@@ -751,7 +766,7 @@ export default function Reports() {
                                  value={filters} onChange={setFilters} showClear={false} />
                     <button type="button"
                             onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
-                            className="text-xs text-slate-400 underline hover:text-red-400">
+                            className="cursor-pointer text-xs text-slate-400 underline hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                       Clear all
                     </button>
                   </>
@@ -764,7 +779,7 @@ export default function Reports() {
                 </span>
                 <span className="whitespace-nowrap">
                   <span className="text-gray-400">Expenses</span>{' '}
-                  <span className="font-semibold text-red-400">{formatINR(compactExpense)}</span>
+                  <span className="font-semibold text-rose-400">{formatINR(compactExpense)}</span>
                 </span>
                 <span className="whitespace-nowrap">
                   <span className="text-gray-400">Net</span>{' '}
@@ -774,7 +789,7 @@ export default function Reports() {
                 </span>
                 <span className="whitespace-nowrap">
                   <span className="text-gray-400">Savings rate</span>{' '}
-                  <span className={`font-semibold ${compactNet < 0 ? 'text-red-400' : 'text-gray-200'}`}>
+                  <span className={`font-semibold ${compactNet < 0 ? 'text-rose-400' : 'text-gray-200'}`}>
                     {compactIncome > 0 ? `${Math.round((compactNet / compactIncome) * 100)}%` : '—'}
                   </span>
                 </span>
@@ -826,7 +841,7 @@ export default function Reports() {
             </h2>
             <p className="tabular text-xs text-gray-400">
               On this list: Income <span className="text-emerald-400">{formatINR(listTotals.income)}</span>
-              {' · '}Expenses <span className="text-red-400">{formatINR(listTotals.expense)}</span>
+              {' · '}Expenses <span className="text-rose-400">{formatINR(listTotals.expense)}</span>
               {txns.length === LIST_LIMIT ? ` · first ${LIST_LIMIT} only` : ''}
             </p>
 
@@ -840,7 +855,8 @@ export default function Reports() {
                       key={k}
                       type="button"
                       onClick={() => setKindFilter(k)}
-                      className={`min-h-10 rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
+                      aria-pressed={kindFilter === k}
+                      className={`min-h-10 cursor-pointer rounded-md px-2.5 text-xs font-semibold capitalize transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                         kindFilter === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                       }`}
                     >
@@ -875,7 +891,7 @@ export default function Reports() {
                 <button
                   type="button"
                   onClick={() => setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))}
-                  className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
+                  className="min-h-10 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                 >
                   {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                 </button>
@@ -910,12 +926,12 @@ export default function Reports() {
                           <div className="flex min-w-0 items-center gap-2">
                             <span className="truncate text-sm font-medium text-gray-100">{t.payee || '—'}</span>
                             {catLabel ? (
-                              <span className="shrink-0 rounded bg-gray-900 px-1.5 py-0.5 text-[10px] font-medium text-blue-300">
+                              <span className="shrink-0 rounded bg-gray-900 px-1.5 py-0.5 text-[11px] font-medium text-blue-300">
                                 {catLabel}
                               </span>
                             ) : null}
                           </div>
-                          <div className="max-w-xs truncate 2xl:max-w-[180px] font-mono text-[11px] text-gray-500">{t.notes || t.narration}</div>
+                          <div className="max-w-xs truncate 2xl:max-w-[180px] font-mono text-[11px] text-slate-400">{t.notes || t.narration}</div>
                         </td>
                         <td className="p-3 2xl:p-2">
                           {t.postings.map(p => (
@@ -923,8 +939,8 @@ export default function Reports() {
                               <span className="min-w-0 truncate text-xs text-gray-400">{p.accounts?.name ?? '—'}</span>
                               <span className={`tabular shrink-0 text-xs ${
                                 p.accounts?.type === 'expense' || p.accounts?.type === 'income'
-                                  ? 'text-gray-500'
-                                  : p.amount_minor < 0 ? 'text-red-400' : 'text-emerald-400'
+                                  ? 'text-slate-400'
+                                  : p.amount_minor < 0 ? 'text-rose-400' : 'text-emerald-400'
                               }`}>
                                 {formatINRSigned(p.amount_minor)}
                               </span>
@@ -937,17 +953,17 @@ export default function Reports() {
                               type="button"
                               onClick={() => setEditingTxn(t)}
                               title="Edit Transaction"
-                              className="min-h-9 min-w-9 rounded text-gray-400 hover:bg-gray-700 hover:text-blue-400"
+                              className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                             >
-                              ✏️
+                              {PencilIcon}
                             </button>
                             <button
                               type="button"
                               onClick={() => void voidOne(t.id)}
                               title="Void Transaction"
-                              className="min-h-9 min-w-9 rounded text-gray-400 hover:bg-gray-700 hover:text-red-400"
+                              className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                             >
-                              🗑️
+                              {TrashIcon}
                             </button>
                           </div>
                         </td>
@@ -986,11 +1002,11 @@ function Chips({
         <span key={i.key} className="flex items-center gap-1.5 rounded-full border border-blue-700 bg-blue-900/50 px-2.5 py-1 text-xs text-blue-200">
           {i.text}
           <button type="button" onClick={() => onRemove(i.key)} aria-label={`Remove ${i.text}`}
-                  className="font-bold hover:text-red-400">×</button>
+                  className="cursor-pointer font-bold hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60">×</button>
         </span>
       ))}
       {items.length > 0 && showClear ? (
-        <button type="button" onClick={onClear} className="ml-1 text-xs text-slate-400 underline hover:text-red-400">
+        <button type="button" onClick={onClear} className="ml-1 cursor-pointer text-xs text-slate-400 underline hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
           Clear all
         </button>
       ) : null}

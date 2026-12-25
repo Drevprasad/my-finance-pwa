@@ -279,12 +279,12 @@ export default function SpendingBreakdown({
                               style={{ backgroundColor: r.color }} />
                         <span className="truncate text-gray-200">{r.name}</span>
                         {r.txnCount !== null && (
-                          <span className="shrink-0 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-400">
+                          <span className="shrink-0 rounded bg-gray-800 px-1.5 py-0.5 text-[11px] tabular-nums text-slate-400">
                             {r.txnCount} {r.txnCount === 1 ? 'txn' : 'txns'}
                           </span>
                         )}
                         {(catActive || payeeActive) && (
-                          <span className="shrink-0 rounded bg-blue-600/30 px-1.5 py-0.5 text-[10px] font-semibold text-blue-300">
+                          <span className="shrink-0 rounded bg-blue-600/30 px-1.5 py-0.5 text-[11px] font-semibold text-blue-300">
                             filtered
                           </span>
                         )}
@@ -293,7 +293,7 @@ export default function SpendingBreakdown({
                         <span className="block font-semibold tabular-nums text-white">
                           {formatINR(r.amountMinor)}
                         </span>
-                        <span className="block text-[11px] tabular-nums text-gray-500">
+                        <span className="block text-[11px] tabular-nums text-slate-400">
                           {pctText(r.amountMinor)}
                         </span>
                       </span>
@@ -326,7 +326,7 @@ export default function SpendingBreakdown({
                     {formatINR(p.amount_minor)}
                   </span>
                 </div>
-                <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-gray-500">
+                <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-400">
                   <span>{p.txn_count} {p.txn_count === 1 ? 'txn' : 'txns'}</span>
                   <span>{pctPayee(p.amount_minor).toFixed(1)}%</span>
                 </div>

@@ -82,7 +82,7 @@ export default function ReportFilters({
         onToggleId={id => onChange({ ...value, categoryIds: toggleId(value.categoryIds, id) })}
       />
 
-      <p className="text-[11px] text-gray-500">
+      <p className="text-[11px] text-slate-400">
         Unchecked = all. Category filter hides transfers.
       </p>
     </div>

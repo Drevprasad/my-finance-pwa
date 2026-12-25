@@ -19,7 +19,7 @@ const MOVER_LIMIT = 6;
 const PROJECT_MIN_DAY = 5;
 
 const ACTUAL_COLOR = '#3b82f6';
-const ACTUAL_OVER_COLOR = '#ef4444';
+const ACTUAL_OVER_COLOR = '#fb7185';
 const PACE_COLOR = '#4b5563';
 const PROJ_COLOR = '#8b5cf6';
 
@@ -347,14 +347,14 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
               <button type="button" aria-label="Previous month"
                       onClick={() => setMonthOffset(o => Math.max(-MAX_MONTHS_BACK, o - 1))}
                       disabled={monthOffset <= -MAX_MONTHS_BACK}
-                      className="rounded px-1.5 py-0.5 text-xs text-gray-400 hover:text-gray-200 disabled:opacity-30">‹</button>
+                      className="cursor-pointer rounded px-1.5 py-0.5 text-xs text-gray-400 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-30">‹</button>
               <span className="min-w-[58px] text-center text-xs font-semibold tabular-nums text-gray-200">
                 {shortMonthLabel(viewFirst)}
               </span>
               <button type="button" aria-label="Next month"
                       onClick={() => setMonthOffset(o => Math.min(0, o + 1))}
                       disabled={monthOffset === 0}
-                      className="rounded px-1.5 py-0.5 text-xs text-gray-400 hover:text-gray-200 disabled:opacity-30">›</button>
+                      className="cursor-pointer rounded px-1.5 py-0.5 text-xs text-gray-400 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-30">›</button>
             </div>
           </div>
           <div className="mt-0.5 text-xs text-slate-400">
@@ -386,7 +386,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
           )}
           {badge && (
             <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-              badge.over ? 'bg-red-900/50 text-red-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
+              badge.over ? 'bg-rose-900/50 text-rose-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
               {badge.text}
             </span>
           )}
@@ -465,7 +465,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
                     type="button"
                     onClick={() => onSelectCategory(m.categoryId)}
                     title={selected ? 'Click to clear this category filter' : 'Click to filter reports by this category'}
-                    className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors ${
+                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                       selected
                         ? 'border-blue-600 bg-blue-900/40'
                         : 'border-gray-800 hover:border-gray-600'}`}
@@ -476,7 +476,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
                       <span className="text-slate-400">vs</span>
                       <span>{formatINR(m.prev)}</span>
                       <span className={`rounded-full px-1.5 py-0.5 font-semibold ${
-                        up ? 'bg-red-900/50 text-red-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
+                        up ? 'bg-rose-900/50 text-rose-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
                         {m.pct === null ? 'New' : formatINRSigned(m.delta)}
                         {m.pct !== null && ` (${m.pct > 0 ? '+' : '−'}${Math.abs(m.pct).toFixed(0)}%)`}
                       </span>
@@ -487,7 +487,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
             </div>
             {movers.length > MOVER_LIMIT && (
               <button type="button" onClick={() => setShowAll(v => !v)}
-                      className="mt-2.5 text-xs font-medium text-blue-400 hover:text-blue-300">
+                      className="mt-2.5 cursor-pointer text-xs font-medium text-blue-400 hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                 {showAll ? 'Show top 6' : `Show all (${movers.length})`}
               </button>
             )}

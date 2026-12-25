@@ -44,7 +44,7 @@ export default function PeriodKpiRow({
     const good = upGood ? diff >= 0 : diff <= 0;
     return (
       <div title={formatINRSigned(diff)}
-           className={`mt-0.5 break-words text-xs ${good ? 'text-emerald-400' : 'text-red-400'}`}>
+           className={`mt-0.5 break-words text-xs ${good ? 'text-emerald-400' : 'text-rose-400'}`}>
         {diff >= 0 ? '▲' : '▼'} {Math.round((Math.abs(diff) / prev) * 100)}% vs {prevLabel}
       </div>
     );
@@ -53,7 +53,7 @@ export default function PeriodKpiRow({
   const netDiff = prevNet === null ? null : netNow - prevNet;
   const netCmp = netDiff === null || (netNow === 0 && prevNet === 0) ? null : (
     <div title={formatINRSigned(netDiff)}
-         className={`mt-0.5 break-words text-xs ${netDiff >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+         className={`mt-0.5 break-words text-xs ${netDiff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
       {netDiff >= 0 ? '▲' : '▼'} {formatINRSigned(netDiff)} vs {prevLabel}
     </div>
   );
@@ -83,8 +83,8 @@ export default function PeriodKpiRow({
              active={kindFilter === 'income'}
              onClick={onToggleKind ? () => onToggleKind('income') : undefined}
              sub={pctCmp(incomeNow, prevSummary?.income_minor ?? null, true)} />
-        <Kpi label="Expenses" value={formatINR(expenseNow)} tone="text-red-400"
-             accent="border-l-red-400"
+        <Kpi label="Expenses" value={formatINR(expenseNow)} tone="text-rose-400"
+             accent="border-l-rose-400"
              active={kindFilter === 'expense'}
              onClick={onToggleKind ? () => onToggleKind('expense') : undefined}
              sub={pctCmp(expenseNow, prevSummary?.expense_minor ?? null, false)} />
@@ -92,7 +92,7 @@ export default function PeriodKpiRow({
              tone={netNow >= 0 ? 'text-blue-400' : 'text-amber-400'} accent="border-l-blue-400" sub={netCmp} />
         <Kpi label="Savings rate"
              value={incomeNow > 0 ? `${Math.round((netNow / incomeNow) * 100)}%` : '—'}
-             tone={netNow < 0 ? 'text-red-400' : 'text-gray-200'} accent="border-l-amber-400"
+             tone={netNow < 0 ? 'text-rose-400' : 'text-gray-200'} accent="border-l-amber-400"
              sub={spendBasis
                ? <div className="mt-0.5 break-words text-xs text-gray-400">{spendBasis}</div>
                : null} />
