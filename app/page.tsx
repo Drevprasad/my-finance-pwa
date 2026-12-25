@@ -33,7 +33,24 @@ type Status = { kind: 'info' | 'error' | 'success'; msg: string } | null;
     shared inputCls stays untouched: it is also used inside /lite, whose palette
     is remapped, and on Settings/Reports/Login). */
 const qaFieldCls =
-  'w-full rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-white placeholder:text-gray-400 focus:border-blue-500 focus:outline-none';
+  'w-full rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-white placeholder:text-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+
+/* Monochrome stroke icons — same ICON pattern as AppShell.tsx so the buttons'
+   hover:text-* classes actually recolor them (emoji glyphs ignore color). */
+const ICON = {
+  viewBox: '0 0 24 24',
+  className: 'w-4 h-4 shrink-0',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.75,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': 'true',
+} as const;
+
+const PencilIcon = (<svg {...ICON}><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>);
+const TrashIcon = (<svg {...ICON}><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /><path d="M10 11v6" /><path d="M14 11v6" /></svg>);
+const DownloadIcon = (<svg {...ICON}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></svg>);
 
 export default function Home() {
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
@@ -510,7 +527,8 @@ export default function Home() {
           key={k}
           type="button"
           onClick={() => pickRange(k)}
-          className={`min-h-10 shrink-0 whitespace-nowrap rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
+          aria-pressed={timeRange === k}
+          className={`min-h-10 shrink-0 cursor-pointer whitespace-nowrap rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
             timeRange === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
           }`}
         >
@@ -526,7 +544,7 @@ export default function Home() {
         type="button"
         onClick={() => stepPeriod(-1)}
         aria-label={`Previous ${timeRange} period`}
-        className="min-h-10 min-w-10 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white"
+        className="min-h-10 min-w-10 shrink-0 cursor-pointer rounded-md px-2 text-base font-bold text-gray-400 hover:text-white"
       >
         ‹
       </button>
@@ -538,7 +556,7 @@ export default function Home() {
         onClick={() => stepPeriod(1)}
         disabled={atCurrentPeriod}
         aria-label={`Next ${timeRange} period`}
-        className="min-h-10 min-w-10 shrink-0 rounded-md px-2 text-base font-bold text-gray-400 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+        className="min-h-10 min-w-10 shrink-0 cursor-pointer rounded-md px-2 text-base font-bold text-gray-400 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
       >
         ›
       </button>
@@ -546,7 +564,7 @@ export default function Home() {
         <button
           type="button"
           onClick={() => setAnchor(null)}
-          className="min-h-10 shrink-0 rounded-md px-2 text-xs font-semibold text-blue-300 hover:text-white"
+          className="min-h-10 shrink-0 cursor-pointer rounded-md px-2 text-xs font-semibold text-blue-300 hover:text-white"
         >
           Today
         </button>
@@ -586,7 +604,8 @@ export default function Home() {
                       key={t}
                       type="button"
                       onClick={() => setTxnType(t)}
-                      className={`min-h-10 flex-1 rounded-md text-xs font-semibold capitalize transition-colors ${
+                      aria-pressed={txnType === t}
+                      className={`min-h-10 flex-1 cursor-pointer rounded-md text-xs font-semibold capitalize transition-colors ${
                         txnType === t ? activeTone : 'text-gray-400 hover:text-white'
                       }`}
                     >
@@ -652,7 +671,7 @@ export default function Home() {
                       return !prev;
                     });
                   }}
-                  className="inline-flex min-h-8 items-center rounded text-xs text-gray-400 hover:text-amber-300"
+                  className="inline-flex min-h-8 cursor-pointer items-center rounded text-xs text-gray-400 hover:text-amber-300"
                 >
                   {showNote ? '− Remove note' : '+ Add note'}
                 </button>
@@ -675,7 +694,7 @@ export default function Home() {
 
               {/* Import lives on its own page; link straight to it. */}
               <div className="mt-4 border-t border-slate-800/80 pt-3">
-                <Link href="/import" className={btn('neutral', 'w-full')}>📥 Import bank CSV / Excel</Link>
+                <Link href="/import" className={btn('neutral', 'w-full')}>{DownloadIcon} Import bank CSV / Excel</Link>
               </div>
             </section>
           </div>
@@ -696,7 +715,7 @@ export default function Home() {
                           type="button"
                           onClick={() => { setLedgerView(v); setSelectedIds([]); }}
                           aria-pressed={ledgerView === v}
-                          className={`min-h-10 rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
+                          className={`min-h-10 cursor-pointer rounded-md px-3 text-xs font-semibold capitalize transition-colors ${
                             ledgerView === v ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                           }`}
                         >
@@ -722,10 +741,10 @@ export default function Home() {
                     <span>In: <span className="tabular font-semibold text-emerald-300">{formatINR(periodTotals.income)}</span></span>
                   ) : null}
                   {ledgerView === 'list' ? (
-                    <span>Out: <span className="tabular font-semibold text-red-300">{formatINR(periodTotals.expense)}</span></span>
+                    <span>Out: <span className="tabular font-semibold text-rose-300">{formatINR(periodTotals.expense)}</span></span>
                   ) : null}
                   {ledgerView === 'list' ? (
-                    <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
+                    <span>Net: <span className={`tabular font-semibold ${periodTotals.net >= 0 ? 'text-emerald-300' : 'text-rose-300'}`}>{formatINRSigned(periodTotals.net)}</span></span>
                   ) : null}
                   {ledgerView === 'list' ? (
                     <span className="text-slate-400">for the selected period and account</span>
@@ -735,7 +754,7 @@ export default function Home() {
                       type="button"
                       onClick={() => setSelectedAccountId(null)}
                       aria-label="Clear account filter"
-                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-blue-700 bg-blue-950/40 px-2.5 font-semibold text-blue-200 hover:text-white"
+                      className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-blue-700 bg-blue-950/40 px-2.5 font-semibold text-blue-200 hover:text-white"
                     >
                       Account: {selectedAccName ?? 'account'}
                       <span aria-hidden className="text-gray-300">×</span>
@@ -751,7 +770,8 @@ export default function Home() {
                         key={k}
                         type="button"
                         onClick={() => setKindFilter(k)}
-                        className={`min-h-10 rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
+                        aria-pressed={kindFilter === k}
+                        className={`min-h-10 cursor-pointer rounded-md px-2.5 text-xs font-semibold capitalize transition-colors ${
                           kindFilter === k ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'
                         }`}
                       >
@@ -766,7 +786,7 @@ export default function Home() {
                       placeholder="Search transactions..."
                       value={searchQuery}
                       onChange={e => setSearchQuery(e.target.value)}
-                      className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder:text-gray-400 sm:w-48"
+                      className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60 sm:w-48"
                     />
                   ) : null}
 
@@ -778,7 +798,7 @@ export default function Home() {
                       aria-label="Sort transactions by"
                       value={sortBy}
                       onChange={e => setSortBy(e.target.value as SortField)}
-                      className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white"
+                      className="min-h-10 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                     >
                       <option value="date">Date</option>
                       <option value="amount">Amount</option>
@@ -789,7 +809,7 @@ export default function Home() {
                       type="button"
                       onClick={() => setSortDir(prev => (prev === 'asc' ? 'desc' : 'asc'))}
                       title={sortDir === 'asc' ? 'Ascending' : 'Descending'}
-                      className="min-h-10 rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
+                      className="min-h-10 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2.5 text-xs font-bold text-gray-300 hover:text-white"
                     >
                       {sortDir === 'asc' ? '↑ Asc' : '↓ Desc'}
                     </button>
@@ -862,17 +882,17 @@ export default function Home() {
                               type="button"
                               onClick={() => setEditingTxn(t)}
                               aria-label="Edit transaction"
-                              className="min-h-10 min-w-10 rounded text-gray-400 hover:text-blue-400"
+                              className="inline-flex min-h-10 min-w-10 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-blue-400"
                             >
-                              ✏️
+                              {PencilIcon}
                             </button>
                             <button
                               type="button"
                               onClick={() => voidIds([t.id], 'manual void')}
                               aria-label="Void transaction"
-                              className="min-h-10 min-w-10 rounded text-gray-400 hover:text-red-400"
+                              className="inline-flex min-h-10 min-w-10 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-red-400"
                             >
-                              🗑️
+                              {TrashIcon}
                             </button>
                           </div>
                         </li>
@@ -935,17 +955,17 @@ export default function Home() {
                                     type="button"
                                     onClick={() => setEditingTxn(t)}
                                     title="Edit Transaction"
-                                    className="min-h-9 min-w-9 rounded text-gray-400 hover:bg-gray-700 hover:text-blue-400"
+                                    className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-blue-400"
                                   >
-                                    ✏️
+                                    {PencilIcon}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => voidIds([t.id], 'manual void')}
                                     title="Void Transaction"
-                                    className="min-h-9 min-w-9 rounded text-gray-400 hover:bg-gray-700 hover:text-red-400"
+                                    className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-red-400"
                                   >
-                                    🗑️
+                                    {TrashIcon}
                                   </button>
                                 </div>
                               </td>
@@ -1091,7 +1111,7 @@ function PostingAmounts({
     <div className={compact ? 'mt-1 space-y-0.5' : 'space-y-0.5'}>
       {postings.map(p => {
         const isSystem = p.accounts?.type === 'expense' || p.accounts?.type === 'income';
-        const cls = isSystem ? 'text-slate-400' : p.amount_minor < 0 ? 'text-red-400' : 'text-emerald-400';
+        const cls = isSystem ? 'text-slate-400' : p.amount_minor < 0 ? 'text-rose-400' : 'text-emerald-400';
         return (
           <div key={p.id} className="flex items-baseline justify-between gap-3">
             <span className="min-w-0 truncate text-xs text-gray-400">{p.accounts?.name ?? '—'}</span>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Banner, Field, btn, inputCls } from '@/components/ui';
 import { parseMoneyToMinor } from '@/lib/money';
 import { supabase } from '@/lib/supabase';
@@ -83,6 +83,20 @@ export default function EditTxnModal({
     }
   }, [kind, categories, categoryId]);
 
+  // A11y: move focus into the first field on open and close on Escape —
+  // guarded on defaultPrevented so an open CategoryCombobox handles Escape
+  // first without dismissing the whole modal.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!txn) return;
+    dialogRef.current?.querySelector<HTMLElement>('input, select, button')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [txn, onClose]);
+
   if (!txn) return null;
 
   const submit = async (e: React.FormEvent) => {
@@ -151,10 +165,16 @@ export default function EditTxnModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="edit-txn-title"
+      ref={dialogRef}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+    >
       <div className="w-full max-w-md rounded-xl border border-gray-700 bg-gray-800 p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-base font-bold text-white">Edit Transaction #{txn.id}</h3>
+          <h3 id="edit-txn-title" className="text-base font-bold text-white">Edit Transaction #{txn.id}</h3>
           <button
             type="button"
             onClick={onClose}
@@ -175,7 +195,8 @@ export default function EditTxnModal({
                 key={t}
                 type="button"
                 onClick={() => setKind(t)}
-                className={`min-h-9 flex-1 rounded-md text-xs font-semibold capitalize transition-colors ${
+                aria-pressed={kind === t}
+                className={`min-h-9 flex-1 cursor-pointer rounded-md text-xs font-semibold capitalize transition-colors ${
                   kind === t ? activeTone : 'text-gray-400 hover:text-white'
                 }`}
               >

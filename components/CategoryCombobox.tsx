@@ -21,7 +21,7 @@
 
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { CategoryRow } from '@/lib/types';
 
@@ -88,6 +88,8 @@ export function CategoryCombobox({
   const popRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<(HTMLLIElement | null)[]>([]);
+  // Stable per-instance listbox id for option ids + aria-activedescendant.
+  const listId = useId();
 
   // Only categories of this kind; callers usually pass an already-active list,
   // but filtering again is harmless and keeps the contract self-contained.
@@ -217,6 +219,9 @@ export function CategoryCombobox({
       if (item) select(item.id);
     } else if (e.key === 'Escape' || e.key === 'Tab') {
       e.preventDefault();
+      // Stop native propagation too so a parent dialog's window-level
+      // Escape listener doesn't close the modal at the same time.
+      e.stopPropagation();
       close(true);
     }
   };
@@ -273,20 +278,22 @@ export function CategoryCombobox({
               onChange={onQueryChange}
               placeholder="Search category…"
               aria-label="Search category"
+              aria-activedescendant={items[highlighted] ? `${listId}-opt-${highlighted}` : undefined}
               className="w-full rounded-t-lg border-b border-slate-600 bg-slate-950/75 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
             />
             {items.length === 0 ? (
               <p className="px-3 py-2.5 text-xs text-slate-400">No matching category</p>
             ) : (
-              <ul role="listbox" aria-label="Categories" className="max-h-[280px] overflow-y-auto p-1">
+              <ul id={listId} role="listbox" aria-label="Categories" className="max-h-[280px] overflow-y-auto p-1">
                 {items.map((item, i) => {
                   const isCurrent = item.id !== null && item.id === value;
                   const isHighlight = i === highlighted;
                   return (
                     <li
                       key={item.id === null ? '__clear' : item.id}
+                      id={`${listId}-opt-${i}`}
                       role="option"
-                      aria-selected={isHighlight}
+                      aria-selected={isCurrent}
                       ref={el => {
                         itemRefs.current[i] = el;
                       }}

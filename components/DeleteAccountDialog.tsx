@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   getAccountDeleteImpact,
   removeAccount,
@@ -50,6 +50,19 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
     };
   }, [account]);
 
+  // A11y: focus the dialog panel on open (tabIndex -1 — never auto-focus the
+  // destructive buttons) and close on Escape, matching EditTxnModal.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!account) return;
+    dialogRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [account, onClose]);
+
   if (!account) return null;
 
   const handleAction = async (mode: RemoveAccountMode) => {
@@ -88,7 +101,11 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
       aria-modal="true"
       aria-labelledby="delete-account-title"
     >
-      <div className="w-full max-w-md rounded-xl border border-gray-800 bg-gray-900 p-5 text-gray-100 shadow-2xl">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-md rounded-xl border border-gray-800 bg-gray-900 p-5 text-gray-100 shadow-2xl focus:outline-none"
+      >
         <h2 id="delete-account-title" className="text-base font-semibold text-white">
           Remove &ldquo;{account.name}&rdquo;
         </h2>
@@ -118,7 +135,7 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
                     type="button"
                     disabled={submitting}
                     onClick={() => handleAction('delete_unused')}
-                    className="rounded-lg bg-red-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                    className="cursor-pointer rounded-lg bg-red-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-red-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:opacity-50"
                   >
                     {submitting
                       ? 'Deleting...'
@@ -132,7 +149,7 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
                       type="button"
                       disabled={submitting}
                       onClick={() => handleAction('archive')}
-                      className="rounded-lg border border-gray-700 bg-gray-800 px-4 py-2.5 text-sm font-medium text-gray-200 hover:bg-gray-700 disabled:opacity-50"
+                      className="cursor-pointer rounded-lg border border-gray-700 bg-gray-800 px-4 py-2.5 text-sm font-medium text-gray-200 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:opacity-50"
                     >
                       Archive instead (keep voided audit trail)
                     </button>
@@ -167,7 +184,7 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
                   type="button"
                   disabled={submitting}
                   onClick={() => handleAction('archive')}
-                  className="w-full rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                  className="w-full cursor-pointer rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-sky-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:opacity-50"
                 >
                   {submitting ? 'Archiving...' : 'Archive account & keep history'}
                 </button>
@@ -191,7 +208,7 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
                     type="button"
                     disabled={submitting || !confirmPurge}
                     onClick={() => handleAction('delete_all')}
-                    className="mt-2.5 w-full rounded-lg border border-red-900/70 bg-red-950/30 px-4 py-2 text-xs font-medium text-red-300 hover:bg-red-950/60 disabled:cursor-not-allowed disabled:opacity-40"
+                    className="mt-2.5 w-full cursor-pointer rounded-lg border border-red-900/70 bg-red-950/30 px-4 py-2 text-xs font-medium text-red-300 hover:bg-red-950/60 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     Delete account &amp; all records
                   </button>
@@ -206,7 +223,7 @@ export default function DeleteAccountDialog({ account, onClose, onSuccess }: Pro
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="rounded px-3 py-1.5 text-xs text-gray-400 hover:text-gray-200 disabled:opacity-50"
+            className="cursor-pointer rounded px-3 py-1.5 text-xs text-gray-400 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:opacity-50"
           >
             Cancel
           </button>

@@ -488,3 +488,28 @@ Gates: npx tsc --noEmit clean; npm run lint 19 problems (13 errors, 6 warnings)
 Browser check by owner on polish/shell-auth PASSED (nav bar, buttons, /login).
 Committed `polish(shell): add monochrome nav icons, btn cursor and input focus ring`
 and merged to main; branch deleted.
+
+## Module #2 Core Ledger Design Audit — [x] VERIFIED
+Branch polish/core-ledger. Applied approved Deft findings P1-1…P2-8 across app/page.tsx,
+components/EditTxnModal.tsx, components/DeleteAccountDialog.tsx, components/CategoryCombobox.tsx
+(AccountCards.tsx audited-clean, untouched):
+P1-1 emoji ✏️🗑️📥 → inline monochrome stroke SVGs (AppShell ICON pattern, w-4 h-4,
+currentColor, aria-hidden) on mobile + desktop edit/void buttons and Import link;
+P1-2 expense/negative amounts text-red-300/400 → text-rose-300/400 (PostingAmounts,
+period Out/Net); Void-button hover:text-red-400 kept (danger semantics);
+P1-3 EditTxnModal: role=dialog aria-modal aria-labelledby + initial focus + Escape close
+(defaultPrevented guard so an open CategoryCombobox handles Esc first);
+P2-4 cursor-pointer on ~12 buttons in app/page.tsx (range pills, steppers, Today, QA tabs,
+Add note, view toggle, account chip, kind toggle, sort dir/select, edit/void);
+P2-5 focus:ring-2 ring-blue-400/60 on qaFieldCls, search input, sort select;
+P2-6 aria-pressed on range pills, QA type tabs, kind filter pills, EditTxnModal kind tabs;
+P2-7 DeleteAccountDialog: Escape close + initial panel focus (tabIndex -1, never the
+destructive button); cursor-pointer + focus ring on 5 action buttons;
+P2-8 CategoryCombobox: option aria-selected=isCurrent, stable useId option ids +
+aria-activedescendant on the search input, Escape/Tab stopPropagation so parent dialogs
+don't close simultaneously. Zero logic/data changes, zero new deps.
+Gates: npx tsc --noEmit clean; npm run lint 19 problems (13 errors, 6 warnings) = baseline,
+diff vs stashed baseline shows only line-number shifts on pre-existing page.tsx errors, 0 new hits;
+npm run build 16/16 static pages.
+Browser check by owner on polish/core-ledger PASSED. Committed `polish(ledger): monochrome
+row icons, rose tokens and modal/combobox a11y`; merged to main; branch deleted.
