@@ -6,17 +6,26 @@ import { formatINR } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
 import { ownerLabel } from '@/lib/investments/owners';
 import {
-  aggregateXirrMinor,
   formatXirr,
+  pooledXirrMinor,
   pricedMarketMinor,
   xirrTone,
 } from '@/lib/investments/xirr';
 import type {
   InvestmentHoldingRow,
   InvestmentTransactionRow,
+  VrAssetClass,
 } from '@/lib/investments/types';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Short labels for the pooled-XIRR exclusion note (full class names elsewhere). */
+const EXCLUDED_CLASS_LABEL: Record<VrAssetClass, string> = {
+  mf: 'Mutual Funds',
+  stock: 'Stocks',
+  sgb: 'SGB',
+  nps: 'NPS',
+};
 
 /** Market value of one holding: priced when both price and units exist, else cost. */
 function marketOf(r: InvestmentHoldingRow): number {
@@ -31,8 +40,10 @@ interface Metric {
   /** Unrealised P&L % from priced holdings only; null when not computable. */
   pnlPct: number | null;
   pnlPctLabel: string | null;
-  /** Combined XIRR rate (fraction) or null. */
+  /** Pooled XIRR rate (fraction) or null; classes with a null per-class XIRR are excluded. */
   xirr: number | null;
+  /** Asset classes left out of the pooled XIRR (their own per-class XIRR is null). */
+  xirrExcluded: VrAssetClass[];
   holdingsCount: number;
   holdingsLatest: string | null;
   txnCount: number;
@@ -64,11 +75,20 @@ function metricFor(
     if (txnLatest === null || t.txn_date > txnLatest) txnLatest = t.txn_date;
   }
 
+  // Pooled XIRR excludes asset classes whose OWN per-class XIRR is null (e.g.
+  // SGB with zero txns, NPS with partial rows): their terminal value would
+  // otherwise inflate the pooled rate. See pooledXirrMinor in lib/investments/xirr.
+  const pooled =
+    today === null
+      ? { rate: null, excludedClasses: [] as VrAssetClass[] }
+      : pooledXirrMinor(txns, holdings, today);
+
   return {
     market: holdings.length > 0 ? holdings.reduce((a, r) => a + marketOf(r), 0) : null,
     pnlPct,
     pnlPctLabel: pnlPct === null ? null : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`,
-    xirr: today === null ? null : aggregateXirrMinor(txns, holdings, today),
+    xirr: pooled.rate,
+    xirrExcluded: pooled.excludedClasses,
     holdingsCount: holdings.length,
     holdingsLatest,
     txnCount: txns.length,
@@ -296,9 +316,18 @@ export default function FamilyAccountCards({
             >
               {formatXirr(familyMetric.xirr)}
             </p>
+            {familyMetric.xirrExcluded.length > 0 ? (
+              <p
+                className="mt-0.5 text-[10px] leading-tight text-slate-500"
+                title="These classes' own XIRR has no usable txn history, so their terminal value is left out of the pooled rate"
+              >
+                Excludes{' '}
+                {familyMetric.xirrExcluded.map((c) => EXCLUDED_CLASS_LABEL[c]).join(', ')} (incomplete txn history)
+              </p>
+            ) : null}
           </div>
           <p className="mt-2 text-xs tabular text-slate-400">
-            {familyMetric.holdingsCount} holdings
+            {familyMetric.holdingsCount} holding{familyMetric.holdingsCount === 1 ? '' : 's'}
           </p>
           <SyncLine metric={familyMetric} />
           <div className={FOOTER_CLS}>
@@ -351,6 +380,15 @@ export default function FamilyAccountCards({
               >
                 {formatXirr(m.xirr)}
               </p>
+              {m.xirrExcluded.length > 0 ? (
+                <p
+                  className="mt-0.5 text-[10px] leading-tight text-slate-500"
+                  title="These classes' own XIRR has no usable txn history, so their terminal value is left out of the pooled rate"
+                >
+                  Excludes{' '}
+                  {m.xirrExcluded.map((c) => EXCLUDED_CLASS_LABEL[c]).join(', ')} (incomplete txn history)
+                </p>
+              ) : null}
             </div>
             <SyncLine metric={m} />
             <div className={FOOTER_CLS}>

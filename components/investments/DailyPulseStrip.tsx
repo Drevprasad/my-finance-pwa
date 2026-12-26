@@ -1,6 +1,7 @@
 'use client';
 
 import { formatINR, formatINRSigned } from '@/lib/money';
+import { shortDate } from '@/components/investments/HoldingsDetailTable';
 import {
   computeAssetMix,
   computeDayChange,
@@ -40,6 +41,16 @@ export default function DailyPulseStrip({
   const mix = computeAssetMix(holdings);
   const passive = computePassiveIncome12M(txns);
 
+  // Latest price date across holdings — captioned so the day change is not
+  // mistaken for "today" when the feed is stale.
+  let latestAsOf: string | null = null;
+  for (const r of holdings) {
+    if (r.price_as_of !== null && (latestAsOf === null || r.price_as_of > latestAsOf)) {
+      latestAsOf = r.price_as_of;
+    }
+  }
+  const asOfLabel = shortDate(latestAsOf);
+
   const dayToneCls = day.dayChangeMinor >= 0 ? 'text-emerald-400' : 'text-rose-400';
   const dayPctLabel = `${day.dayChangePct >= 0 ? '+' : ''}${day.dayChangePct.toFixed(2)}%`;
 
@@ -49,7 +60,9 @@ export default function DailyPulseStrip({
       <div className="mt-2 grid grid-cols-1 gap-x-6 gap-y-4 md:grid-cols-3">
         {/* 1-Day change */}
         <div>
-          <p className={CAPTION_CLS}>1-Day Change</p>
+          <p className={CAPTION_CLS}>
+            1-Day Change{asOfLabel ? ` · as of ${asOfLabel}` : ''}
+          </p>
           {day.pricedCount === 0 ? (
             <p className="mt-0.5 text-xs text-slate-400">Refresh prices for 1-Day</p>
           ) : (

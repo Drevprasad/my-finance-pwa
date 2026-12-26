@@ -284,7 +284,9 @@ export default function AssetClassCards({
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-gray-100">{CLASS_LABEL[card.asset_class]}</h3>
               {card.kind === 'holdings' ? (
-                <span className="text-xs tabular text-slate-400">{card.count} holdings</span>
+                <span className="text-xs tabular text-slate-400">
+                  {card.count} holding{card.count === 1 ? '' : 's'}
+                </span>
               ) : null}
             </div>
 

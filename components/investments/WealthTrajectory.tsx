@@ -197,14 +197,24 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
   const totals = useMemo(() => {
     let incomeMinor = 0;
     let investedMinor = 0;
+    // The period rate only uses months that HAVE income: dividing by a total
+    // that also includes zero-income months understates the ratio, and the
+    // plotted line already nulls those months — the hero must match the line.
+    let matchedIncomeMinor = 0;
+    let matchedInvestedMinor = 0;
     for (const m of visible) {
       incomeMinor += m.incomeMinor;
       investedMinor += m.investedMinor;
+      if (m.incomeMinor > 0) {
+        matchedIncomeMinor += m.incomeMinor;
+        matchedInvestedMinor += m.investedMinor;
+      }
     }
     return {
       incomeMinor,
       investedMinor,
-      ratePct: incomeMinor > 0 ? (investedMinor / incomeMinor) * 100 : null,
+      ratePct:
+        matchedIncomeMinor > 0 ? (matchedInvestedMinor / matchedIncomeMinor) * 100 : null,
       avgInvestedMinor: visible.length > 0 ? investedMinor / visible.length : 0,
     };
   }, [visible]);
@@ -265,7 +275,7 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
                   <p className="mt-0.5 text-2xl font-bold tabular text-slate-100 sm:text-3xl">
                     {totals.ratePct === null ? '—' : `${totals.ratePct.toFixed(1)}%`}
                   </p>
-                  <p className="text-[11px] text-slate-500">net invested ÷ income, this period</p>
+                  <p className="text-[11px] text-slate-500">net invested / income (matched months)</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Total invested</p>

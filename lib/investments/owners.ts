@@ -90,5 +90,7 @@ export function brokerOwnersForAccount(a: { name: string; subtype?: string | nul
 export function ownerLabel(owner: ScopeOwner): string {
   if (owner === 'all') return 'Family';
   const s = String(owner).trim();
+  // Acronym owners: generic capitalisation would render 'Nps'.
+  if (s.toLowerCase() === 'nps') return 'NPS';
   return s.charAt(0).toUpperCase() + s.slice(1);
 }

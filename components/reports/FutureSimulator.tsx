@@ -508,7 +508,9 @@ export default function FutureSimulator({ owner = 'all' }: { owner?: ScopeOwner 
 
   const growth = projectedEnd - contributedEnd;
   const growthPct = contributedEnd > 0 ? (growth / contributedEnd) * 100 : null;
-  const annualContribution = monthlyRupees * 12;
+  // monthlyRupees is in RUPEES but formatINR renders paise — convert here
+  // (this value has exactly one consumer: the summary line further down).
+  const annualContribution = monthlyRupees * 12 * MINOR_PER_RUPEE;
   const finalRow = rows[rows.length - 1];
   const stackEnd = finalRow.corpus + finalRow.sips + finalRow.gains;
   const gainsPctOfFinal = stackEnd > 0 ? (finalRow.gains / stackEnd) * 100 : 0;

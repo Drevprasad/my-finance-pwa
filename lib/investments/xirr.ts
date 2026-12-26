@@ -6,7 +6,7 @@
  * Never returns NaN or Infinity: either a converged rate or null.
  */
 
-import type { InvestmentHoldingRow, InvestmentTransactionRow } from './types';
+import type { InvestmentHoldingRow, InvestmentTransactionRow, VrAssetClass } from './types';
 
 export interface XirrFlow {
   date: string; // YYYY-MM-DD
@@ -149,6 +149,46 @@ export function aggregateXirrMinor(
   const flows: XirrFlow[] = txns.map((t) => ({ date: t.txn_date, amountMinor: t.amount_minor }));
   flows.push({ date: terminalDateOf(holdings, today), amountMinor: marketMinor });
   return xirrOf(flows);
+}
+
+export interface PooledXirrResult {
+  /** Pooled rate (fraction) or null when no class survives / nothing converges. */
+  rate: number | null;
+  /** Asset classes dropped because their OWN per-class XIRR is null. */
+  excludedClasses: VrAssetClass[];
+}
+
+/**
+ * Pooled XIRR computed after dropping any asset class whose own per-class
+ * XIRR is `null` (incomplete or non-convergent txn history — e.g. SGB with
+ * zero txns, NPS with partial rows). Such a class contributes a terminal
+ * value with no dated outflows, which would otherwise inflate the pooled
+ * rate. Classes that converge keep EVERY transaction, including fully-exited
+ * positions, so exited stocks/MFs stay intact. `excludedClasses` lets the UI
+ * caption what was left out.
+ */
+export function pooledXirrMinor(
+  txns: InvestmentTransactionRow[],
+  holdings: InvestmentHoldingRow[],
+  today: string,
+): PooledXirrResult {
+  const classes = [
+    ...new Set([...holdings.map((h) => h.asset_class), ...txns.map((t) => t.asset_class)]),
+  ].sort();
+  const keptHoldings: InvestmentHoldingRow[] = [];
+  const keptTxns: InvestmentTransactionRow[] = [];
+  const excludedClasses: VrAssetClass[] = [];
+  for (const cls of classes) {
+    const clsHoldings = holdings.filter((h) => h.asset_class === cls);
+    const clsTxns = txns.filter((t) => t.asset_class === cls);
+    if (aggregateXirrMinor(clsTxns, clsHoldings, today) === null) {
+      excludedClasses.push(cls);
+    } else {
+      keptHoldings.push(...clsHoldings);
+      keptTxns.push(...clsTxns);
+    }
+  }
+  return { rate: aggregateXirrMinor(keptTxns, keptHoldings, today), excludedClasses };
 }
 
 /**
