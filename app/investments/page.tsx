@@ -6,7 +6,7 @@ import AppShell from '@/components/AppShell';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
 import PortfolioSection from '@/components/investments/PortfolioSection';
 import FutureSimulator from '@/components/reports/FutureSimulator';
-import WealthTrajectory from '@/components/reports/WealthTrajectory';
+import WealthTrajectory from '@/components/investments/WealthTrajectory';
 import { Banner } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 import type { InvestmentTrend } from '@/lib/types';
