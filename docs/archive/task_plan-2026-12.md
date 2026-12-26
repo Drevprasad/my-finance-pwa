@@ -331,6 +331,9 @@ Status: [x] DONE — owner browser check PASSED on `/investments` (1-Day Change
 Gate: owner browser verification PASSED — marked DONE and committed.
 
 ## In-progress (unverified, parked)
+- SGB update flow (Sync API + Manual price API + SGBs-tab UI): [~] BUILT
+  (unverified); gates green; owner browser check pending; uncommitted; see the
+  parked section below for detail.
 - fix/mf-prev-close — MF true prev-session NAV (mfapi.in data[1]) + 4-decimal
   NAV rounding (nearest paisa, not truncated): [~] BUILT (unverified) on branch
   `fix/mf-prev-close` (tsc clean, lint 19 = baseline / 0 touched-file hits, build OK);
@@ -390,7 +393,7 @@ Status: [x] VERIFIED — owner browser check of /investments/benchmark PASSED
 Gates: tsc exit 0; lint 19 (13e/6w) = baseline, 0 hits on touched files;
 build OK. Owner browser verification PASSED (zero console errors).
 
-## Active phase: SGB update flow (Sync API + Manual price API + SGBs-tab UI)
+## Parked phase: SGB update flow (Sync API + Manual price API + SGBs-tab UI)
 **Status:** [~] BUILT (unverified) — tsc/lint/build clean
 Goal: dedicated SGB update flow — dev-only NSE sync route, manual price PATCH route,
 and SGBs-tab controls (Sync SGB (NSE) + Edit Price in dev; Update Price modal in prod).
@@ -407,3 +410,33 @@ and SGBs-tab controls (Sync SGB (NSE) + Edit Price in dev; Update Price modal in
   AGENTS.md), `npm run build`. Mark [~] BUILT (unverified); owner browser check +
   only-then [x] DONE.
 Next Step: owner browser check on /investments/holdings → SGBs tab; then owner may mark [x] DONE + commit.
+
+## Active phase: Monthly Investing Discipline & Investment Rate card (/investments)
+**Status:** [~] BUILT (unverified) — tsc/lint/build clean
+Redesigns the old stacked-area WealthTrajectory card into a dual-axis monthly
+discipline chart. Zero new SQL (reuses the shared `dashboard_summary` RPC),
+zero new packages; /reports, /dad, /lite untouched.
+- [x] NEW `components/investments/WealthTrajectory.tsx`: header hero Investment
+  Rate % (period `sum(invested)/sum(income)`) + Total Invested / Total Income /
+  Avg-per-month KPIs; 3M/6M/1Y/All selector kept (aria-pressed, cursor-pointer,
+  focus rings); dual-axis combo chart — slate income bars + emerald/rose
+  net-invested bars on the ₹ axis (formatINRCompact ticks), blue investment-rate
+  % line with dots + dashed period-average ReferenceLine on the right axis;
+  tooltip shows Month / Income / Net invested / Rate (— when income is 0);
+  month axis spans first-data → current month with honest zero gaps.
+- [x] ~~5-bucket live allocation footer~~ REMOVED per owner request: the top
+  Current Value card on /investments already renders the asset allocation bar,
+  so the footer was redundant. Removed with it: the `alloc` state, `AllocBucket`
+  /`AllocData` /`BucketKey` types, `BUCKET_META`, the `investment_holdings`
+  fetch, the `net_worth_trajectory` RPC call, and the `InvestmentHoldingRow` /
+  `NetWorthTrajectory` imports. Component now fetches ONLY monthly income
+  (`dashboard_summary`) + investment transactions (`investment_transactions`).
+- [x] `app/investments/page.tsx`: import repointed to the new file (line 9);
+  old `components/reports/WealthTrajectory.tsx` deleted — grep confirms no
+  stale imports remain.
+Gates (exact): `npx tsc --noEmit` exit 0 ✓; `npm run lint` 19 problems
+(13 errors, 6 warnings) = the 19-problem baseline recorded in recent phases
+(AGENTS.md still documents 24 — stale), 0 hits on the new file ✓;
+`npm run build` exit 0, /investments prerendered static (○) ✓.
+Next Step: owner browser check on /investments (hero rate, dual-axis chart,
+tooltip, timeframe pills); then owner may mark [x] DONE + commit.

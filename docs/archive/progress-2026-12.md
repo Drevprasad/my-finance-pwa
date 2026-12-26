@@ -1,5 +1,55 @@
 # Progress Log (fresh — history in docs/progress-archive.md)
 
+## 2026-12-26 — WealthTrajectory: LIVE ALLOCATION footer removed — [~] BUILT (unverified), gates green, NOT committed
+Owner follow-up on the discipline card: the top Current Value card on
+/investments already renders the asset allocation bar, so the card's 5-bucket
+footer was redundant. Touched ONLY components/investments/WealthTrajectory.tsx
+(372 lines, down from ~460).
+- Removed: the entire "Live allocation" footer JSX (bar, bucket list, unpriced/
+  FD/liquid-cash footnotes); the `alloc` state + `setAlloc` reset; `AllocBucket`,
+  `AllocData`, `BucketKey` types; `BUCKET_META`; the `investment_holdings`
+  fetch; the `net_worth_trajectory` RPC call; `InvestmentHoldingRow` and
+  `NetWorthTrajectory` imports. Error check simplified to `summaryRes.error`
+  only (trajRes gone).
+- Component now fetches exactly two sources: `dashboard_summary` (monthly
+  income) and `investment_transactions` (buys − redemptions). Doc comments
+  updated to point at the Current Value card for allocation.
+- Gates: `npx tsc --noEmit` clean ✓; `npm run lint` 19 problems (13e/6w) =
+  baseline, 0 hits on WealthTrajectory.tsx ✓; `npm run build` exit 0, 17 routes,
+  /investments static ✓.
+HARD STOP: still uncommitted; owner browser check pending.
+
+## 2026-12-26 — Monthly Investing Discipline & Investment Rate card — [~] BUILT (unverified), gates green, NOT committed
+Redesigned the /investments WealthTrajectory card (was a flat stacked-area net-worth
+chart) into a dual-axis "Monthly Investing Discipline & Investment Rate" card.
+Touched ONLY: NEW components/investments/WealthTrajectory.tsx, one import line in
+app/investments/page.tsx, deleted components/reports/WealthTrajectory.tsx.
+Zero new packages; zero SQL/schema changes (no new RPC — reuses `dashboard_summary`
+and `net_worth_trajectory`); /reports, /dad, /lite untouched.
+- Data wiring (all client-side, zero SQL): monthly income from the shared
+  `dashboard_summary` RPC (`by_period`, same source /reports uses); net invested
+  per month from `investment_transactions` (buys − redemptions, `amount_minor` is
+  negative paise so invested = `−amount_minor` for buys, owner-filtered;
+  dividends/switches excluded); allocation from `investment_holdings` (priced
+  market value by asset_class: mf/stock/nps/sgb) + liquid cash from the latest
+  `net_worth_trajectory` month; FD kept as a separate footnote, unpriced holdings
+  counted ₹0 with a caption.
+- UI: hero Investment Rate % + Total Invested / Total Income / Avg-per-month KPIs;
+  3M/6M/1Y/All pills kept (aria-pressed, cursor-pointer, focus-visible rings);
+  dual-axis ComposedChart — slate income bars + emerald/rose net-invested bars
+  (₹ axis, formatINRCompact ticks) + blue rate-% line with dots and a dashed
+  period-average ReferenceLine (right axis); tooltip Month/Income/Net invested/
+  Rate (— when income is 0); month axis spans first-data → current month so gaps
+  render as honest zero months; 5-bucket allocation footer (MF emerald, Stocks
+  blue, NPS indigo, SGBs amber, Liquid cyan — AssetClassCards ramps) with ₹ + %
+  per bucket and aria-label on the bar.
+- Gates (exact): `npx tsc --noEmit` exit 0, no output ✓; `npm run lint` → 19
+  problems (13 errors, 6 warnings) = the baseline recorded in recent phases
+  (AGENTS.md's 24-problem figure is stale); grep → 0 hits on the new file ✓;
+  `npm run build` exit 0, /investments prerendered static (○) ✓.
+HARD STOP: no commit. Owner browser check pending on /investments (hero rate,
+dual-axis chart + tooltip, timeframe pills, allocation footer, console clean).
+
 ## Ledger Calendar Visual Craft Audit — [x] VERIFIED, committed
 Applied Deft audit fixes #1–#6 + screenshot polish to components/LedgerCalendar.tsx
 ONLY (+ docs/DESIGN_MASTER.md §1 expense token red-400 → rose-400).

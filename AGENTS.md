@@ -56,7 +56,7 @@
 
 ## Planning & Session Workflow
 - **Master roadmap (`ROADMAP.md`, committed):** Tracks multi-phase scope, guardrails, and verified `[x] DONE (<hash>)` status. Read only the active phase section rather than the whole file. Never put keys, tokens, account numbers, or money balances in `ROADMAP.md` or other committed docs.
-- **Active-phase files (`task_plan.md`, `findings.md`, `progress.md`, gitignored):** Managed via `planning-with-files` (`cache-safe` mode). At session start, read `progress.md` and `task_plan.md` (plus only the active phase of `ROADMAP.md`). Keep only the single active phase in `task_plan.md`.
+- **Active-phase files (`task_plan.md`, `findings.md`, `progress.md`, gitignored):** Managed via `planning-with-files` (`cache-safe` mode). At session start read only the Active sections of `ROADMAP.md` and `task_plan.md` (`head -n 80`); never read `docs/archive/` (pre-compact history, 2026-12-26). Keep only the single active phase in `task_plan.md`.
 - **Passive mode by default:** Do not require `/plan-execute` unless the user explicitly runs it; always wait for the user's `"go"` after a read-only investigation before editing app code.
 - **Verification gate:** Record only `VERIFIED` facts (with file and line) in `findings.md`. After coding and running `npx tsc --noEmit` + `npm run lint`, mark the active phase `[~] BUILT (unverified)` in `task_plan.md` and log the result in `progress.md`. Never state something was browser-tested unless the user confirmed it; only the user authorizes marking `[x] DONE` (in `task_plan.md` and `ROADMAP.md`) and committing.
 - **One commit per phase:** Commit message format `Reports: <phase>` (or `<area>: <phase>`), staging only intended app/doc files.
@@ -101,4 +101,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - There are two schema files (`database/database_schema.sql` and `database-schema.sql`) and two migration folders (`database/migrations` and `supabase/migrations`). Ask the user which is current before editing any of them.
 - Only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` are used, so security depends on RLS policies. Never weaken or remove RLS policies without asking.
 - Baseline `npx tsc --noEmit` is clean; any error after an edit was introduced by the edit.
-- Baseline `npm run lint` reports 24 problems (18 errors, 6 warnings), all pre-existing, mostly `react-hooks/set-state-in-effect` plus issues in `components/lite/*` and `lib/csv.ts`. Do not fix them unless asked. After an edit, compare against this baseline and only report problems on lines you changed.
+- Baseline `npm run lint` reports 19 problems (13 errors, 6 warnings), all pre-existing, mostly `react-hooks/set-state-in-effect` plus issues in `components/lite/*` and `lib/csv.ts`. Do not fix them unless asked. After an edit, compare against this baseline and only report problems on lines you changed.
