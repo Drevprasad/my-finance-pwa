@@ -4,13 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
-import AssetClassCards from '@/components/investments/AssetClassCards';
-import DailyPulseStrip from '@/components/investments/DailyPulseStrip';
 import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import LivePricesButton from '@/components/investments/LivePricesButton';
 import MemberFilterBanner from '@/components/investments/MemberFilterBanner';
-import PendingSyncBridge from '@/components/investments/PendingSyncBridge';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
@@ -39,7 +36,7 @@ interface OwnerSyncStats {
  * Live Investments block on /investments: owner discovery from BOTH
  * investment_holdings and investment_transactions (so owners who only have a
  * saved Transaction History still appear as family cards) + the
- * FamilyAccountCards multi-select + per-asset-class summary cards. The full
+ * FamilyAccountCards multi-select. The full
  * holdings table now lives on the dedicated /investments/holdings page
  * (linked from the toolbar and from each summary card). Transactions browsing
  * lives on /investments/transactions. Existing panels (WealthTrajectory /
@@ -200,14 +197,6 @@ export default function PortfolioSection() {
     })();
   }, [loadAll]);
 
-  // URL-owner scope: drives the broker bridge and the live-price refresh only.
-  const scopedHoldings =
-    holdings === null
-      ? []
-      : owner === 'all'
-        ? holdings
-        : holdings.filter((r) => r.portfolio_owner === owner);
-
   const loading = holdings === null || txns === null;
 
   // Summary scope for the Overview: the selected family members, or everyone
@@ -218,10 +207,6 @@ export default function PortfolioSection() {
     holdings === null || !selectionActive
       ? (holdings ?? [])
       : holdings.filter((r) => selectedOwners.has(r.portfolio_owner));
-  const summaryTxns =
-    txns === null || !selectionActive
-      ? (txns ?? [])
-      : txns.filter((t) => selectedOwners.has(t.portfolio_owner));
 
   // Per-owner sync stats: latest holdings as-of date + txn count/latest date.
   const ownerStats: Record<string, OwnerSyncStats> = {};
@@ -368,28 +353,9 @@ export default function PortfolioSection() {
           <Banner kind="error">{loadError}</Banner>
         ) : loading ? (
           <p className="text-sm text-gray-400">Loading portfolio…</p>
-        ) : (
-          <>
-            <PendingSyncBridge holdings={scopedHoldings} owner={owner} />
-            {selectionActive ? (
-              <MemberFilterBanner
-                selectedOwners={selectedOwners}
-                onReset={resetToFamily}
-              />
-            ) : null}
-            <DailyPulseStrip holdings={summaryHoldings} txns={summaryTxns} />
-            <AssetClassCards
-              holdings={summaryHoldings}
-              txns={summaryTxns}
-              owner={owner}
-            />
-            <p className="text-xs text-slate-400">
-              Summary cards below report ledger cost-basis funds (Invested, Market Value at the
-              stored price). Net Worth and Wealth Trajectory are unchanged — they still count the
-              funds moved into the broker account, not live market value.
-            </p>
-          </>
-        )}
+        ) : selectionActive ? (
+          <MemberFilterBanner selectedOwners={selectedOwners} onReset={resetToFamily} />
+        ) : null}
       </div>
     </Card>
   );

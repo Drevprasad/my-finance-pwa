@@ -4,7 +4,9 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import InvestmentsPanel from '@/components/InvestmentsPanel';
+import AssetClassCards from '@/components/investments/AssetClassCards';
 import PortfolioSection from '@/components/investments/PortfolioSection';
+import PortfolioSummaryHero from '@/components/investments/PortfolioSummaryHero';
 import FutureSimulator from '@/components/reports/FutureSimulator';
 import WealthTrajectory from '@/components/investments/WealthTrajectory';
 import { Banner } from '@/components/ui';
@@ -13,7 +15,7 @@ import type { InvestmentTrend } from '@/lib/types';
 
 /**
  * Investments overview. `?owner=` (default 'all' = Family) is read here and
- * threaded into WealthTrajectory and FutureSimulator; PortfolioSection reads
+ * threaded into AssetClassCards, WealthTrajectory and FutureSimulator; PortfolioSection reads
  * and rewrites the same param on scope switch, so the whole body lives inside
  * a <Suspense> boundary (useSearchParams + Next 16 static prerendering).
  */
@@ -49,6 +51,8 @@ function InvestmentsBody() {
   return (
     <div className="space-y-6">
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
+      <PortfolioSummaryHero owner={owner} />
+      <AssetClassCards owner={owner} />
       <PortfolioSection />
       <WealthTrajectory owner={owner} />
       <InvestmentsPanel trend={trend} />
