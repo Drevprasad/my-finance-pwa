@@ -38,12 +38,29 @@ export function formatINRSigned(minor: number): string {
   return `${minor > 0 ? '+' : ''}${formatINR(minor)}`;
 }
 
-/** Axis ticks: ₹1.2Cr / ₹4.5L / ₹12k */
+const inrWhole = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+
+/** Tile-scale money: whole rupees, no paise ("₹12,34,567"). */
+export function formatINRWhole(minor: number): string {
+  return inrWhole.format(Math.round(minor / MINOR_PER_RUPEE));
+}
+
+/**
+ * Indian fintech compact: >= 1 Cr -> ₹1.24Cr (2dp), >= 1 L -> ₹37.45L (2dp),
+ * >= 1k -> ₹19.2K (1dp), else ₹850 (0dp). Negatives keep the ASCII '-' prefix.
+ */
 export function formatINRCompact(minor: number): string {
   const r = Math.abs(minor) / MINOR_PER_RUPEE;
   const s = minor < 0 ? '-' : '';
-  if (r >= 1e7) return `${s}₹${(r / 1e7).toFixed(1)}Cr`;
-  if (r >= 1e5) return `${s}₹${(r / 1e5).toFixed(1)}L`;
-  if (r >= 1e3) return `${s}₹${Math.round(r / 1e3)}k`;
+  if (r >= 1e7) return `${s}₹${(r / 1e7).toFixed(2)}Cr`;
+  if (r >= 1e5) return `${s}₹${(r / 1e5).toFixed(2)}L`;
+  if (r >= 1e3) return `${s}₹${(r / 1e3).toFixed(1)}K`;
   return `${s}₹${Math.round(r)}`;
+}
+
+/** Signed compact (Unrealised P&L style): `+₹13.07L` / `−₹1.20L` (U+2212 minus);
+ *  zero renders unsignalled, matching formatINRSigned's zero rule. */
+export function formatINRCompactSigned(minor: number): string {
+  if (minor === 0) return formatINRCompact(0);
+  return `${minor > 0 ? '+' : '−'}${formatINRCompact(Math.abs(minor))}`;
 }

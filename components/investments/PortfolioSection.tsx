@@ -8,6 +8,7 @@ import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import LivePricesButton from '@/components/investments/LivePricesButton';
 import MemberFilterBanner from '@/components/investments/MemberFilterBanner';
+import { formatRefreshDateTime, useLastManualRefreshAt } from '@/lib/investments/formatRefreshTime';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
@@ -18,6 +19,11 @@ const PILL_CLS =
 // docs/DESIGN_MASTER.md.
 const QUICK_LINK_CLS =
   'inline-flex min-h-10 items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm font-semibold text-gray-200 transition-colors hover:border-slate-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+// Compact header buttons (Tweak #2): "+ Add" and the Details/Compact toggle.
+// Same pill language as the quick links; 48px tap target, focus ring per
+// docs/DESIGN_MASTER.md.
+const HEADER_BTN_CLS =
+  'inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm font-semibold text-gray-200 transition-colors hover:border-slate-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** YYYY-MM-DD → "18 Dec 2026" (locale-independent, no Date parsing needed). */
@@ -106,12 +112,23 @@ export default function PortfolioSection() {
     setSelectedOwners(new Set());
     syncScopeFromSelection(new Set());
   }, [syncScopeFromSelection]);
+  // Tweak #2: compact tiles by default; "Details ▾" in the header expands the
+  // full cards (footer links + Upload buttons). In-memory only — no URL sync,
+  // no persistence (collapsed on every visit).
+  const [expanded, setExpanded] = useState(false);
   // Held so the amber "Missing (click to upload)" status pills can trigger
   // the hidden file picker inside HoldingsUpload.
   const openPickerRef = useRef<(() => void) | null>(null);
   const registerOpen = useCallback((open: () => void) => {
     openPickerRef.current = open;
   }, []);
+
+  // Tweak #2: the "Refreshed …" caption lives at the right end of the bottom
+  // sync pill bar instead of the header, keeping the header single-line on
+  // 13–14" screens. Post-mount only (SSR snapshot null → hydration-safe); the
+  // module-level listeners in formatRefreshTime keep it live in this tab.
+  const lastRefreshedAt = useLastManualRefreshAt();
+  const refreshedCaption = formatRefreshDateTime(lastRefreshedAt);
 
   const loadAll = useCallback(async () => {
     const my = ++req.current;
@@ -270,7 +287,30 @@ export default function PortfolioSection() {
                 onDone={() => {
                   void loadAll();
                 }}
+                hideTimestamp
               />
+              {/* Tweak #2: "+ Add Portfolio" moved out of the card grid into
+                  the header; Details/Compact toggles the Family strip between
+                  compact tiles and full cards (in-memory, collapsed default). */}
+              <button
+                type="button"
+                className={HEADER_BTN_CLS}
+                onClick={() => openUpload(null)}
+                title="Upload a Holdings Statement or Transaction History to add a portfolio"
+                aria-label="Add portfolio"
+              >
+                + Add
+              </button>
+              <button
+                type="button"
+                className={HEADER_BTN_CLS}
+                aria-expanded={expanded}
+                aria-controls="family-cards-strip"
+                onClick={() => setExpanded((v) => !v)}
+                title={expanded ? 'Collapse to compact tiles' : 'Show full cards with Holdings / Txns links'}
+              >
+                {expanded ? 'Compact ▴' : 'Details ▾'}
+              </button>
             </div>
           ) : null
         }
@@ -278,9 +318,10 @@ export default function PortfolioSection() {
         Live investments
       </CardTitle>
       <div className="space-y-4">
-        {/* Family portfolio cards: footers link straight to Holdings &
-            Transactions (the tab bar below them is gone); each owner's Upload
-            button relabels to "Upload .csv" when that scope is all NPS. */}
+        {/* Family portfolio cards: compact tiles by default ("Details ▾" in
+            the header expands the full cards); footers link straight to
+            Holdings & Transactions; each owner's Upload button relabels to
+            "Upload .csv" when that scope is all NPS. */}
         <FamilyAccountCards
           owners={owners}
           selectedOwners={selectedOwners}
@@ -289,13 +330,13 @@ export default function PortfolioSection() {
           onToggleOwner={toggleOwner}
           onSelectFamily={resetToFamily}
           onUploadForOwner={(o) => openUpload(o)}
-          onAddPortfolio={() => openUpload(null)}
+          expanded={expanded}
           hidden={loading || loadError !== null}
           holdingCount={summaryHoldings.length}
           isNpsOnly={isNpsOnlyScope}
         />
         {/* HoldingsUpload stays mounted in controlled mode so the card Upload
-            buttons, "+ Add Portfolio" and the sync pills still open it. Its
+            buttons, the header "+ Add" and the sync pills still open it. Its
             redundant blue "Upload Statements" trigger row (the first row
             inside) is hidden via CSS. */}
         <div className="[&>div>div:first-child]:hidden">
@@ -311,7 +352,8 @@ export default function PortfolioSection() {
             }}
           />
         </div>
-        {/* Sync status pills (live-price refresh moved into the header). */}
+        {/* Sync status pills (live-price refresh moved into the header; the
+            "Refreshed …" caption sits at the right end of this bar). */}
         <div className="flex flex-wrap items-center gap-3">
           {!loading && !loadError ? (
             <>
@@ -345,6 +387,11 @@ export default function PortfolioSection() {
                 History · {sync.txnCount} txns{sync.txnLatest !== null ? ` (last ${fmtAsOf(sync.txnLatest)})` : ''}
               </span>
             )}
+            {refreshedCaption !== null ? (
+              <span className={`${PILL_CLS} ml-auto text-slate-500`}>
+                Refreshed <span className="tabular">{refreshedCaption}</span>
+              </span>
+            ) : null}
             </>
           ) : null}
         </div>

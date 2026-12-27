@@ -2,10 +2,11 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { formatINR, formatINRSigned } from '@/lib/money';
+import { formatINR, formatINRCompact, formatINRCompactSigned, formatINRSigned } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 import { aggregateXirrMinor, formatXirr, xirrTone } from '@/lib/investments/xirr';
+import { computeDayChange, type DayChangeResult } from '@/lib/investments/overviewMetrics';
 import type {
   InvestmentHoldingRow,
   InvestmentTransactionRow,
@@ -35,6 +36,38 @@ function pctOf(pnl: number, invested: number): string | null {
   return `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
 }
 
+/** 1D Change cell: signed compact rupees + signed 1-decimal % vs the previous
+ *  session close — reuses computeDayChange (prev_close_minor vs price_minor,
+ *  dayChange / prev-close market value), the same formula as the hero and the
+ *  holdings table. Exact rupees live in the title tooltip; "—" (slate,
+ *  never colour-alone) when no holding in this class has prev_close_minor
+ *  (e.g. SGB). */
+function DayChangeKpi({ day }: { day: DayChangeResult | undefined }) {
+  if (day === undefined || day.pricedCount === 0) {
+    return (
+      <div>
+        <p className="text-xs text-slate-400">1D Change</p>
+        <p className="text-base font-bold tabular-nums text-slate-400">—</p>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <p className="text-xs text-slate-400">1D Change</p>
+      <p
+        title={formatINRSigned(day.dayChangeMinor)}
+        className={`text-base font-bold tabular-nums ${
+          day.dayChangeMinor >= 0 ? 'text-emerald-400' : 'text-rose-400'
+        }`}
+      >
+        {formatINRCompactSigned(day.dayChangeMinor)}{' '}
+        ({day.dayChangePct >= 0 ? '+' : ''}
+        {day.dayChangePct.toFixed(1)}%)
+      </p>
+    </div>
+  );
+}
+
 function XirrRow({ rate }: { rate: number | null }) {
   const tone = xirrTone(rate);
   return (
@@ -51,11 +84,12 @@ function XirrRow({ rate }: { rate: number | null }) {
   );
 }
 
-function Kpi({ label, value, tone, muted = false }: { label: string; value: string; tone?: 'pos' | 'neg'; muted?: boolean }) {
+function Kpi({ label, value, title, tone, muted = false }: { label: string; value: string; title?: string; tone?: 'pos' | 'neg'; muted?: boolean }) {
   return (
     <div>
       <p className="text-xs text-slate-400">{label}</p>
       <p
+        title={title}
         className={`text-base font-semibold tabular ${
           muted ? 'text-slate-400' : tone === 'pos' ? 'text-emerald-400' : tone === 'neg' ? 'text-red-400' : 'text-gray-100'
         }`}
@@ -82,6 +116,9 @@ interface ClassCardData {
   dividends: number;
   /** XIRR rate (fraction) or null when not computable. */
   xirr: number | null;
+  /** 1-day change vs previous close (holdings-kind only); undefined for
+   *  transactions-only cards. */
+  day?: DayChangeResult;
 }
 
 /**
@@ -92,7 +129,8 @@ interface ClassCardData {
  * both top sections stay in sync. Hidden while loading or when there are no
  * cards for the owner.
  *  - With holdings: Invested / Market Value / Unrealised P&L (+₹ / +%) /
- *    holdings count / Dividends (when any).
+ *    1D Change (prev-close delta, "—" when no prev_close_minor) / holdings
+ *    count / Dividends (when any), laid out in a 2-column grid.
  * - Transactions-only (no holdings yet): Net Invested, Bought/Sold caption,
  *    Dividends received, Market Value "—" + upload hint caption.
  * Each card links to /investments/transactions scoped to that asset class
@@ -143,7 +181,7 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
     if (h.length > 0) {
       const invested = h.reduce((a, r) => a + (r.purchase_cost_minor ?? 0), 0);
       const market = h.reduce((a, r) => a + marketOf(r), 0);
-      cards.push({ asset_class: c, kind: 'holdings', count: h.length, invested, market, pnl: market - invested, dividends, xirr });
+      cards.push({ asset_class: c, kind: 'holdings', count: h.length, invested, market, pnl: market - invested, dividends, xirr, day: computeDayChange(h) });
       continue;
     }
     if (t.length === 0) continue;
@@ -165,7 +203,7 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
       .filter((r) => r.txn_type === 'dividend')
       .reduce((a, r) => a + r.amount_minor, 0);
     const xirr = today === null ? null : aggregateXirrMinor(nt, nh, today);
-    cards.push({ asset_class: 'nps', kind: 'holdings', count: nh.length, invested, market, pnl: market - invested, dividends, xirr });
+    cards.push({ asset_class: 'nps', kind: 'holdings', count: nh.length, invested, market, pnl: market - invested, dividends, xirr, day: computeDayChange(nh) });
   }
 
   if (cards.length === 0) return null;
@@ -192,38 +230,40 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
             </div>
 
             {card.kind === 'holdings' ? (
-              <div className="space-y-2">
-                <Kpi label="Invested" value={formatINR(card.invested ?? 0)} />
-                <Kpi label="Market Value" value={formatINR(card.market ?? 0)} />
+              <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+                <Kpi label="Invested" value={formatINRCompact(card.invested ?? 0)} title={formatINR(card.invested ?? 0)} />
+                <Kpi label="Market Value" value={formatINRCompact(card.market ?? 0)} title={formatINR(card.market ?? 0)} />
                 <div>
                   <p className="text-xs text-slate-400">Unrealised P&L</p>
                   <p
+                    title={formatINRSigned(card.pnl ?? 0)}
                     className={`text-base font-bold tabular ${
                       (card.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
                     }`}
                   >
-                    {formatINRSigned(card.pnl ?? 0)}
+                    {formatINRCompactSigned(card.pnl ?? 0)}
                     {pctOf(card.pnl ?? 0, card.invested ?? 0)
                       ? ` (${pctOf(card.pnl ?? 0, card.invested ?? 0)})`
                       : ''}
                   </p>
                 </div>
+                <DayChangeKpi day={card.day} />
+                <XirrRow rate={card.xirr} />
                 {card.dividends > 0 ? (
                   <div>
                     <p className="text-xs text-slate-400">Dividends Received</p>
-                    <p className="text-base font-bold tabular text-emerald-400">
-                      {formatINR(card.dividends)}
+                    <p className="text-base font-bold tabular text-emerald-400" title={formatINR(card.dividends)}>
+                      {formatINRCompact(card.dividends)}
                     </p>
                   </div>
                 ) : null}
-                <XirrRow rate={card.xirr} />
               </div>
             ) : (
               <div className="space-y-2">
                 <div>
                   <p className="text-xs text-slate-400">Net Invested</p>
-                  <p className="text-lg font-bold tabular text-gray-100">
-                    {formatINR(card.netInvested ?? 0)}
+                  <p className="text-lg font-bold tabular text-gray-100" title={formatINR(card.netInvested ?? 0)}>
+                    {formatINRCompact(card.netInvested ?? 0)}
                   </p>
                   <p className="mt-0.5 text-xs text-slate-400">
                     Bought {card.bought ?? 0} · Sold {card.sold ?? 0}
@@ -232,8 +272,8 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
                 {card.dividends > 0 ? (
                   <div>
                     <p className="text-xs text-slate-400">Dividends Received</p>
-                    <p className="text-base font-bold tabular text-emerald-400">
-                      {formatINR(card.dividends)}
+                    <p className="text-base font-bold tabular text-emerald-400" title={formatINR(card.dividends)}>
+                      {formatINRCompact(card.dividends)}
                     </p>
                   </div>
                 ) : null}

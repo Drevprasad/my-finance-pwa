@@ -50,15 +50,22 @@ function Summary({ tone, children }: { tone: Tone; children: ReactNode }) {
  * holding is unresolved, emerald when everything matched. With more than 3
  * unresolved holdings the names collapse to a count behind a "Show list" toggle
  * so a 33-stock miss does not flood the toolbar.
+ *
+ * `hideTimestamp` moves the "Refreshed …" caption out of the header (the caller
+ * renders it elsewhere, e.g. PortfolioSection's sync pill bar) so the toolbar
+ * stays single-line on 13–14" screens.
  */
 export default function LivePricesButton({
   owner,
   onDone,
+  hideTimestamp = false,
 }: {
   /** Selected portfolio owner, or 'all'. */
   owner: string;
   /** Called after a successful refresh so the page reloads its numbers. */
   onDone: () => void;
+  /** Don't render the "Refreshed …" caption next to the button. */
+  hideTimestamp?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<RefreshResult | null>(null);
@@ -113,7 +120,7 @@ export default function LivePricesButton({
         <button type="button" className={busy ? BTN_BUSY_CLS : BTN_CLS} onClick={() => void run()} disabled={busy}>
           {busy ? 'Refreshing…' : 'Refresh Live Prices'}
         </button>
-        {refreshedCaption !== null ? (
+        {!hideTimestamp && refreshedCaption !== null ? (
           <p className="text-xs text-slate-500">
             Refreshed <span className="tabular">{refreshedCaption}</span>
           </p>

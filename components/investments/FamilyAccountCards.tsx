@@ -2,7 +2,7 @@
 
 import type { KeyboardEvent } from 'react';
 import Link from 'next/link';
-import { formatINR } from '@/lib/money';
+import { formatINR, formatINRCompact, formatINRCompactSigned, formatINRSigned } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
 import { ownerLabel } from '@/lib/investments/owners';
 import {
@@ -11,6 +11,7 @@ import {
   pricedMarketMinor,
   xirrTone,
 } from '@/lib/investments/xirr';
+import { computeDayChange, type DayChangeResult } from '@/lib/investments/overviewMetrics';
 import type {
   InvestmentHoldingRow,
   InvestmentTransactionRow,
@@ -48,6 +49,9 @@ interface Metric {
   holdingsLatest: string | null;
   txnCount: number;
   txnLatest: string | null;
+  /** 1-day change vs previous session close for this scope (computeDayChange —
+   *  same prev-close formula as the hero and the holdings table). */
+  day: DayChangeResult;
 }
 
 /** Metrics for one scope (an owner slug, or every row for the Family card).
@@ -84,6 +88,7 @@ function metricFor(
       : pooledXirrMinor(txns, holdings, today);
 
   return {
+    day: computeDayChange(holdings),
     market: holdings.length > 0 ? holdings.reduce((a, r) => a + marketOf(r), 0) : null,
     pnlPct,
     pnlPctLabel: pnlPct === null ? null : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`,
@@ -100,6 +105,13 @@ function metricFor(
 function fmtShort(iso: string): string {
   const [, m, d] = iso.split('-');
   return `${Number(d)} ${MONTHS[Number(m) - 1] ?? m}`;
+}
+
+/** formatXirr with the " p.a." suffix stripped locally — compact tiles have
+ *  no room for it (T3). Display rule (including '—' for rates outside the
+ *  display range) is unchanged from formatXirr. */
+function fmtXirrCompact(rate: number | null): string {
+  return formatXirr(rate).replace(' p.a.', '');
 }
 
 /** Unrealised P&L % pill — colour is always paired with a +/- sign and "%". */
@@ -144,6 +156,122 @@ const CARD_CLS =
   'rounded-2xl border bg-slate-900/80 px-4 py-3 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 const CARD_IDLE = 'border-slate-700/80 cursor-pointer hover:border-slate-500/90';
 const CARD_ACTIVE = 'border-blue-500/70 bg-blue-500/5 cursor-pointer';
+
+const TILE_CLS =
+  'rounded-2xl border bg-slate-900/80 px-3 py-2.5 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+
+/** Compact strip tile: name + selection marker, compact market value with the
+ *  exact rupee-and-paisa figure one hover away (title), and the return pair
+ *  (T3). Clicking anywhere toggles selection ONLY — no nested buttons/links
+ *  in compact mode (T1). */
+function CompactTile({
+  label,
+  metric,
+  on,
+  onToggle,
+}: {
+  label: string;
+  metric: Metric;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={on}
+      onClick={onToggle}
+      onKeyDown={(e: KeyboardEvent) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onToggle();
+        }
+      }}
+      className={`snap-start w-[220px] shrink-0 md:w-auto ${TILE_CLS} ${on ? CARD_ACTIVE : CARD_IDLE}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="truncate text-sm font-semibold text-gray-100">{label}</h3>
+        {on ? <SelectedMark /> : null}
+      </div>
+      <p className="mt-2 text-xs text-slate-400">Market Value</p>
+      <p
+        className="text-lg font-semibold tabular-nums text-gray-100"
+        title={metric.market !== null ? formatINR(metric.market) : undefined}
+      >
+        {metric.market !== null ? formatINRCompact(metric.market) : '—'}
+      </p>
+      <ReturnsPair metric={metric} />
+    </div>
+  );
+}
+
+/** Compact return pair (T3 + Tweak #1): unrealised % and pooled XIRR as two
+ *  independent `whitespace-nowrap tabular-nums` spans with NO literal "·"
+ *  separator, so they sit on one line when they fit and wrap cleanly (never a
+ *  dangling dot) when they don't. Visible text drops "unrealised" and " p.a.";
+ *  the tooltip carries the full labels. Each metric renders independently
+ *  (Tweak #3), so a scope with a real unrealised % (e.g. NPS) shows it
+ *  alongside "— XIRR" instead of collapsing to "— · —". */
+function ReturnsPair({ metric }: { metric: Metric }) {
+  const tone = xirrTone(metric.xirr);
+  return (
+    <div
+      className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+      title="Unrealised P&L · pooled XIRR"
+    >
+      <span
+        className={`whitespace-nowrap text-sm font-semibold tabular-nums ${
+          metric.pnlPct === null
+            ? 'text-slate-400'
+            : metric.pnlPct >= 0
+              ? 'text-emerald-400'
+              : 'text-rose-400'
+        }`}
+      >
+        {metric.pnlPctLabel ?? '—'}
+      </span>
+      <span
+        className={`whitespace-nowrap text-sm font-semibold tabular-nums ${
+          tone === 'pos' ? 'text-emerald-400' : tone === 'neg' ? 'text-rose-400' : 'text-slate-400'
+        }`}
+      >
+        {fmtXirrCompact(metric.xirr)}{' '}
+        <span className="text-[10px] font-medium text-slate-500">XIRR</span>
+      </span>
+    </div>
+  );
+}
+
+/** Compact 1D change line — EXPANDED cards only (the compact strip stays
+ *  untouched). "1D" label + signed compact rupees & signed 1-decimal % in
+ *  emerald-400/rose-400, exact rupees in the title tooltip; "—" (slate,
+ *  never colour-alone) when no holding in scope has prev_close_minor.
+ *  Reuses computeDayChange (prev_close_minor vs price_minor) — no second
+ *  formula. */
+function DayChangeLine({ day }: { day: DayChangeResult }) {
+  if (day.pricedCount === 0) {
+    return (
+      <p className="mt-2 flex items-baseline gap-x-2">
+        <span className="text-xs text-slate-400">1D</span>
+        <span className="text-sm font-semibold tabular-nums text-slate-400">—</span>
+      </p>
+    );
+  }
+  return (
+    <p className="mt-2 flex flex-wrap items-baseline gap-x-2">
+      <span className="text-xs text-slate-400">1D</span>
+      <span
+        title={formatINRSigned(day.dayChangeMinor)}
+        className={`text-sm font-semibold tabular-nums ${
+          day.dayChangeMinor >= 0 ? 'text-emerald-400' : 'text-rose-400'
+        }`}
+      >
+        {formatINRCompactSigned(day.dayChangeMinor)} ({day.dayChangePct >= 0 ? '+' : ''}
+        {day.dayChangePct.toFixed(1)}%)
+      </span>
+    </p>
+  );
+}
 
 /** Selected marker — text, not colour alone. */
 function SelectedMark({ label = 'Selected' }: { label?: string }) {
@@ -208,8 +336,10 @@ interface Props {
   onSelectFamily: () => void;
   /** Per-owner "Upload .xls" trigger. */
   onUploadForOwner: (owner: string) => void;
-  /** Dashed card — opens the upload with no pre-selected portfolio. */
-  onAddPortfolio: () => void;
+  /** Show the full cards (footer links + Upload buttons) instead of the
+   *  compact tile strip. Toggled from PortfolioSection's header (in-memory,
+   *  collapsed by default). */
+  expanded?: boolean;
   /** Hide the grid while data is loading or failed (parent owns that state). */
   hidden?: boolean;
   /** Optional holding count shown on the footer pill (wired in Part 2). */
@@ -219,23 +349,29 @@ interface Props {
 }
 
 /**
- * Family Portfolio Cards on the /investments Overview: one card per family
- * portfolio (a combined "Family" card when there is more than one owner, then
- * a card per `portfolio_owner`), plus a dashed "+ Add Portfolio" card.
+ * Family Portfolio Cards on the /investments Overview: one tile per family
+ * portfolio (a combined "Family" tile when there is more than one owner, then
+ * one per `portfolio_owner`). Default is a compact horizontal strip (T1) whose
+ * tiles only toggle selection; `expanded` shows the full cards with footer
+ * Holdings / Txns links and Upload buttons.
  *
  * Multi-select scope: clicking a card's body toggles that family member in or
  * out of `selectedOwners` (an empty set = All Family); the Family card clears
  * the selection. The footer Holdings / Txns pills still navigate straight to
  * their pages (`stopPropagation`), so a pill click never toggles the card.
  *
- * Each owner card carries its own "Upload .xls" button that opens the same
- * HoldingsUpload flow targeted at that owner, and "+ Add Portfolio" opens it
- * with no pre-selected portfolio (zero empty DB records are created).
+ * Each expanded owner card carries its own "Upload .xls" button that opens
+ * the same HoldingsUpload flow targeted at that owner; the header's compact
+ * "+ Add" button opens it with no pre-selected portfolio (zero empty DB
+ * records are created).
  *
  * Numbers mirror the summary cards: Market Value from priced holdings (cost
  * fallback when a price is missing), Unrealised P&L % strictly from holdings
  * with BOTH a cost and a priced value, and one XIRR over that scope's own
- * cash flows (never an average of per-owner XIRRs). `useToday()` is null until
+ * cash flows (never an average of per-owner XIRRs). Expanded cards also carry
+ * a compact 1D change line (computeDayChange, the same prev-close formula as
+ * the hero); the compact strip stays untouched.
+ * `useToday()` is null until
  * mounted, so XIRR renders "—" on the first render.
  */
 export default function FamilyAccountCards({
@@ -246,7 +382,7 @@ export default function FamilyAccountCards({
   onToggleOwner,
   onSelectFamily,
   onUploadForOwner,
-  onAddPortfolio,
+  expanded = false,
   hidden = false,
   holdingCount,
   isNpsOnly = false,
@@ -274,8 +410,45 @@ export default function FamilyAccountCards({
 
   const familyMetric = metricFor(holdings, txns, today);
 
+  // Compact strip (default, T1): Family tile first, compact market value
+  // (hover title = exact rupees) and the clean return pair (T3); clicking a tile toggles selection
+  // only — no nested buttons/links. Mobile: horizontal snap scroll; desktop:
+  // auto-fit grid. Same id in both modes so the header toggle's aria-controls
+  // always resolves.
+  if (!expanded) {
+    return (
+      <div
+        id="family-cards-strip"
+        className="flex snap-x gap-3 overflow-x-auto py-1 md:grid md:grid-cols-[repeat(auto-fit,minmax(170px,1fr))] md:overflow-visible md:py-0"
+      >
+        {owners.length > 1 ? (
+          <CompactTile
+            key="all"
+            label={ownerLabel('all')}
+            metric={familyMetric}
+            on={familyOn}
+            onToggle={onSelectFamily}
+          />
+        ) : null}
+        {owners.map((o) => (
+          <CompactTile
+            key={o}
+            label={ownerLabel(o)}
+            metric={metricFor(
+              holdings.filter((r) => r.portfolio_owner === o),
+              txns.filter((t) => t.portfolio_owner === o),
+              today,
+            )}
+            on={selectedOwners.has(o)}
+            onToggle={() => onToggleOwner(o)}
+          />
+        ))}
+      </div>
+    );
+  }
+
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+    <div id="family-cards-strip" className="grid grid-cols-1 items-stretch gap-3 md:grid-cols-2 lg:grid-cols-3">
       {/* Family: combined scope. Shown only when more than one owner exists. */}
       {owners.length > 1 ? (
         <div
@@ -300,6 +473,7 @@ export default function FamilyAccountCards({
           <p className="text-xl font-semibold tabular text-gray-100">
             {familyMetric.market !== null ? formatINR(familyMetric.market) : '—'}
           </p>
+          <DayChangeLine day={familyMetric.day} />
           <div className="mt-2">
             <PnlPill pct={familyMetric.pnlPct} label={familyMetric.pnlPctLabel} />
           </div>
@@ -310,7 +484,7 @@ export default function FamilyAccountCards({
                 xirrTone(familyMetric.xirr) === 'pos'
                   ? 'text-emerald-400'
                   : xirrTone(familyMetric.xirr) === 'neg'
-                    ? 'text-red-400'
+                    ? 'text-rose-400'
                     : 'text-slate-400'
               }`}
             >
@@ -364,6 +538,7 @@ export default function FamilyAccountCards({
             <p className="text-xl font-semibold tabular text-gray-100">
               {m.market !== null ? formatINR(m.market) : '—'}
             </p>
+            <DayChangeLine day={m.day} />
             <div className="mt-2">
               <PnlPill pct={m.pnlPct} label={m.pnlPctLabel} />
             </div>
@@ -374,7 +549,7 @@ export default function FamilyAccountCards({
                   xirrTone(m.xirr) === 'pos'
                     ? 'text-emerald-400'
                     : xirrTone(m.xirr) === 'neg'
-                      ? 'text-red-400'
+                      ? 'text-rose-400'
                       : 'text-slate-400'
                 }`}
               >
@@ -412,18 +587,6 @@ export default function FamilyAccountCards({
         );
       })}
 
-      {/* Dashed add-portfolio card — opens the upload with no pre-selected owner. */}
-      <button
-        type="button"
-        onClick={onAddPortfolio}
-        className="cursor-pointer rounded-2xl border border-dashed border-slate-700 bg-transparent px-4 py-3 text-left transition-colors hover:border-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
-      >
-        <h3 className="text-sm font-semibold text-gray-100">+ Add Portfolio</h3>
-        <p className="mt-2 text-xs text-slate-400">
-          Upload a Holdings Statement or Transaction History to start tracking a
-          new family member or broker.
-        </p>
-      </button>
     </div>
   );
 }
