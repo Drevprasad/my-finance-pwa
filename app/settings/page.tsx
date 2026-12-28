@@ -333,14 +333,14 @@ export default function Settings() {
     >
       {status ? <div className="mb-4"><Banner kind={status.kind}>{status.msg}</Banner></div> : null}
 
-      <div className="mb-4 flex flex-wrap gap-2" role="tablist" aria-label="Settings sections">
+      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Settings sections">
         {(['accounts', 'categories'] as const).map(t => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
-                  className={`min-h-10 rounded-lg border px-4 text-sm font-semibold capitalize transition-colors ${
+          <button key={t} type="button" aria-pressed={tab === t} onClick={() => setTab(t)}
+                  className={`min-h-10 cursor-pointer rounded-lg border px-4 text-sm font-semibold capitalize transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                     tab === t
                       ? 'border-blue-700 bg-blue-900/40 text-blue-200'
                       : 'border-gray-700 bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>
-            {t} ({t === 'accounts' ? accountsCount : categories.length})
+            {t} (<span className="tabular">{t === 'accounts' ? accountsCount : categories.length}</span>)
           </button>
         ))}
       </div>
@@ -372,18 +372,18 @@ export default function Settings() {
               {['all', ...catKinds].map(k => (
                 <button key={k} type="button" onClick={() => setCatFilter(k)}
                         aria-pressed={activeFilter === k}
-                        className={`min-h-9 rounded border px-2.5 text-xs font-medium capitalize ${
+                        className={`min-h-9 cursor-pointer rounded border px-2.5 text-xs font-medium capitalize focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                           activeFilter === k
                             ? 'border-blue-700 bg-blue-900/40 text-blue-200'
                             : 'border-gray-700 bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>
-                  {k === 'all' ? `All (${categories.length})` : `${k} (${catCounts[k]})`}
+                  {k === 'all' ? 'All' : k} <span className="tabular">({k === 'all' ? categories.length : catCounts[k]})</span>
                 </button>
               ))}
             </div>
 
             <ul className="max-h-96 space-y-2 overflow-y-auto pr-1">
               {visibleCats.length === 0 ? (
-                <li className="text-xs text-gray-500">No categories in this type.</li>
+                <li className="text-xs text-gray-400">No categories in this type.</li>
               ) : null}
               {visibleCats.map(c => {
                 const isEditing = catEditId === c.id;
@@ -402,7 +402,7 @@ export default function Settings() {
                       ) : (
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium text-gray-100">{c.name}</div>
-                          <div className="text-[11px] capitalize text-gray-500">{c.kind}</div>
+                          <div className="text-xs capitalize text-gray-400">{c.kind}</div>
                         </div>
                       )}
 
@@ -410,11 +410,11 @@ export default function Settings() {
                         {isEditing ? (
                           <>
                             <button type="button" onClick={() => void saveCatEdit(c)}
-                                    className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700">
+                                    className="min-h-9 cursor-pointer rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                               Save
                             </button>
                             <button type="button" onClick={() => setCatEditId(null)}
-                                    className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-gray-300 hover:bg-gray-700">
+                                    className="min-h-9 cursor-pointer rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-gray-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                               Cancel
                             </button>
                           </>
@@ -426,13 +426,13 @@ export default function Settings() {
                         ) : (
                           <button type="button" onClick={() => startCatEdit(c)}
                                   aria-label={`Edit ${c.name}`}
-                                  className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700">
+                                  className="min-h-9 cursor-pointer rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                             Edit
                           </button>
                         )}
                         <button type="button" onClick={() => archive('categories', c.id, c.name)}
                                 aria-label={`Archive ${c.name}`}
-                                className="min-h-11 min-w-11 shrink-0 rounded text-xs text-gray-500 hover:text-red-400">
+                                className="min-h-11 min-w-11 shrink-0 cursor-pointer rounded text-xs text-gray-400 hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
                           Archive
                         </button>
                       </div>
@@ -463,7 +463,7 @@ export default function Settings() {
                   <input id="acc-open" type="text" inputMode="decimal" value={initialBal}
                          onChange={e => setInitialBal(e.target.value)} placeholder="0.00" className={inputCls} />
                 </Field>
-                <Field label="Opening Date" htmlFor="acc-open-date">
+                <Field label="Opening date" htmlFor="acc-open-date">
                   <input id="acc-open-date" type="date" value={initialDate}
                          onChange={e => setInitialDate(e.target.value)} className={inputCls} />
                 </Field>
@@ -524,16 +524,16 @@ export default function Settings() {
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium text-gray-100">{a.name}</div>
-                          <div className="mt-0.5 text-[11px] capitalize text-gray-500">
-                            {a.type} · {a.subtype.replace('_', ' ')} · Current: <span className="font-mono text-gray-300">{formatINR(displayCurr)}</span>
+                          <div className="mt-0.5 text-xs capitalize text-gray-400">
+                            {a.type} · {a.subtype.replace('_', ' ')} · Current: <span className="tabular text-gray-300">{formatINR(displayCurr)}</span>
                           </div>
                           {a.subtype.includes('credit') && a.statement_day ? (
-                            <div className="mt-0.5 text-[11px] text-gray-400">
+                            <div className="mt-0.5 text-xs text-gray-400">
                               Statement on the {ord(a.statement_day)}{a.due_day ? `, due ${ord(a.due_day)}` : ''}
                             </div>
                           ) : null}
-                          <div className="mt-0.5 text-[11px] text-gray-400">
-                            Opening balance: <span className="font-mono text-blue-300">{formatINR(openMinor)}</span>
+                          <div className="mt-0.5 text-xs text-gray-400">
+                            Opening balance: <span className="tabular text-blue-300">{formatINR(openMinor)}</span>
                             {openInfo ? ` (as of ${openInfo.date})` : ' (not set)'}
                           </div>
                         </div>
@@ -550,9 +550,9 @@ export default function Settings() {
                                 setEditOpenDate(openInfo?.date ?? '2025-08-14');
                               }
                             }}
-                            className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700"
+                            className="min-h-9 cursor-pointer rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                           >
-                            {isEditing ? 'Close' : 'Edit Initial ₹'}
+                            {isEditing ? 'Close' : 'Edit initial ₹'}
                           </button>
                           <button
                             type="button"
@@ -561,7 +561,7 @@ export default function Settings() {
                               else startEdit(a);
                             }}
                             aria-label={`Edit ${a.name}`}
-                            className="min-h-9 rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700"
+                            className="min-h-9 cursor-pointer rounded border border-gray-700 bg-gray-800 px-2.5 text-xs font-medium text-blue-300 hover:bg-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                           >
                             {isNameEditing ? 'Close' : 'Edit'}
                           </button>
@@ -569,7 +569,7 @@ export default function Settings() {
                             type="button"
                             onClick={() => archive('accounts', a.id, a.name)}
                             aria-label={`Archive ${a.name}`}
-                            className="min-h-9 px-2 text-xs text-gray-500 hover:text-red-400"
+                            className="min-h-9 cursor-pointer px-2 text-xs text-gray-400 hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                           >
                             Archive
                           </button>
@@ -577,7 +577,7 @@ export default function Settings() {
                             type="button"
                             onClick={() => void deleteAccount(a)}
                             aria-label={`Delete ${a.name}`}
-                            className="min-h-9 px-2 text-xs font-medium text-red-400 hover:text-red-300"
+                            className="min-h-9 cursor-pointer px-2 text-xs font-medium text-red-400 hover:text-red-300 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                           >
                             Delete
                           </button>
@@ -587,7 +587,7 @@ export default function Settings() {
                       {isNameEditing ? (
                         <div className="mt-3 border-t border-gray-800 pt-3">
                           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <Field label="Account Name" htmlFor={`nm-${a.id}`}>
+                            <Field label="Account name" htmlFor={`nm-${a.id}`}>
                               <input
                                 id={`nm-${a.id}`}
                                 type="text"
@@ -598,7 +598,7 @@ export default function Settings() {
                             </Field>
                             {isCredit ? (
                               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                                <Field label="Statement Day (1–31)" htmlFor={`sd-${a.id}`}>
+                                <Field label="Statement day (1–31)" htmlFor={`sd-${a.id}`}>
                                   <input
                                     id={`sd-${a.id}`}
                                     inputMode="numeric"
@@ -607,7 +607,7 @@ export default function Settings() {
                                     className={inputCls}
                                   />
                                 </Field>
-                                <Field label="Due Day (1–31)" htmlFor={`dd-${a.id}`}>
+                                <Field label="Due day (1–31)" htmlFor={`dd-${a.id}`}>
                                   <input
                                     id={`dd-${a.id}`}
                                     inputMode="numeric"
@@ -616,7 +616,7 @@ export default function Settings() {
                                     className={inputCls}
                                   />
                                 </Field>
-                                <Field label="Credit Limit (₹)" htmlFor={`cl-${a.id}`}>
+                                <Field label="Credit limit (₹)" htmlFor={`cl-${a.id}`}>
                                   <input
                                     id={`cl-${a.id}`}
                                     type="text"
@@ -660,7 +660,7 @@ export default function Settings() {
                               className={inputCls}
                             />
                           </Field>
-                          <Field label="As of Date" htmlFor={`ob-dt-${a.id}`}>
+                          <Field label="As of date" htmlFor={`ob-dt-${a.id}`}>
                             <input
                               id={`ob-dt-${a.id}`}
                               type="date"
@@ -675,7 +675,7 @@ export default function Settings() {
                               onClick={() => void saveOpeningBalance(a)}
                               className={btn('primary', 'w-full text-xs')}
                             >
-                              Save Initial ₹
+                              Save initial ₹
                             </button>
                           </div>
                         </div>
