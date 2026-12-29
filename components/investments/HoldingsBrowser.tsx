@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Banner, Card } from '@/components/ui';
+import { Banner, Card, CardTitle, btn } from '@/components/ui';
+import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import HoldingsDetailTable, { shortDate } from '@/components/investments/HoldingsDetailTable';
 import SgbUpdateControls from '@/components/investments/SgbUpdateControls';
 import HoldingTxnModal from '@/components/investments/HoldingTxnModal';
@@ -112,6 +113,14 @@ export default function HoldingsBrowser() {
   /** Transaction Summary + exact-snapshot Undo toast. Held HERE (not inside the
    * modal / drawer) so it survives their close, and outlives the 10s window. */
   const [undoToast, setUndoToast] = useState<TxnUndoPayload | null>(null);
+  /** Controlled open for the header Upload button (opens HoldingsUpload's
+   * hidden file picker); reset-then-open so every click yields a false -> true
+   * edge, even after a cancelled native file dialog. */
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const openUpload = useCallback(() => {
+    setUploadOpen(false);
+    window.setTimeout(() => setUploadOpen(true), 0);
+  }, []);
   const req = useRef(0);
   // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family),
   // preserving ?asset=, so InvestmentsSubNav links keep the same scope on the
@@ -323,7 +332,37 @@ export default function HoldingsBrowser() {
   return (
     <>
     <Card>
+      <CardTitle
+        right={
+          <button
+            type="button"
+            className={btn('primary')}
+            onClick={openUpload}
+            title="Upload a Value Research Holdings Statement or Transaction History"
+          >
+            Upload
+          </button>
+        }
+      >
+        Investment Holdings
+      </CardTitle>
       <div className="space-y-4">
+        {/* HoldingsUpload stays mounted in controlled mode so the header
+            Upload button can open its hidden file picker; its redundant
+            trigger row is hidden via CSS (same pattern as PortfolioSection).
+            The active owner pre-selects the portfolio confirmation; Family
+            ('all') passes no forced owner so the file heading auto-detects. */}
+        <div className="[&>div>div:first-child]:hidden">
+          <HoldingsUpload
+            existingOwners={owners}
+            externalOpen={uploadOpen}
+            externalTargetOwner={owner === 'all' ? undefined : owner}
+            onExternalClose={() => setUploadOpen(false)}
+            onSaved={() => {
+              void load();
+            }}
+          />
+        </div>
         <InvestmentsSubNav
           active="holdings"
           owner={owner}
