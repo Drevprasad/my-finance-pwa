@@ -3,8 +3,10 @@
 Row targeted: id=78, symbol SGBJAN29IX, instrument_key 'IN0020200377'.
 
 The NSE quote page blocks plain HTTP clients, so the script drives a real
-Chrome over the DevTools protocol (CDP). Launch Chrome with a debug port
-first (profile with any prior NSE visit works):
+Chrome. It first tries to attach to a Chrome already listening on the CDP
+port (default http://127.0.0.1:9222); if none is running it falls back to
+launching Playwright's own headless Chromium. To use an existing profile
+(works for any prior NSE visit), start Chrome with a debug port first:
 
     google-chrome --remote-debugging-port=9222
     # macOS:
@@ -22,6 +24,7 @@ Dry-run by default; pass --apply to write to Supabase:
 import argparse
 import os
 import re
+import time
 from datetime import datetime
 
 import requests
@@ -73,8 +76,53 @@ def patch_holding(row_id: int, payload: dict, apply: bool):
     print(f"  [UPDATED] id={row_id} -> {payload}")
 
 
-def fetch_sgb_from_nse(browser) -> dict:
-    context = browser.contexts[0]
+def _find_cached_chromium() -> str | None:
+    """Locate a Chromium/Chrome-for-Testing binary in the Playwright cache,
+    used when the exact build Playwright expects is not downloaded."""
+    import glob
+    from pathlib import Path
+
+    cache = Path.home() / ".cache" / "ms-playwright"
+    patterns = [
+        str(cache / "chromium-*" / "chrome-linux64" / "chrome"),
+        str(cache / "chromium-*" / "chrome-linux" / "chrome"),
+    ]
+    for pattern in patterns:
+        matches = sorted(glob.glob(pattern))
+        if matches:
+            return matches[-1]
+    return None
+
+
+def launch_fallback_browser(p):
+    """Launch a fresh headless Chromium with realistic headers when no
+    Chrome is listening on the CDP port. Returns (browser, context)."""
+    launch_args = ["--disable-blink-features=AutomationControlled"]
+    try:
+        browser = p.chromium.launch(headless=True, args=launch_args)
+    except Exception:
+        exe = _find_cached_chromium()
+        if not exe:
+            raise RuntimeError(
+                "No Chrome on CDP port and no Chromium in Playwright cache; "
+                "run: playwright install chromium"
+            )
+        print(f"Using cached Chromium binary: {exe}")
+        browser = p.chromium.launch(headless=True, executable_path=exe, args=launch_args)
+    context = browser.new_context(
+        user_agent=(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        viewport={"width": 1920, "height": 1080},
+        locale="en-IN",
+        timezone_id="Asia/Kolkata",
+    )
+    context.set_extra_http_headers({"Accept-Language": "en-US,en;q=0.9"})
+    return browser, context
+
+
+def fetch_sgb_from_nse(context) -> dict:
     page = context.new_page()
     sym = SGB_ROW["symbol"]
     try:
@@ -137,13 +185,41 @@ def main():
     args = parser.parse_args()
 
     with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp(CDP_URL)
+        launched = None
+        try:
+            # Fast path: attach to an already-running Chrome on the CDP port.
+            try:
+                browser = p.chromium.connect_over_cdp(CDP_URL)
+                context = browser.contexts[0]
+                print(f"Connected to Chrome via CDP ({CDP_URL})")
+            except Exception as e:
+                print(f"CDP connect failed ({e}); falling back to launched headless Chromium")
+                browser, context = launch_fallback_browser(p)
+                launched = browser
 
-        print("Fetching SGBJAN29IX from NSE...")
-        sgb_patch = fetch_sgb_from_nse(browser)
-        current = get_holding(SGB_ROW["id"])
-        print(f"Current SGB: price={current['price_minor']} prev={current['prev_close_minor']} date={current['price_as_of']}")
-        patch_holding(SGB_ROW["id"], sgb_patch, args.apply)
+            print("Fetching SGBJAN29IX from NSE...")
+            # NSE intermittently throttles rapid consecutive hits (HTTP/2 reset
+            # or an unrendered quote block); retry with a short backoff.
+            last_err = None
+            for attempt in range(1, 4):
+                try:
+                    sgb_patch = fetch_sgb_from_nse(context)
+                    break
+                except Exception as e:
+                    last_err = e
+                    if attempt < 3:
+                        print(f"  attempt {attempt} failed ({str(e).splitlines()[0]}); retrying in 6s...")
+                        time.sleep(6)
+            else:
+                raise last_err
+            current = get_holding(SGB_ROW["id"])
+            print(f"Current SGB: price={current['price_minor']} prev={current['prev_close_minor']} date={current['price_as_of']}")
+            patch_holding(SGB_ROW["id"], sgb_patch, args.apply)
+        finally:
+            # Only close the browser we launched; closing a CDP-attached
+            # browser would terminate the user's own Chrome.
+            if launched is not None:
+                launched.close()
 
 
 if __name__ == "__main__":
