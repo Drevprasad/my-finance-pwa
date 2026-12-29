@@ -855,34 +855,47 @@ export default function HoldingsUpload({
   const growwEffectiveMapping: Record<string, string> = {};
   for (const s of growwSchemes) growwEffectiveMapping[s] = growwMapping[s] ?? growwAutoMatch[s] ?? '';
 
-  // Classify every parsed row (mapping applied) against the saved ledger.
-  // Re-runs on every render — including immediately after a mapping change —
-  // so cross-source dedupe stays accurate.
+  // Classify every parsed row against the saved ledger using EXACTLY the
+  // same hashing pipeline as save(): override the parse-time provisional
+  // owner with the CONFIRMED owner, apply the scheme mapping and recompute
+  // dedup_hash via rehashGrowwRows (per file, so occurrence indices match
+  // save()'s per-entry rehash), then classify. Hashing the parse-time rows
+  // instead would make Layer 1 miss the saved groww_mf row (its hash embeds
+  // the confirmed owner + mapped key) and Layer 2 skip it (groww sources are
+  // excluded) — an already-imported row would then show as New on re-upload.
   const growwFlat: Array<{ rowKey: string; fileName: string; row: GrowwMfRow }> = [];
   // Per-entry row ranges, recomputed every render from the CURRENT growwList.
   const growwRowRanges: Array<{ start: number; end: number }> = [];
+  const growwVerdicts: Array<{ verdict: GrowwDedupeVerdict; matchedSource?: string }> = [];
   growwList.forEach((entry) => {
     const start = growwFlat.length;
-    entry.parsed.rows.forEach((row, rowIdx) => {
-      const mappedKey = growwEffectiveMapping[row.name];
-      const effective =
-        mappedKey && mappedKey !== row.instrument_key ? { ...row, instrument_key: mappedKey } : row;
+    // save() re-parses with the confirmed owner; the dedup_hash embeds the
+    // owner slug, so the preview must hash against the same owner. While no
+    // owner is confirmed the existing set is empty anyway (all rows = new).
+    const ownerRows =
+      confirmedOwner === ''
+        ? entry.parsed.rows
+        : entry.parsed.rows.map((row) =>
+            row.portfolio_owner === confirmedOwner
+              ? row
+              : { ...row, portfolio_owner: confirmedOwner },
+          );
+    const mappedRows = rehashGrowwRows(ownerRows, growwEffectiveMapping);
+    const classified = classifyGrowwRows(mappedRows, growwExistingForOwner);
+    entry.parsed.rows.forEach((_, rowIdx) => {
       growwFlat.push({
         rowKey: `${entry.fileName}#${rowIdx}`,
         fileName: entry.fileName,
-        row: effective,
+        row: mappedRows[rowIdx],
       });
+      growwVerdicts.push(classified[rowIdx]);
     });
     growwRowRanges.push({ start, end: growwFlat.length });
   });
-  const growwClassified = classifyGrowwRows(
-    growwFlat.map((f) => f.row),
-    growwExistingForOwner,
-  );
   const growwRowViews: GrowwRowView[] = growwFlat.map((f, i) => ({
     ...f,
-    verdict: growwClassified[i].verdict,
-    matchedSource: growwClassified[i].matchedSource,
+    verdict: growwVerdicts[i].verdict,
+    matchedSource: growwVerdicts[i].matchedSource,
   }));
 
   /** Verdict default: new rows checked; VR/duplicate rows unchecked. */
