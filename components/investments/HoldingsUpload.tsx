@@ -5,8 +5,20 @@ import { Banner, btn, inputCls } from '@/components/ui';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import { isNpsCraCsv, parseNpsCraCsvText } from '@/lib/investments/npsCsvParser';
 import { importNpsStatement } from '@/lib/investments/npsImport';
-import { parseVrFile } from '@/lib/investments/vrExcelParser';
+import {
+  classifyGrowwRows,
+  isGrowwMfWorkbook,
+  matchGrowwScheme,
+  parseGrowwMfWorkbook,
+} from '@/lib/investments/growwMfParser';
+import { syncTouchedMfHoldings } from '@/lib/investments/mfHoldingsSync';
+import { fnv1a, parseVrFile } from '@/lib/investments/vrExcelParser';
 import type {
+  GrowwDedupeVerdict,
+  GrowwExistingTxnLike,
+  GrowwHoldingLike,
+  GrowwMfRow,
+  GrowwMfStatement,
   NpsCraStatement,
   VrAssetClass,
   VrHoldingsRow,
@@ -31,6 +43,7 @@ const TXN_LABEL: Record<VrTxnType, string> = {
   bonus: 'Bonus',
   split: 'Stock Split',
   dividend: 'Dividend',
+  switch: 'Switch',
   demerger_in: 'Demerger In',
   demerger_out: 'Demerger Out',
   expense: 'Expense',
@@ -138,6 +151,52 @@ interface NpsEntry {
   parsed: NpsCraStatement;
 }
 
+/** Workbook shape accepted by isGrowwMfWorkbook (SheetJS `XLSX.read` result). */
+type GrowwWorkbook = Parameters<typeof isGrowwMfWorkbook>[0];
+
+/** One parsed Groww MF workbook entry. `file` is kept so the statement can be
+ * re-parsed for the user-CONFIRMED owner at save time — the dedup_hash embeds
+ * the owner slug, so the pick-time parse is only a preview seed. */
+interface GrowwEntry {
+  fileName: string;
+  file: File;
+  /** Parsed at pick time with a provisional owner slug (the detected hint). */
+  parsed: GrowwMfStatement;
+}
+
+/** A preview row: parsed Groww row + dedupe verdict + stable row key. */
+interface GrowwRowView {
+  rowKey: string;
+  fileName: string;
+  row: GrowwMfRow;
+  verdict: GrowwDedupeVerdict;
+  matchedSource?: string;
+}
+
+/**
+ * Parse a Groww workbook with the best-guess owner slug: the clicked portfolio
+ * card wins, else the row-4 "Name" hint resolved onto a known portfolio. This
+ * only seeds the preview; the confirmation picker stays authoritative and
+ * save() re-parses for the confirmed owner.
+ */
+function parseGrowwProvisional(
+  wb: GrowwWorkbook,
+  file: File,
+  knownOwners: readonly string[],
+  externalTargetOwner: string | null,
+): GrowwEntry {
+  // Probe pass — the row-4 hint is only known after a parse.
+  const probe = parseGrowwMfWorkbook(wb, 'provisional', file.name);
+  const clicked =
+    externalTargetOwner != null && externalTargetOwner.trim() !== ''
+      ? ownerKey(externalTargetOwner)
+      : null;
+  const hintKey = probe.ownerHint !== null ? ownerKey(probe.ownerHint) : '';
+  const resolved = hintKey !== '' ? (matchOwnerKey([...knownOwners], hintKey) ?? hintKey) : null;
+  const slug = clicked ?? resolved ?? 'unknown';
+  return { fileName: file.name, file, parsed: parseGrowwMfWorkbook(wb, slug, file.name) };
+}
+
 /** Transactions partitioned against `dedup_hash` values already saved. */
 interface TxnDiff {
   newRows: VrTxnRow[];
@@ -236,6 +295,88 @@ async function diffHoldings(
   return { newRows, updatedRows, unchangedCount, removedKeys };
 }
 
+/** Every saved MF holding for `owner` — the scheme-mapper dropdown source. */
+async function fetchMfHoldings(
+  db: ReturnType<typeof getSupabase>,
+  owner: string,
+): Promise<GrowwHoldingLike[]> {
+  const out: GrowwHoldingLike[] = [];
+  for (let from = 0; ; from += DIFF_PAGE) {
+    const { data, error } = await db
+      .from('investment_holdings')
+      .select('instrument_key, name')
+      .eq('portfolio_owner', owner)
+      .eq('asset_class', 'mf')
+      .order('name')
+      .range(from, from + DIFF_PAGE - 1);
+    if (error) throw new Error(`Could not load MF holdings: ${error.message}`);
+    for (const r of data ?? []) {
+      out.push({ instrument_key: String(r.instrument_key), name: String(r.name), asset_class: 'mf' });
+    }
+    if (!data || data.length < DIFF_PAGE) break;
+  }
+  return out;
+}
+
+/** Every saved transaction for `owner` in the shape classifyGrowwRows accepts. */
+async function fetchGrowwExistingTxns(
+  db: ReturnType<typeof getSupabase>,
+  owner: string,
+): Promise<GrowwExistingTxnLike[]> {
+  const out: GrowwExistingTxnLike[] = [];
+  for (let from = 0; ; from += DIFF_PAGE) {
+    const { data, error } = await db
+      .from('investment_transactions')
+      .select('dedup_hash, instrument_key, txn_type, txn_date, amount_minor, units, source')
+      .eq('portfolio_owner', owner)
+      .range(from, from + DIFF_PAGE - 1);
+    if (error) throw new Error(`Could not check duplicates: ${error.message}`);
+    for (const r of data ?? []) {
+      out.push({
+        dedup_hash: String(r.dedup_hash),
+        instrument_key: String(r.instrument_key),
+        txn_type: String(r.txn_type),
+        txn_date: String(r.txn_date),
+        amount_minor: Number(r.amount_minor),
+        units: r.units === null || r.units === undefined ? null : Number(r.units),
+        source: String(r.source),
+      });
+    }
+    if (!data || data.length < DIFF_PAGE) break;
+  }
+  return out;
+}
+
+/**
+ * Apply the scheme mapping and recompute dedup_hash exactly like
+ * growwMfParser (fnv1a(baseKey)#occurrence) so remapped rows keep 100%
+ * idempotent re-uploads. Unmapped rows reproduce the parser's hash verbatim.
+ */
+function rehashGrowwRows(
+  rows: readonly GrowwMfRow[],
+  mapping: Readonly<Record<string, string>>,
+): GrowwMfRow[] {
+  const seenBase = new Map<string, number>();
+  return rows.map((row) => {
+    const mappedKey = mapping[row.name];
+    const key = mappedKey && mappedKey !== '' ? mappedKey : row.instrument_key;
+    const baseKey = [
+      row.portfolio_owner,
+      row.txn_date,
+      key,
+      row.txn_type,
+      row.amount_minor,
+      row.units ?? 'null',
+    ].join('|');
+    const idx = seenBase.get(baseKey) ?? 0;
+    seenBase.set(baseKey, idx + 1);
+    const dedup_hash = `${fnv1a(baseKey)}#${idx}`;
+    return key === row.instrument_key && dedup_hash === row.dedup_hash
+      ? row
+      : { ...row, instrument_key: key, dedup_hash };
+  });
+}
+
 /**
  * Upload one or both Value Research files at once — Holdings Statement and/or
  * Transaction History .xls (the parser auto-detects which is which). At parse
@@ -284,6 +425,18 @@ export default function HoldingsUpload({
   const fileRef = useRef<HTMLInputElement>(null);
   const [parsedList, setParsedList] = useState<ParsedEntry[]>([]);
   const [npsList, setNpsList] = useState<NpsEntry[]>([]);
+  const [growwList, setGrowwList] = useState<GrowwEntry[]>([]);
+  // Scheme mapping: Groww scheme name -> instrument_key ('' = create new
+  // holding). Only explicit user choices live here; the auto-match fills gaps.
+  const [growwMapping, setGrowwMapping] = useState<Record<string, string>>({});
+  // Explicit checkbox picks by rowKey; absent = verdict default (new = checked).
+  const [growwSelection, setGrowwSelection] = useState<Record<string, boolean>>({});
+  // Reference data for the confirmed owner (mapper dropdown + dedupe), plus
+  // which owner it was fetched for so a mid-switch render never shows stale data.
+  const [growwHoldings, setGrowwHoldings] = useState<GrowwHoldingLike[]>([]);
+  const [growwExisting, setGrowwExisting] = useState<GrowwExistingTxnLike[]>([]);
+  const [growwDataOwner, setGrowwDataOwner] = useState<string | null>(null);
+  const [growwSyncWarnings, setGrowwSyncWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -339,6 +492,7 @@ export default function HoldingsUpload({
     const db = getSupabase();
     const entries: ParsedEntry[] = [];
     const npsEntries: NpsEntry[] = [];
+    const growwEntries: GrowwEntry[] = [];
     const failures: string[] = [];
     for (const f of files) {
       try {
@@ -350,6 +504,15 @@ export default function HoldingsUpload({
           }
           npsEntries.push({ fileName: f.name, parsed: parseNpsCraCsvText(text, f.name) });
           continue;
+        }
+        if (/\.(xls|xlsx)$/i.test(f.name)) {
+          // Groww MF export — sniff BEFORE falling back to Value Research.
+          const XLSX = await import('xlsx');
+          const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+          if (isGrowwMfWorkbook(wb)) {
+            growwEntries.push(parseGrowwProvisional(wb, f, knownOwners, externalTargetOwner ?? null));
+            continue;
+          }
         }
         const parsed = await parseVrFile(f);
         const entry: ParsedEntry = { fileName: f.name, parsed };
@@ -368,10 +531,13 @@ export default function HoldingsUpload({
     }
     setParsedList(entries);
     setNpsList(npsEntries);
+    setGrowwList(growwEntries);
     const names = [
       ...entries.map((e) => e.parsed.statement.portfolio_owner),
       ...npsEntries.map((e) => e.parsed.detectedOwner),
-    ].filter((n) => n !== null && n !== '');
+      // Groww row-4 "Name" hint — seeds the picker; the user stays authoritative.
+      ...growwEntries.map((e) => e.parsed.ownerHint),
+    ].filter((n): n is string => n !== null && n !== '');
     if (names.length > 0) seedOwnerConfirmation(names);
     if (failures.length > 0) setError(failures.join(' · '));
     setBusy(false);
@@ -379,7 +545,7 @@ export default function HoldingsUpload({
   }
 
   async function save() {
-    if (parsedList.length === 0 && npsList.length === 0) return;
+    if (parsedList.length === 0 && npsList.length === 0 && growwList.length === 0) return;
     if (confirmedOwner === '') {
       setError('Choose the portfolio to save into (or type a new one).');
       return;
@@ -405,6 +571,11 @@ export default function HoldingsUpload({
       let npsHoldings = 0;
       let npsTxnNew = 0;
       let npsTxnDup = 0;
+      let gNew = 0;
+      let gVrDup = 0;
+      let gGrowwDup = 0;
+      const growwTouchedKeys = new Set<string>();
+      const growwWarnings: string[] = [];
       for (const entry of npsList) {
         const sum = await importNpsStatement(db, entry.parsed, owner);
         npsHoldings += sum.holdingsUpdated;
@@ -434,6 +605,55 @@ export default function HoldingsUpload({
         }
       }
 
+      // Groww MF: re-parse for the CONFIRMED owner (dedup_hash embeds the
+      // owner slug), apply the scheme mapping, re-check the ledger as it is
+      // NOW, then insert only the selected new rows.
+      for (const entry of growwList) {
+        const XLSX = await import('xlsx');
+        const wb = XLSX.read(await entry.file.arrayBuffer(), { type: 'array' });
+        const st = parseGrowwMfWorkbook(wb, owner, entry.fileName);
+        const mappedRows = rehashGrowwRows(st.rows, growwEffectiveMapping);
+        const existing = await fetchGrowwExistingTxns(db, owner);
+        const classified = classifyGrowwRows(mappedRows, existing);
+        const payload: Array<Record<string, unknown>> = [];
+        classified.forEach((c, i) => {
+          const rowKey = `${entry.fileName}#${i}`;
+          const checked = rowKey in growwSelection ? growwSelection[rowKey] : c.verdict === 'new';
+          if (c.verdict === 'exact_dup') {
+            gGrowwDup += 1;
+            return;
+          }
+          if (c.verdict === 'cross_source_dup') gVrDup += 1;
+          if (!checked) return;
+          gNew += 1;
+          growwTouchedKeys.add(c.row.instrument_key);
+          payload.push({
+            user_id: userId,
+            portfolio_owner: owner,
+            txn_date: c.row.txn_date,
+            txn_type: c.row.txn_type,
+            instrument_key: c.row.instrument_key,
+            asset_class: 'mf',
+            name: c.row.name,
+            units: c.row.units,
+            price_minor: c.row.price_minor,
+            amount_minor: c.row.amount_minor,
+            source: 'groww_mf',
+            dedup_hash: c.row.dedup_hash,
+          });
+        });
+        if (payload.length > 0) {
+          const { error: upErr } = await db
+            .from('investment_transactions')
+            .upsert(payload, { onConflict: 'user_id,portfolio_owner,dedup_hash', ignoreDuplicates: true });
+          if (upErr) throw new Error(upErr.message);
+        }
+        // Units + FIFO avg cost follow from the ledger — no VR Holdings upload
+        // needed. Never deletes; preserves price/source/category columns.
+        const sync = await syncTouchedMfHoldings(db, userId, owner, [...growwTouchedKeys]);
+        growwWarnings.push(...sync.warnings);
+      }
+
       const parts: string[] = [];
       if (hNew + hUpdated + hRemoved > 0) {
         parts.push(`Holdings: ${hNew} new, ${hUpdated} updated, ${hRemoved} removed`);
@@ -446,7 +666,12 @@ export default function HoldingsUpload({
           `NPS: ${npsHoldings} holdings updated, ${npsTxnNew} new, ${npsTxnDup} duplicates skipped`,
         );
       }
-      const fileCount = parsedList.length + npsList.length;
+      if (gNew + gVrDup + gGrowwDup > 0) {
+        parts.push(
+          `Groww MF: ${gNew} new, ${gVrDup} already in VR, ${gGrowwDup} duplicates skipped`,
+        );
+      }
+      const fileCount = parsedList.length + npsList.length + growwList.length;
       setDone(
         parts.length > 0
           ? `${parts.join(' · ')} → ${labelOf(owner)}${fileCount > 1 ? ` (${fileCount} files)` : ''}`
@@ -454,6 +679,10 @@ export default function HoldingsUpload({
       );
       setParsedList([]);
       setNpsList([]);
+      setGrowwList([]);
+      setGrowwMapping({});
+      setGrowwSelection({});
+      setGrowwSyncWarnings(growwWarnings);
       onSaved();
       onImportSuccess?.(owner);
       onExternalClose?.();
@@ -542,11 +771,8 @@ export default function HoldingsUpload({
     }
   }
 
-  const allUpToDate =
-    parsedList.length > 0 && parsedList.every((entry) => entryUpToDate(entry));
-
-  const hasFiles = parsedList.length > 0 || npsList.length > 0;
-  const fileCount = parsedList.length + npsList.length;
+  const hasFiles = parsedList.length > 0 || npsList.length > 0 || growwList.length > 0;
+  const fileCount = parsedList.length + npsList.length + growwList.length;
 
   // --- Phase 6A: detected heading, mismatch guard, confirmed owner ---------
   // Phase 7B: a CRA subscriber name is a full printed name, so it is resolved
@@ -554,6 +780,8 @@ export default function HoldingsUpload({
   const parsedOwnerKeys = [
     ...parsedList.map((e) => ownerKey(e.parsed.statement.portfolio_owner)),
     ...npsList.map((e) => ownerKey(e.parsed.detectedOwner)),
+    // Groww row-4 hint: a display name, resolved like the others below.
+    ...growwList.map((e) => ownerKey(e.parsed.ownerHint)),
   ]
     .map((k) => {
       const m = matchOwnerKey(knownOwners, k);
@@ -579,6 +807,99 @@ export default function HoldingsUpload({
   const needsExplicitConfirm = hasFiles && (headingsDisagree || detectedKey === null);
   const canSave = !busy && confirmedOwner !== '' && (!needsExplicitConfirm || ownerConfirmed);
 
+  // --- Groww MF preview -----------------------------------------------------
+  // Reference data (MF holdings + saved txns) for the CONFIRMED owner only —
+  // a mid-switch render must never show the previous owner's dropdown data.
+  // Plain derivations (not useMemo): the React-Compiler lint rejects manual
+  // memoization here, and Groww exports are small enough to recompute per
+  // render — which is exactly what keeps classifyGrowwRows accurate when the
+  // user changes a scheme mapping.
+  const growwHoldingsForOwner = growwDataOwner === confirmedOwner ? growwHoldings : [];
+  const growwExistingForOwner = growwDataOwner === confirmedOwner ? growwExisting : [];
+  const growwComparing = growwList.length > 0 && growwDataOwner !== confirmedOwner;
+
+  useEffect(() => {
+    if (growwList.length === 0 || confirmedOwner === '') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const db = getSupabase();
+        const owner = confirmedOwner;
+        const [holdings, txns] = await Promise.all([
+          fetchMfHoldings(db, owner),
+          fetchGrowwExistingTxns(db, owner),
+        ]);
+        if (cancelled) return;
+        setGrowwHoldings(holdings);
+        setGrowwExisting(txns);
+        setGrowwDataOwner(owner);
+      } catch (e) {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : 'Could not load existing MF data for comparison.');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [growwList, confirmedOwner]);
+
+  // Unique scheme names across the picked Groww files (the mapper rows).
+  const growwSchemes = Array.from(
+    new Set(growwList.flatMap((e) => e.parsed.rows.map((r) => r.name))),
+  );
+  // Auto-match per scheme (Jaccard token match); '' = no confident match.
+  const growwAutoMatch: Record<string, string> = {};
+  for (const s of growwSchemes) growwAutoMatch[s] = matchGrowwScheme(s, growwHoldingsForOwner) ?? '';
+  // Effective mapping: explicit user choice wins, else auto-match, else new.
+  const growwEffectiveMapping: Record<string, string> = {};
+  for (const s of growwSchemes) growwEffectiveMapping[s] = growwMapping[s] ?? growwAutoMatch[s] ?? '';
+
+  // Classify every parsed row (mapping applied) against the saved ledger.
+  // Re-runs on every render — including immediately after a mapping change —
+  // so cross-source dedupe stays accurate.
+  const growwFlat: Array<{ rowKey: string; fileName: string; row: GrowwMfRow }> = [];
+  // Per-entry row ranges, recomputed every render from the CURRENT growwList.
+  const growwRowRanges: Array<{ start: number; end: number }> = [];
+  growwList.forEach((entry) => {
+    const start = growwFlat.length;
+    entry.parsed.rows.forEach((row, rowIdx) => {
+      const mappedKey = growwEffectiveMapping[row.name];
+      const effective =
+        mappedKey && mappedKey !== row.instrument_key ? { ...row, instrument_key: mappedKey } : row;
+      growwFlat.push({
+        rowKey: `${entry.fileName}#${rowIdx}`,
+        fileName: entry.fileName,
+        row: effective,
+      });
+    });
+    growwRowRanges.push({ start, end: growwFlat.length });
+  });
+  const growwClassified = classifyGrowwRows(
+    growwFlat.map((f) => f.row),
+    growwExistingForOwner,
+  );
+  const growwRowViews: GrowwRowView[] = growwFlat.map((f, i) => ({
+    ...f,
+    verdict: growwClassified[i].verdict,
+    matchedSource: growwClassified[i].matchedSource,
+  }));
+
+  /** Verdict default: new rows checked; VR/duplicate rows unchecked. */
+  const growwIsChecked = (rowKey: string, verdict: GrowwDedupeVerdict): boolean =>
+    rowKey in growwSelection ? growwSelection[rowKey] : verdict === 'new';
+
+  const growwSelectedCount = growwRowViews.filter(
+    (v) => v.verdict !== 'exact_dup' && growwIsChecked(v.rowKey, v.verdict),
+  ).length;
+
+  const growwUpToDate =
+    growwList.length > 0 && growwRowViews.length > 0 && growwSelectedCount === 0;
+  const allUpToDate =
+    (parsedList.length + growwList.length) > 0 &&
+    parsedList.every((entry) => entryUpToDate(entry)) &&
+    growwUpToDate;
+
   /** 1-click "Switch target to <DetectedOwner>" (manual override stays free). */
   function switchTargetToDetected() {
     if (detectedKey === null) return;
@@ -596,6 +917,10 @@ export default function HoldingsUpload({
   function cancel() {
     setParsedList([]);
     setNpsList([]);
+    setGrowwList([]);
+    setGrowwMapping({});
+    setGrowwSelection({});
+    setGrowwSyncWarnings([]);
     setError(null);
     setDone(null);
     setOwnerConfirmed(false);
@@ -611,6 +936,10 @@ export default function HoldingsUpload({
     setNpsList((list) => list.filter((_, i) => i !== idx));
   }
 
+  function removeGrowwAt(idx: number) {
+    setGrowwList((list) => list.filter((_, i) => i !== idx));
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
@@ -623,8 +952,9 @@ export default function HoldingsUpload({
           {busy ? 'Working…' : 'Upload Statements (.xls, .csv)'}
         </button>
         <p className="text-xs text-slate-400">
-          Value Research Holdings Statement &amp; Transaction History (.xls), or the
-          Protean CRA NPS Transaction Statement (.csv)
+          Value Research Holdings Statement &amp; Transaction History (.xls), the
+          Protean CRA NPS Transaction Statement (.csv), or a Groww Mutual Fund
+          Transactions export (.xlsx)
         </p>
         <input
           ref={fileRef}
@@ -641,6 +971,7 @@ export default function HoldingsUpload({
 
       {error ? <Banner kind="error">{error}</Banner> : null}
       {done ? <Banner kind="success">{done}</Banner> : null}
+      {growwSyncWarnings.length > 0 ? <Warnings warnings={growwSyncWarnings} /> : null}
 
       {hasFiles ? (
         <div className="surface-panel rounded-2xl p-4">
@@ -693,6 +1024,12 @@ export default function HoldingsUpload({
                   <p key={`${entry.fileName}-${idx}`} className="text-xs">• {note}</p>
                 ) : null;
               })}
+              {growwList.map((entry, idx) => (
+                <p key={`${entry.fileName}-${idx}`} className="text-xs">
+                  • Already up to date — all {entry.parsed.rows.length} Groww MF
+                  transactions already imported. {entry.fileName}
+                </p>
+              ))}
             </Banner>
           ) : null}
 
@@ -731,6 +1068,14 @@ export default function HoldingsUpload({
                       {labelOf(ownerKey(entry.parsed.statement.portfolio_owner))}&quot;
                     </li>
                   ))}
+                  {growwList
+                    .filter((e) => ownerKey(e.parsed.ownerHint) !== '')
+                    .map((entry, idx) => (
+                      <li key={`${entry.fileName}-${idx}`}>
+                        • {entry.fileName} — heading &quot;
+                        {labelOf(ownerKey(entry.parsed.ownerHint))}&quot;
+                      </li>
+                    ))}
                 </ul>
                 <p className="mt-2 text-xs">Confirm one portfolio below to import all files into it.</p>
               </AmberBanner>
@@ -885,6 +1230,39 @@ export default function HoldingsUpload({
               ))}
             </ul>
           ) : null}
+          {growwList.length > 0 ? (
+            <ul className="mt-2 space-y-2">
+              {growwList.map((entry, idx) => {
+                const range = growwRowRanges[idx] ?? { start: 0, end: 0 };
+                const entryViews = growwRowViews.slice(range.start, range.end);
+                const fresh = entryViews.filter((v) => v.verdict === 'new').length;
+                const vrDup = entryViews.filter((v) => v.verdict === 'cross_source_dup').length;
+                const dup = entryViews.length - fresh - vrDup;
+                return (
+                  <li key={`${entry.fileName}-${idx}`} className="flex items-center gap-2 text-xs text-gray-200">
+                    <span
+                      aria-hidden="true"
+                      className={`h-2 w-2 shrink-0 rounded-full ${fresh > 0 ? 'bg-emerald-400' : 'bg-slate-400'}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      {`Groww MF Transactions — ${labelOf(confirmedOwner)} · ${entry.parsed.rows.length} rows · ${entry.fileName} · ${fresh} new · ${vrDup} already in VR · ${dup} duplicate`}
+                    </span>
+                    {growwList.length > 1 ? (
+                      <button
+                        type="button"
+                        className="min-h-10 shrink-0 rounded-lg px-2 text-xs text-slate-400 transition-colors hover:text-gray-200 focus:ring-2 focus:ring-blue-400/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                        aria-label={`Remove ${entry.fileName}`}
+                        disabled={busy}
+                        onClick={() => removeGrowwAt(idx)}
+                      >
+                        ✕
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
         </div>
       ) : null}
 
@@ -899,6 +1277,29 @@ export default function HoldingsUpload({
           <TxnPreview key={`${entry.fileName}-${idx}`} st={entry.parsed.statement} diff={entry.txnDiff} />
         ),
       )}
+
+      {growwList.map((entry, idx) => (
+        <GrowwPreview
+          key={`${entry.fileName}-${idx}`}
+          fileName={entry.fileName}
+          rows={growwRowViews.slice(
+            (growwRowRanges[idx] ?? { start: 0, end: 0 }).start,
+            (growwRowRanges[idx] ?? { start: 0, end: 0 }).end,
+          )}
+          schemes={Array.from(new Set(entry.parsed.rows.map((r) => r.name)))}
+          holdings={growwHoldingsForOwner}
+          mapping={growwEffectiveMapping}
+          ownerLabel={labelOf(confirmedOwner)}
+          comparing={growwComparing}
+          onMappingChange={(scheme, instrumentKey) =>
+            setGrowwMapping((prev) => ({ ...prev, [scheme]: instrumentKey }))
+          }
+          isRowChecked={growwIsChecked}
+          onToggleRow={(rowKey, checked) =>
+            setGrowwSelection((prev) => ({ ...prev, [rowKey]: checked }))
+          }
+        />
+      ))}
     </div>
   );
 }
@@ -1070,6 +1471,159 @@ function TxnPreview({ st, diff }: { st: VrTxnStatement; diff?: TxnDiff }) {
                 </td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Groww MF transaction export preview: the scheme mapper (Groww scheme →
+ * existing MF holding, or a new one) plus the dedupe row list. Changing a
+ * mapping re-runs classifyGrowwRows upstream, so badges/counts stay accurate.
+ */
+function GrowwPreview({
+  fileName,
+  rows,
+  schemes,
+  holdings,
+  mapping,
+  ownerLabel,
+  comparing,
+  onMappingChange,
+  isRowChecked,
+  onToggleRow,
+}: {
+  fileName: string;
+  rows: GrowwRowView[];
+  schemes: string[];
+  holdings: GrowwHoldingLike[];
+  mapping: Record<string, string>;
+  ownerLabel: string;
+  comparing: boolean;
+  onMappingChange: (scheme: string, instrumentKey: string) => void;
+  isRowChecked: (rowKey: string, verdict: GrowwDedupeVerdict) => boolean;
+  onToggleRow: (rowKey: string, checked: boolean) => void;
+}) {
+  const counts = {
+    fresh: rows.filter((v) => v.verdict === 'new').length,
+    vrDup: rows.filter((v) => v.verdict === 'cross_source_dup').length,
+    growwDup: rows.filter((v) => v.verdict === 'exact_dup').length,
+  };
+
+  return (
+    <div className="surface-panel rounded-2xl p-4">
+      <div className="mb-3">
+        <h3 className="text-sm font-semibold text-gray-100">Groww MF Transactions details</h3>
+        <p className="text-xs text-gray-500">
+          {fileName} · Importing into {ownerLabel} · {rows.length} rows
+        </p>
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-2" aria-label="Groww dedup summary">
+        <Badge text={`${counts.fresh} new`} tone="new" />
+        <Badge text={`${counts.vrDup} already in VR`} tone="warn" />
+        <Badge text={`${counts.growwDup} duplicate`} tone="muted" />
+      </div>
+
+      {comparing ? (
+        <p className="mb-3 text-xs text-slate-400">
+          Comparing against the saved ledger for {ownerLabel}…
+        </p>
+      ) : null}
+
+      <div className="mb-3 rounded-xl border border-slate-700/80 p-3">
+        <h4 className="text-xs font-semibold text-gray-100">Scheme mapping</h4>
+        <p className="mt-1 text-xs text-slate-400">
+          Match each Groww scheme to an existing MF holding, or create a new one.
+          Changing a mapping re-checks duplicates immediately.
+        </p>
+        {schemes.map((scheme) => (
+          <div key={scheme} className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="min-w-40 flex-1 text-sm text-gray-200">{scheme}</span>
+            <select
+              aria-label={`Map scheme ${scheme}`}
+              className="min-h-10 w-full rounded-lg border border-gray-700 bg-gray-900 px-3 py-2 text-sm text-white focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60 sm:w-auto sm:max-w-80"
+              value={mapping[scheme] ?? ''}
+              onChange={(e) => onMappingChange(scheme, e.target.value)}
+            >
+              <option value="">+ Create new holding</option>
+              {holdings.map((h) => (
+                <option key={h.instrument_key} value={h.instrument_key}>
+                  {h.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-gray-400">
+              <th className="pb-2 pr-3">Save</th>
+              <th className="pb-2 pr-3">Date</th>
+              <th className="pb-2 pr-3">Scheme</th>
+              <th className="pb-2 pr-3">Type</th>
+              <th className="pb-2 pr-3 text-right">Units</th>
+              <th className="pb-2 pr-3 text-right">NAV</th>
+              <th className="pb-2 pr-3 text-right">Amount</th>
+              <th className="pb-2">Status</th>
+            </tr>
+          </thead>
+          <tbody className="text-gray-200">
+            {rows.map((v) => {
+              const disabled = v.verdict === 'exact_dup';
+              const checked = isRowChecked(v.rowKey, v.verdict) && !disabled;
+              return (
+                <tr key={v.rowKey} className="border-t border-gray-800">
+                  <td className="py-2 pr-3">
+                    <input
+                      type="checkbox"
+                      aria-label={`Save ${v.row.txn_date} ${v.row.name}`}
+                      className="h-4 w-4 cursor-pointer accent-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                      checked={checked}
+                      disabled={disabled}
+                      onChange={(e) => onToggleRow(v.rowKey, e.target.checked)}
+                    />
+                  </td>
+                  <td className="py-2 pr-3 tabular text-xs">{v.row.txn_date}</td>
+                  <td className="py-2 pr-3">{v.row.name}</td>
+                  <td className="py-2 pr-3 text-xs text-gray-400">{TXN_LABEL[v.row.txn_type]}</td>
+                  <td className="py-2 pr-3 text-right tabular">
+                    {v.row.units !== null ? v.row.units : '—'}
+                  </td>
+                  <td className="py-2 pr-3 text-right tabular">
+                    {v.row.price_minor !== null ? formatINR(v.row.price_minor) : '—'}
+                  </td>
+                  <td
+                    className={`py-2 pr-3 text-right tabular ${
+                      v.row.amount_minor >= 0 ? 'text-emerald-400' : 'text-gray-200'
+                    }`}
+                  >
+                    {formatINRSigned(v.row.amount_minor)}
+                  </td>
+                  <td className="py-2">
+                    {v.verdict === 'new' ? (
+                      <Badge text="New" tone="new" />
+                    ) : v.verdict === 'cross_source_dup' ? (
+                      <Badge
+                        text={
+                          v.matchedSource && v.matchedSource.startsWith('vr')
+                            ? 'Already in ledger (VR)'
+                            : `Already in ledger (${v.matchedSource ?? 'VR'})`
+                        }
+                        tone="warn"
+                      />
+                    ) : (
+                      <Badge text="Duplicate (Groww)" tone="muted" />
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

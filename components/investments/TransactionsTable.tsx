@@ -14,6 +14,7 @@ const TYPE_LABEL: Record<VrTxnType, string> = {
   bonus: 'Bonus',
   split: 'Split',
   dividend: 'Dividend',
+  switch: 'Switch',
   demerger_in: 'Demerger In',
   demerger_out: 'Demerger Out',
   expense: 'Expense',

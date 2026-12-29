@@ -3,13 +3,16 @@
 /** Phase 7A: 'nps' added — CHECK widened by migration 20261227_add_nps_asset_class.sql. */
 export type VrAssetClass = 'mf' | 'stock' | 'sgb' | 'nps';
 
-/** Maps to public.investment_transactions.txn_type CHECK (migration 20261220). */
+/** Maps to public.investment_transactions.txn_type CHECK (migration 20261220).
+ * 'switch' is already permitted by the DB CHECK — added for Groww MF
+ * SWITCH-IN / SWITCH-OUT rows (Phase 1B-1). */
 export type VrTxnType =
   | 'buy'
   | 'sell'
   | 'bonus'
   | 'split'
   | 'dividend'
+  | 'switch'
   | 'demerger_in'
   | 'demerger_out'
   | 'expense';
@@ -240,4 +243,72 @@ export interface NpsSchemePlan {
   /** Same sum over contributions already present in the DB (skipped). */
   duplicate_purchase_cost_minor: number;
   duplicate_count: number;
+}
+
+// ---------------------------------------------------------------------------
+// Groww MF transaction export (.xlsx) — Phase 1B-1.
+// ---------------------------------------------------------------------------
+
+/**
+ * One parsed transaction row from a Groww "Transactions" sheet export.
+ * Mirrors VrTxnRow's DB payload shape (no folio/brokerage columns in this
+ * export). `instrument_key` defaults to `mf:<SCHEME NAME>` — the scheme
+ * mapper (matchGrowwScheme) may remap it onto an existing holding key.
+ */
+export interface GrowwMfRow {
+  portfolio_owner: string;
+  txn_date: string;
+  txn_type: VrTxnType;
+  asset_class: 'mf';
+  /** Scheme name exactly as printed in the file. */
+  name: string;
+  instrument_key: string;
+  units: number | null;
+  /** NAV in paise. */
+  price_minor: number | null;
+  /** Signed paise: buy/switch-in/expense negative, sell/dividend/switch-out positive. */
+  amount_minor: number;
+  /** Deterministic idempotency key: fnv1a(baseKey) + per-occurrence index. */
+  dedup_hash: string;
+}
+
+/** The whole parsed Groww MF workbook. */
+export interface GrowwMfStatement {
+  fileName: string;
+  /** Raw row-4 "Name" hint from the file (NOT normalized/owner slug). */
+  ownerHint: string | null;
+  /** The user-confirmed portfolio owner slug the rows were parsed for. */
+  portfolioOwner: string;
+  rows: GrowwMfRow[];
+  warnings: string[];
+}
+
+/** Two-layer dedupe verdict for a parsed Groww row (classifyGrowwRows). */
+export type GrowwDedupeVerdict = 'new' | 'exact_dup' | 'cross_source_dup';
+
+/** A saved investment_transactions row shape the cross-source matcher accepts. */
+export interface GrowwExistingTxnLike {
+  dedup_hash: string;
+  instrument_key: string;
+  txn_type: string;
+  txn_date: string;
+  amount_minor: number;
+  units: number | null;
+  /** e.g. 'vr_history' — Groww-sourced rows are excluded from cross-source matching. */
+  source: string;
+}
+
+/** One parsed Groww row plus its dedupe verdict against saved rows. */
+export interface GrowwClassifiedRow {
+  row: GrowwMfRow;
+  verdict: GrowwDedupeVerdict;
+  /** For cross_source_dup: the saved row's source that matched (e.g. 'vr_history'). */
+  matchedSource?: string;
+}
+
+/** A holdings row shape the Groww scheme matcher accepts (subset of InvestmentHoldingRow). */
+export interface GrowwHoldingLike {
+  instrument_key: string;
+  name: string;
+  asset_class: string;
 }

@@ -537,7 +537,7 @@ function parseTxnHistory(
   const warnings: string[] = [];
   const rows: VrTxnRow[] = [];
   const counts: Record<VrTxnType, number> = {
-    buy: 0, sell: 0, bonus: 0, split: 0, dividend: 0, demerger_in: 0, demerger_out: 0, expense: 0,
+    buy: 0, sell: 0, bonus: 0, split: 0, dividend: 0, switch: 0, demerger_in: 0, demerger_out: 0, expense: 0,
   };
   const seenBase = new Map<string, number>();
   let owner: string | null = null;
