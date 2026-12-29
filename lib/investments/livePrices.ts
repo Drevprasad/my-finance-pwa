@@ -28,6 +28,8 @@ export const AMFI_NAV_URL = 'https://www.amfiindia.com/spages/NAVAll.txt';
 export const NSE_EQUITY_CSV_URL =
   'https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv';
 const NSE_CACHE_MS = 24 * 60 * 60 * 1000;
+/** Hard cap on the NSE CSV fetch so a stalled connection cannot hang the route. */
+const NSE_TIMEOUT_MS = 10_000;
 const YAHOO_HOSTS = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
 
 /**
@@ -279,17 +281,43 @@ const YAHOO_PLANS: { host: string; label: string; headers: Record<string, string
     } },
 ];
 
+/** Hard cap per fetch attempt — a stalled Yahoo connection must not hang the
+ * route forever (undici would otherwise hold it for minutes). */
+const YAHOO_TIMEOUT_MS = 7000;
+
+/** Dividend-sync-only plan order (VERIFIED 2026-12-29: UA-bearing requests
+ * got 429 while bare no-UA requests got 200 in <300ms): the working no-UA
+ * plan first with one retry, then the UA plans trimmed to a single attempt
+ * each so a 429 burst cannot burn the full 4-attempt UA retry budget.
+ * fetchYahooQuote keeps the default YAHOO_PLANS order unchanged. */
+const YAHOO_PLANS_NO_UA_FIRST: typeof YAHOO_PLANS = [
+  { host: YAHOO_HOSTS[0], label: 'query1 no-UA', retries: 2, headers: YAHOO_PLANS[2].headers },
+  { host: YAHOO_HOSTS[0], label: 'query1', retries: 1, headers: YAHOO_PLANS[0].headers },
+  { host: YAHOO_HOSTS[1], label: 'query2', retries: 1, headers: YAHOO_PLANS[1].headers },
+];
+
+export interface YahooGetJsonOptions {
+  /** Hard cap per fetch attempt (default YAHOO_TIMEOUT_MS). */
+  timeoutMs?: number;
+  /** Try the no-UA plan first — dividend sync only (YAHOO_PLANS_NO_UA_FIRST). */
+  preferNoUa?: boolean;
+}
+
 export async function yahooGetJson(
   path: string,
+  options: YahooGetJsonOptions = {},
 ): Promise<{ json: unknown; error: string | null }> {
+  const timeoutMs = options.timeoutMs ?? YAHOO_TIMEOUT_MS;
+  const plans = options.preferNoUa ? YAHOO_PLANS_NO_UA_FIRST : YAHOO_PLANS;
   let error = 'Yahoo request failed';
-  for (const plan of YAHOO_PLANS) {
+  for (const plan of plans) {
     for (let attempt = 0; attempt < plan.retries; attempt += 1) {
       if (attempt > 0) await sleep(attempt * 800);
       try {
         const res = await fetch(`${plan.host}${path}`, {
           headers: plan.headers,
           cache: 'no-store',
+          signal: AbortSignal.timeout(timeoutMs),
         });
         error = `Yahoo ${res.status} (${plan.label})`;
         if (res.ok) {
@@ -302,9 +330,12 @@ export async function yahooGetJson(
         }
         if (res.status !== 429 && res.status < 500) break;
       } catch (err) {
-        error = `Yahoo network error (${plan.label}): ${
-          err instanceof Error ? err.message : String(err)
-        }`;
+        error =
+          err instanceof Error && err.name === 'TimeoutError'
+            ? `Yahoo timed out after ${timeoutMs}ms (${plan.label})`
+            : `Yahoo network error (${plan.label}): ${
+                err instanceof Error ? err.message : String(err)
+              }`;
       }
     }
   }
@@ -316,11 +347,12 @@ export async function yahooGetJson(
  * and prefers EQUITY/ETF quote types. Returns null when nothing usable is found
  * — the caller keeps the snapshot price and reports the row as unresolved.
  */
-export async function searchNseSymbol(query: string): Promise<string | null> {
+export async function searchNseSymbol(query: string, timeoutMs?: number): Promise<string | null> {
   const q = query.trim();
   if (!q) return null;
   const { json } = await yahooGetJson(
     `/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=5&newsCount=0`,
+    { timeoutMs },
   );
   const quotes = (json as { quotes?: { symbol?: string; quoteType?: string }[] } | null)?.quotes ?? [];
   const usable = quotes.filter((r) => typeof r.symbol === 'string' && /\.(NS|BO)$/i.test(r.symbol));
@@ -470,13 +502,14 @@ export function parseEquityCsv(text: string): Map<string, string> {
  * Throws `NSE CSV fetch failed: HTTP <status>` when upstream refuses, so the
  * caller can surface it once instead of per holding.
  */
-export async function fetchNseEquitySymbols(): Promise<{ symbols: Map<string, string>; cached: boolean }> {
+export async function fetchNseEquitySymbols(timeoutMs = NSE_TIMEOUT_MS): Promise<{ symbols: Map<string, string>; cached: boolean }> {
   if (nseCache !== null && Date.now() - nseCache.at < NSE_CACHE_MS) {
     return { symbols: nseCache.symbols, cached: true };
   }
   const res = await fetch(NSE_EQUITY_CSV_URL, {
     headers: { 'User-Agent': USER_AGENT, Accept: 'text/csv,*/*' },
     cache: 'no-store',
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`NSE CSV fetch failed: HTTP ${res.status}`);
   const symbols = parseEquityCsv(await res.text());
@@ -506,6 +539,95 @@ export async function mapLimit<T, R>(
     Array.from({ length: Math.min(Math.max(1, limit), items.length) }, worker),
   );
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Dividend history (Yahoo `events=div,splits`) — backfill support for
+// app/api/investments/dividends/sync/route.ts.
+// ---------------------------------------------------------------------------
+
+/** One Yahoo dividend event: ex-date (IST) + dividend per share in the quote
+ * currency (INR for .NS symbols). `dps` keeps FULL precision — fractional
+ * payouts exist (e.g. 1.487784); the caller rounds to paise exactly once. */
+export interface YahooDividendEvent {
+  exDate: string;
+  dps: number;
+}
+
+export interface YahooSplitEvent {
+  date: string;
+  /** Ratio string as Yahoo reports it, e.g. "5:1". */
+  ratio: string;
+}
+
+export interface YahooDividendHistory {
+  dividends: YahooDividendEvent[];
+  splits: YahooSplitEvent[];
+}
+
+/** Epoch seconds → YYYY-MM-DD in Asia/Kolkata (+5:30, no DST) — same shift as
+ * fetchYahooQuote's asOf, so event days match the exchange's calendar day. */
+function epochSecondsToIsoDateIST(epochSeconds: number): string {
+  const ist = new Date(epochSeconds * 1000 + 5.5 * 60 * 60 * 1000);
+  return `${pad4(String(ist.getUTCFullYear()))}-${pad2(String(ist.getUTCMonth() + 1))}-${pad2(
+    String(ist.getUTCDate()),
+  )}`;
+}
+
+/**
+ * Dividend + split history for one Yahoo symbol via the same v8 chart endpoint
+ * as fetchYahooQuote (`events=div,splits&range=1y&interval=1d`). Uses the
+ * no-UA-first plan order (verified working while UA-bearing requests get 429)
+ * with a per-attempt timeout, so a throttled or stalled Yahoo can never hang
+ * the caller. Returns `{ history: null, error }` on ANY upstream problem
+ * (timeout/429/network) so the caller surfaces it in `errors[]`.
+ */
+export async function fetchYahooDividendEvents(
+  symbol: string,
+  timeoutMs?: number,
+): Promise<{ history: YahooDividendHistory | null; error: string | null }> {
+  const { json, error } = await yahooGetJson(
+    `/v8/finance/chart/${encodeURIComponent(symbol)}?events=div,splits&range=1y&interval=1d`,
+    { preferNoUa: true, timeoutMs },
+  );
+  if (error !== null) return { history: null, error };
+  const result = (json as {
+    chart?: {
+      result?: {
+        events?: {
+          /** VERIFIED 2026-12-29 against live API: Yahoo's key is `dividends`
+           * (plural) — reading `dividend` silently yielded zero events. */
+          dividends?: Record<string, { amount?: unknown }>;
+          splits?: Record<string, { ratio?: unknown; numerator?: unknown; denominator?: unknown }>;
+        };
+      }[];
+    };
+  })?.chart?.result?.[0];
+  const events = result?.events ?? {};
+
+  const dividends: YahooDividendEvent[] = [];
+  for (const [epochStr, ev] of Object.entries(events.dividends ?? {})) {
+    const epoch = Number(epochStr);
+    const dps = Number(ev?.amount);
+    if (!Number.isFinite(epoch) || !Number.isFinite(dps) || dps <= 0) continue;
+    dividends.push({ exDate: epochSecondsToIsoDateIST(epoch), dps });
+  }
+  // Deterministic order: ex-date asc, then amount asc (same-day tie-break).
+  dividends.sort((a, b) => (a.exDate === b.exDate ? a.dps - b.dps : a.exDate < b.exDate ? -1 : 1));
+
+  const splits: YahooSplitEvent[] = [];
+  for (const [epochStr, ev] of Object.entries(events.splits ?? {})) {
+    const epoch = Number(epochStr);
+    if (!Number.isFinite(epoch)) continue;
+    let ratio = typeof ev?.ratio === 'string' ? ev.ratio : null;
+    if (ratio === null && ev?.numerator != null && ev?.denominator != null) {
+      ratio = `${String(ev.numerator)}:${String(ev.denominator)}`;
+    }
+    splits.push({ date: epochSecondsToIsoDateIST(epoch), ratio: ratio ?? 'unknown' });
+  }
+  splits.sort((a, b) => (a.date === b.date ? a.ratio.localeCompare(b.ratio) : a.date < b.date ? -1 : 1));
+
+  return { history: { dividends, splits }, error: null };
 }
 // ---------------------------------------------------------------------------
 // Phase 7A — NPS scheme NAVs from npsnav.in (PFRDA-derived).

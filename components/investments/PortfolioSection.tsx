@@ -8,6 +8,7 @@ import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import LivePricesButton from '@/components/investments/LivePricesButton';
 import MemberFilterBanner from '@/components/investments/MemberFilterBanner';
+import SyncDividendsButton from '@/components/investments/SyncDividendsButton';
 import { formatRefreshDateTime, useLastManualRefreshAt } from '@/lib/investments/formatRefreshTime';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
@@ -288,6 +289,12 @@ export default function PortfolioSection() {
                   void loadAll();
                 }}
                 hideTimestamp
+              />
+              <SyncDividendsButton
+                owner={owner}
+                onDone={() => {
+                  void loadAll();
+                }}
               />
               {/* Tweak #2: "+ Add Portfolio" moved out of the card grid into
                   the header; Details/Compact toggles the Family strip between
