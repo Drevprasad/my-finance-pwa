@@ -36,7 +36,7 @@ const VARIANTS: Record<Variant, string> = {
 
 /** min-h-11 = 44px touch target. */
 export function btn(variant: Variant = 'primary', extra = ''): string {
-  return `inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${extra}`;
+  return `inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50 ${VARIANTS[variant]} ${extra}`;
 }
 
 export function Banner({ kind, children }: { kind: 'info' | 'error' | 'success'; children: ReactNode }) {

@@ -30,6 +30,7 @@ Full pre-compact text: `docs/archive/ROADMAP-2026-12.md` (archived 2026-12-26). 
 - [x] UI-2 Home & Settings desktop layouts, `wide` prop — `0f3f342` (2026-12-14; old "2026-07-16" date was wrong)
 - [x] UI-3 Reports desktop polish + compact header, full-width shell — `a756105` (2026-12-14; same date correction)
 - [x] UI-4 Investments page + 2xl split Reports workspace, mobile bottom-nav — `6b64ab0` (2026-12-15)
+- [x] Settings a11y polish: segmented tabs, WCAG contrast, focus rings, sentence case, tabular numerals — `465dff7` (2026-12-28)
 
 ## Done — Import & data hygiene
 
@@ -55,6 +56,9 @@ Full pre-compact text: `docs/archive/ROADMAP-2026-12.md` (archived 2026-12-26). 
 - [x] Holdings polish + clubbed-stock XIRR fix + refresh timestamps — `4454468` (2026-12-22)
 - [x] Ledger Calendar + subtotals `f4478a1`; today-pill polish `841d79d`; craft audit `1ae5c7e` (2026-12-25)
 - [x] Design audit modules #1–#4 (shell, ledger, reports, investments) — `5f1a56e`, `b060fd0`, `2d1a396`, `30d177d` (2026-12-25)
+- [x] Yahoo dividend auto-sync (preview/apply modal, VR dedupe) — `687590d` (2026-12-29)
+- [x] SGB sync headless Chromium fallback (retry when Chrome CDP unavailable) — `ce9a662`, merge `8f6ce03` (2026-12-29)
+- [x] Dividend summaries: family cards, tax FY card, transactions Dividends tab — `bdb90ea` (2026-12-29, owner-verified)
 
 ## Active / unverified — `[~] BUILT`, awaiting owner browser check
 
