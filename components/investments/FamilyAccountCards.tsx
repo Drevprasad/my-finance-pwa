@@ -12,6 +12,7 @@ import {
   xirrTone,
 } from '@/lib/investments/xirr';
 import { computeDayChange, type DayChangeResult } from '@/lib/investments/overviewMetrics';
+import { summarizeDividends } from '@/lib/investments/dividendSummary';
 import type {
   InvestmentHoldingRow,
   InvestmentTransactionRow,
@@ -273,6 +274,50 @@ function DayChangeLine({ day }: { day: DayChangeResult }) {
   );
 }
 
+/** Dividends readout line — EXPANDED cards only (the compact strip stays
+ *  untouched). Compact lifetime total (emerald-400, exact rupees in the title
+ *  tooltip) + muted trailing-12M figure; "—" (slate, never colour-alone) for a
+ *  zero total / the NPS scope (NPS pays no dividends). Links to the Dividends
+ *  tab of /investments/transactions; stopPropagation keeps the click from
+ *  toggling the card scope (same pattern as FooterLinks). `today` is null
+ *  until mounted, so the 12M figure is simply absent on the first render. */
+function DividendsLine({
+  totalMinor,
+  trailing12mMinor,
+  href,
+}: {
+  totalMinor: number;
+  trailing12mMinor: number | null;
+  href: string;
+}) {
+  const has = totalMinor > 0;
+  return (
+    <Link
+      href={href}
+      onClick={(e) => e.stopPropagation()}
+      title={
+        has
+          ? `Lifetime dividends ${formatINR(totalMinor)}` +
+            (trailing12mMinor !== null ? ` · last 12M ${formatINR(trailing12mMinor)}` : '')
+          : 'No dividends recorded'
+      }
+      className="mt-2 flex flex-wrap items-baseline gap-x-2 rounded focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+    >
+      <span className="text-xs text-slate-400">Dividends</span>
+      <span
+        className={`text-sm font-bold tabular-nums ${has ? 'text-emerald-400' : 'text-slate-400'}`}
+      >
+        {has ? formatINRCompact(totalMinor) : '—'}
+      </span>
+      {has && trailing12mMinor !== null ? (
+        <span className="text-xs tabular-nums text-slate-500">
+          {formatINRCompact(trailing12mMinor)} 12M
+        </span>
+      ) : null}
+    </Link>
+  );
+}
+
 /** Selected marker — text, not colour alone. */
 function SelectedMark({ label = 'Selected' }: { label?: string }) {
   return (
@@ -409,6 +454,7 @@ export default function FamilyAccountCards({
   const familyOn = selectedOwners.size === 0;
 
   const familyMetric = metricFor(holdings, txns, today);
+  const familyDividends = summarizeDividends(txns, today);
 
   // Compact strip (default, T1): Family tile first, compact market value
   // (hover title = exact rupees) and the clean return pair (T3); clicking a tile toggles selection
@@ -500,6 +546,11 @@ export default function FamilyAccountCards({
               </p>
             ) : null}
           </div>
+          <DividendsLine
+            totalMinor={familyDividends.totalMinor}
+            trailing12mMinor={familyDividends.trailing12mMinor}
+            href="/investments/transactions?tab=dividends"
+          />
           <p className="mt-2 text-xs tabular text-slate-400">
             {familyMetric.holdingsCount} holding{familyMetric.holdingsCount === 1 ? '' : 's'}
           </p>
@@ -518,11 +569,17 @@ export default function FamilyAccountCards({
 
       {/* One card per existing portfolio owner. */}
       {owners.map((o) => {
+        const ownerTxns = txns.filter((t) => t.portfolio_owner === o);
         const m = metricFor(
           holdings.filter((r) => r.portfolio_owner === o),
-          txns.filter((t) => t.portfolio_owner === o),
+          ownerTxns,
           today,
         );
+        // NPS pays no dividends; its readout stays "—" like any zero scope.
+        const divSummary =
+          o.toLowerCase() === 'nps'
+            ? { totalMinor: 0, trailing12mMinor: null }
+            : summarizeDividends(ownerTxns, today);
         const on = selectedOwners.has(o);
         return (
           <div
@@ -565,6 +622,11 @@ export default function FamilyAccountCards({
                 </p>
               ) : null}
             </div>
+            <DividendsLine
+              totalMinor={divSummary.totalMinor}
+              trailing12mMinor={divSummary.trailing12mMinor}
+              href={`/investments/transactions?tab=dividends&owner=${encodeURIComponent(o)}`}
+            />
             <SyncLine metric={m} />
             <div className={FOOTER_CLS}>
               <FooterLinks

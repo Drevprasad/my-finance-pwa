@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle } from '@/components/ui';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import TransactionsTable from '@/components/investments/TransactionsTable';
+import DividendsView from '@/components/investments/DividendsView';
 import type { InvestmentHoldingRow, InvestmentTransactionRow, VrAssetClass } from '@/lib/investments/types';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 
@@ -28,8 +29,10 @@ const TAB_CLS = {
  * top-level asset tabs list only classes with transactions for the active
  * owner and the row is hidden when there is just one class. ?owner= and
  * ?asset= set the initial selection and stay in sync on both controls.
- * Renders TransactionsTable with the externally controlled asset prop (no
- * redundant "All assets" dropdown). Must be mounted
+ * The top-level view tab bar (?tab=dividends, dropped for the default
+ * 'all') switches between the transaction browse and the read-only
+ * DividendsView. Renders TransactionsTable with the externally controlled
+ * asset prop (no redundant "All assets" dropdown). Must be mounted
  * inside a <Suspense> boundary (useSearchParams + static prerendering).
  */
 export default function TransactionsBrowser() {
@@ -41,6 +44,9 @@ export default function TransactionsBrowser() {
   const [holdingsCountByOwner, setHoldingsCountByOwner] = useState<Record<string, number>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
+  const [tab, setTabState] = useState<'all' | 'dividends'>(() =>
+    params.get('tab') === 'dividends' ? 'dividends' : 'all',
+  );
   const [assetChoice, setAssetChoice] = useState<VrAssetClass>(() => {
     const a = params.get('asset');
     return a === 'stock' || a === 'sgb' || a === 'nps' ? (a as VrAssetClass) : 'mf';
@@ -68,6 +74,19 @@ export default function TransactionsBrowser() {
       const qs = new URLSearchParams(params);
       qs.set('asset', next);
       router.replace(`?${qs.toString()}`, { scroll: false });
+    },
+    [router, params],
+  );
+  // URL sync: switching the view tab rewrites ?tab= (dropped for the default
+  // 'all'), preserving ?owner= / ?asset= so the scope survives tab switches.
+  const setTab = useCallback(
+    (next: 'all' | 'dividends') => {
+      setTabState(next);
+      const qs = new URLSearchParams(params);
+      if (next === 'all') qs.delete('tab');
+      else qs.set('tab', next);
+      const s = qs.toString();
+      router.replace(s ? `?${s}` : '/investments/transactions', { scroll: false });
     },
     [router, params],
   );
@@ -141,38 +160,75 @@ export default function TransactionsBrowser() {
 
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>
-        ) : loading ? (
-          <p className="text-sm text-gray-400">Loading transactions…</p>
-        ) : rows.length === 0 ? (
-          <p className="text-sm text-gray-400">
-            No stored transactions yet. Upload a Value Research Transaction History on the
-            Investments page.
-          </p>
         ) : (
           <>
-            {available.length > 1 ? (
-              <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
-                {available.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    aria-pressed={activeAsset === c}
-                    onClick={() => setAsset(c)}
-                    className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
-                      activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
-                    }`}
-                  >
-                    {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            <TransactionsTable
-              key={`${owner}:${activeAsset}`}
-              rows={scopedRows}
-              owner={owner}
-              asset={activeAsset}
-            />
+            {/* View tabs: All Transactions | Dividends (?tab= URL-synced) */}
+            <div role="tablist" aria-label="Transactions view" className="flex flex-wrap gap-2">
+              {([
+                { key: 'all' as const, id: 'txn-tab-all', label: 'All Transactions' },
+                { key: 'dividends' as const, id: 'txn-tab-dividends', label: 'Dividends' },
+              ]).map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  id={t.id}
+                  aria-selected={tab === t.key}
+                  aria-controls="txn-view-panel"
+                  onClick={() => setTab(t.key)}
+                  className={`min-h-10 cursor-pointer rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                    tab === t.key ? TAB_CLS.active : TAB_CLS.idle
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+            <div
+              role="tabpanel"
+              id="txn-view-panel"
+              aria-labelledby={tab === 'all' ? 'txn-tab-all' : 'txn-tab-dividends'}
+              className="space-y-4"
+            >
+              {loading ? (
+                <p className="text-sm text-gray-400">Loading transactions…</p>
+              ) : tab === 'all' ? (
+                rows.length === 0 ? (
+                  <p className="text-sm text-gray-400">
+                    No stored transactions yet. Upload a Value Research Transaction History on the
+                    Investments page.
+                  </p>
+                ) : (
+                  <>
+                    {available.length > 1 ? (
+                      <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
+                        {available.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            aria-pressed={activeAsset === c}
+                            onClick={() => setAsset(c)}
+                            className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                              activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
+                            }`}
+                          >
+                            {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <TransactionsTable
+                      key={`${owner}:${activeAsset}`}
+                      rows={scopedRows}
+                      owner={owner}
+                      asset={activeAsset}
+                    />
+                  </>
+                )
+              ) : (
+                <DividendsView rows={scopedRows} owner={owner} />
+              )}
+            </div>
           </>
         )}
       </div>

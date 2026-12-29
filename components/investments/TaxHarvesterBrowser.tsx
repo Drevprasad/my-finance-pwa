@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card } from '@/components/ui';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import TaxSummaryTable, { type SummaryRow } from '@/components/investments/TaxSummaryTable';
+import DividendIncomeCard from '@/components/investments/DividendIncomeCard';
 import {
   LossHarvestPanel,
   ScheduleCgTable,
@@ -458,6 +459,9 @@ export default function TaxHarvesterBrowser() {
                 </div>
               </div>
             ) : null}
+
+            {/* FY dividend income (slab-rate income; never part of the CG math) */}
+            {txns !== null ? <DividendIncomeCard txns={txns} owner={owner} fy={effectiveFy} /> : null}
 
             {/* Tabs: Harvest Plan | Realized Gains | 90-Day Radar & Losses */}
             <div role="group" aria-label="Tax view" className="flex flex-wrap gap-2 print:hidden">
