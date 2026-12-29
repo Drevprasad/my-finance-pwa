@@ -191,6 +191,16 @@ export default function HoldingsBrowser() {
   const available = TAB_ORDER.filter((c) => scopedRows.some((r) => r.asset_class === c));
   const activeAsset = available.includes(assetChoice) ? assetChoice : (available[0] ?? 'mf');
 
+  // "% of port." denominator for the detail table: the TOTAL portfolio market
+  // value (ALL asset classes) for the active owner scope — Value-Research
+  // style, so a tab's rows report their share of the whole portfolio (the
+  // tab's Total row shows its portfolio share, not 100%). Computed from the
+  // UNFILTERED owner-scoped rows so search / Gainers-Losers never move it.
+  const portfolioTotalMarket = scopedRows.reduce(
+    (sum, r) => sum + (pricedMarketOf(r) ?? 0),
+    0,
+  );
+
   const q = query.trim().toLowerCase();
   const classRows = scopedRows.filter((r) => r.asset_class === activeAsset);
   const searched = q
@@ -451,6 +461,7 @@ export default function HoldingsBrowser() {
               onSymbolSave={saveSymbol}
               xirrBy={xirrBy ?? undefined}
               computeGroupXirr={computeGroupXirr}
+              portfolioTotalMarket={portfolioTotalMarket}
               onMutated={load}
               onAddTxn={setTxnTarget}
               onViewTxns={setDrawerTarget}

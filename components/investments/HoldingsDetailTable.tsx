@@ -3,7 +3,7 @@
 import { Fragment, useMemo, useState, useSyncExternalStore } from 'react';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import HoldingRowMenu from '@/components/investments/HoldingRowMenu';
-import { holdingXirrKey, xirrDisplayable, xirrTone } from '@/lib/investments/xirr';
+import { holdingXirrKey, xirrDisplayable } from '@/lib/investments/xirr';
 import {
   computeRowDayChange,
   groupHoldings,
@@ -108,11 +108,7 @@ function NoteIcon({ notes }: { notes?: string | null }) {
   );
 }
 
-function pnlPillCls(pnl: number): string {
-  return pnl >= 0 ? 'bg-emerald-500/10 text-emerald-400' : 'bg-red-500/10 text-red-400';
-}
-
-/** Compact signed % string for the P&L pill. */
+/** Compact signed % string for the P&L sub-line. */
 function pnlPctLabel(pnl: number, invested: number | null): string | null {
   if (invested === null || invested <= 0) return null;
   const pct = (pnl / invested) * 100;
@@ -144,10 +140,13 @@ function OwnerPill({ owner, prominent }: { owner: string; prominent: boolean }) 
 }
 
 /**
- * The seven numeric cells shared by clubbed parent rows and child rows, so both
+ * The six numeric cells shared by clubbed parent rows and child rows, so both
  * keep the same column order, `tabular` formatting and responsive hiding.
- * `null` renders a muted "\u2014"; the mobile stacked P&L under Cur. value is
- * unchanged. `showXirr` is false when no XIRR source is wired at all.
+ * Paired columns stack a muted sub-line under the primary figure (LTP + as-of
+ * date, 1D change + %, Invested + avg. cost, Cur. value + qty, % of port. +
+ * % of class, P&L + % return · XIRR). `null` renders a muted "\u2014"; the
+ * mobile stacked P&L under Cur. value is unchanged. `showXirr` is false when
+ * no XIRR source is wired at all.
  */
 function NumericCells({
   unitsText,
@@ -160,6 +159,7 @@ function NumericCells({
   dayChangePct,
   currentValueMinor,
   portfolioPct,
+  classPct,
   pnlMinor,
   xirr,
   showXirr,
@@ -177,13 +177,15 @@ function NumericCells({
   /** 1-day change as a RATIO (-0.0084 = -0.84%); null when unknown. */
   dayChangePct: number | null;
   currentValueMinor: number | null;
+  /** Share of the TOTAL portfolio (all classes, active owner), in percent. */
   portfolioPct: number | null;
+  /** Share of THIS tab's total market value, in percent ("% of class"). */
+  classPct: number | null;
   pnlMinor: number | null;
   xirr: number | null;
   showXirr: boolean;
 }) {
   const pct = pnlPctLabel(pnlMinor ?? 0, investedMinor);
-  const xTone = xirrTone(xirr);
   const dayTone =
     dayChangeMinor === null || dayChangeMinor === 0
       ? 'text-slate-400'
@@ -193,18 +195,6 @@ function NumericCells({
   const dayPctLabel = pctRatioLabel(dayChangePct);
   return (
     <>
-      <td className="py-3 pr-3 text-right tabular hidden sm:table-cell">{unitsText}</td>
-      <td className="py-3 pr-3 text-right tabular hidden lg:table-cell">
-        {avgCostMinor !== null ? formatINR(avgCostMinor) : '\u2014'}
-      </td>
-      <td className="py-3 pr-3 text-right tabular">
-        <span className={dayTone}>
-          {dayChangeMinor !== null ? formatINRSigned(dayChangeMinor) : '\u2014'}
-        </span>
-        {dayPctLabel !== null ? (
-          <span className="block text-xs text-slate-500">{dayPctLabel}</span>
-        ) : null}
-      </td>
       <td className="py-3 pr-3 text-right tabular hidden md:table-cell">
         {ltpMinor !== null ? (
           <span className="block">
@@ -219,14 +209,26 @@ function NumericCells({
           <span className="text-slate-400">{'\u2014'}</span>
         )}
       </td>
-      <td className="py-3 pr-3 text-right tabular hidden md:table-cell">
-        {investedMinor !== null ? formatINR(investedMinor) : '\u2014'}
+      <td className="py-3 pr-3 text-right tabular whitespace-nowrap">
+        <span className={dayTone}>
+          {dayChangeMinor !== null ? formatINRSigned(dayChangeMinor) : '\u2014'}
+        </span>
+        {dayPctLabel !== null ? (
+          <span className="block text-xs text-slate-500">{dayPctLabel}</span>
+        ) : null}
       </td>
-      <td className="py-3 pr-3 text-right tabular">
+      <td className="py-3 pr-3 text-right tabular whitespace-nowrap hidden md:table-cell">
+        {investedMinor !== null ? formatINR(investedMinor) : '\u2014'}
+        {avgCostMinor !== null ? (
+          <span className="block text-xs text-slate-500">{formatINR(avgCostMinor)}</span>
+        ) : null}
+      </td>
+      <td className="py-3 pr-3 text-right tabular whitespace-nowrap">
         <span className="font-semibold text-gray-100">
           {currentValueMinor !== null ? formatINR(currentValueMinor) : '\u2014'}
         </span>
-        {/* Mobile-only stacked P&L (the separate P&L column is sm+). */}
+        <span className="block text-xs text-slate-500">{unitsText}</span>
+        {/* Mobile-only stacked P&L (the P&L / XIRR column is sm+). */}
         <span
           className={`mt-0.5 block text-xs sm:hidden ${
             pnlMinor !== null ? pnlTone(pnlMinor) : 'text-slate-400'
@@ -237,33 +239,24 @@ function NumericCells({
             : '\u2014'}
         </span>
       </td>
-      <td className="py-3 pr-3 text-right tabular hidden sm:table-cell text-slate-400">
+      <td className="py-3 pr-3 text-right tabular whitespace-nowrap hidden sm:table-cell text-slate-400">
         {shareLabel(portfolioPct)}
+        {classPct !== null ? (
+          <span className="block text-xs text-slate-500">{shareLabel(classPct)}</span>
+        ) : null}
       </td>
-      <td className="py-3 pr-3 text-right tabular hidden sm:table-cell">
+      <td className="py-3 pr-3 text-right tabular whitespace-nowrap hidden sm:table-cell">
         {pnlMinor !== null ? (
           <>
             <span className={pnlTone(pnlMinor)}>{formatINRSigned(pnlMinor)}</span>
-            {pct !== null ? (
-              <span className={`ml-1.5 ${PILL_CLS} ${pnlPillCls(pnlMinor)}`}>{pct}</span>
-            ) : null}
+            <span className="block text-xs text-slate-500">
+              {pct !== null ? pct : '\u2014'}
+              {showXirr ? ` \u00b7 XIRR ${formatXirrShort(xirr)}` : ''}
+            </span>
           </>
         ) : (
-          <span className="text-slate-400">\u2014</span>
+          <span className="text-slate-400">{'\u2014'}</span>
         )}
-      </td>
-      <td className="py-3 text-right tabular hidden xl:table-cell">
-        <span
-          className={
-            xTone === 'pos'
-              ? 'text-emerald-400'
-              : xTone === 'neg'
-                ? 'text-red-400'
-                : 'text-slate-400'
-          }
-        >
-          {showXirr ? formatXirrShort(xirr) : '\u2014'}
-        </span>
       </td>
     </>
   );
@@ -343,7 +336,7 @@ function SortHeader({
         type="button"
         title={title}
         onClick={() => onSort(col)}
-        className="group cursor-pointer rounded text-xs font-medium text-slate-400 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+        className="group cursor-pointer whitespace-nowrap rounded text-xs font-medium text-slate-400 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
       >
         {label}
         <span
@@ -354,6 +347,77 @@ function SortHeader({
         >
           {'\u25be'}
         </span>
+      </button>
+    </th>
+  );
+}
+
+/**
+ * Merged header for the stacked "P&L / XIRR" column: BOTH legacy sorts stay
+ * clickable — "P&L" sorts by profit and loss, "XIRR p.a." by annualised
+ * return — joined by a muted slash so the header still reads as one column.
+ * At most one of the two is the active sort, so `aria-sort` lives on the th.
+ */
+function DualSortHeader({
+  pnlActive,
+  pnlDesc,
+  xirrActive,
+  xirrDesc,
+  onSort,
+}: {
+  pnlActive: boolean;
+  pnlDesc: boolean;
+  xirrActive: boolean;
+  xirrDesc: boolean;
+  onSort: (col: SortCol) => void;
+}) {
+  const btnCls =
+    'group cursor-pointer whitespace-nowrap rounded text-xs font-medium text-slate-400 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+  const arrow = (active: boolean, desc: boolean) => (
+    <span
+      className={`ml-1 inline-block transition-transform duration-200${
+        active ? '' : ' opacity-0 group-hover:opacity-40'
+      }${active && !desc ? ' rotate-180' : ''}`}
+      aria-hidden="true"
+    >
+      {'\u25be'}
+    </span>
+  );
+  return (
+    <th
+      className="sticky top-0 z-10 hidden border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium sm:table-cell"
+      aria-sort={
+        pnlActive
+          ? pnlDesc
+            ? 'descending'
+            : 'ascending'
+          : xirrActive
+            ? xirrDesc
+              ? 'descending'
+              : 'ascending'
+            : 'none'
+      }
+    >
+      <button
+        type="button"
+        title="Sort this column by profit and loss"
+        onClick={() => onSort('pnl')}
+        className={btnCls}
+      >
+        P&L
+        {arrow(pnlActive, pnlDesc)}
+      </button>
+      <span className="mx-1 text-xs text-slate-600" aria-hidden="true">
+        {'/'}
+      </span>
+      <button
+        type="button"
+        title="Sort this column by annualised return (XIRR p.a.)"
+        onClick={() => onSort('xirr')}
+        className={btnCls}
+      >
+        XIRR p.a.
+        {arrow(xirrActive, xirrDesc)}
       </button>
     </th>
   );
@@ -397,8 +461,14 @@ function accountLabelOf(r: InvestmentHoldingRow, index: number): string {
   return `Folio ${index + 1}`;
 }
 
-/** Strict per-row figures — the arithmetic every cell already used. */
-function figuresOf(r: InvestmentHoldingRow, tabTotalMarket: number) {
+/** Strict per-row figures — the arithmetic every cell already used.
+ * `portfolioTotalMarket` (ALL classes, active owner) drives "% of port.";
+ * `tabTotalMarket` (this tab only) drives the muted "% of class" sub-line. */
+function figuresOf(
+  r: InvestmentHoldingRow,
+  portfolioTotalMarket: number,
+  tabTotalMarket: number,
+) {
   const inv = investedOf(r);
   const mv = pricedMarketOf(r);
   const avgCost =
@@ -412,7 +482,8 @@ function figuresOf(r: InvestmentHoldingRow, tabTotalMarket: number) {
     currentValueMinor: mv,
     avgCostMinor: avgCost,
     pnlMinor: inv !== null && mv !== null ? mv - inv : null,
-    portfolioPct: mv !== null && tabTotalMarket > 0 ? (mv / tabTotalMarket) * 100 : null,
+    portfolioPct: mv !== null && portfolioTotalMarket > 0 ? (mv / portfolioTotalMarket) * 100 : null,
+    classPct: mv !== null && tabTotalMarket > 0 ? (mv / tabTotalMarket) * 100 : null,
   };
 }
 
@@ -424,6 +495,7 @@ function FlatRow({
   row,
   showOwner,
   isFamilyView,
+  portfolioTotalMarket,
   tabTotalMarket,
   today,
   xirrBy,
@@ -435,6 +507,8 @@ function FlatRow({
   row: InvestmentHoldingRow;
   showOwner: boolean;
   isFamilyView: boolean;
+  /** Total market value of the WHOLE portfolio (all classes) for "% of port.". */
+  portfolioTotalMarket: number;
   tabTotalMarket: number;
   today: string | null;
   xirrBy?: Map<string, number | null>;
@@ -446,7 +520,7 @@ function FlatRow({
    * Omitted hides the menu item. */
   onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
-  const fig = figuresOf(row, tabTotalMarket);
+  const fig = figuresOf(row, portfolioTotalMarket, tabTotalMarket);
   const day = rowDayChangeOf(row);
   const ticker = row.asset_class === 'stock' ? tickerOf(row.symbol) : null;
   return (
@@ -481,6 +555,7 @@ function FlatRow({
         dayChangePct={day.pct}
         currentValueMinor={fig.currentValueMinor}
         portfolioPct={fig.portfolioPct}
+        classPct={fig.classPct}
         pnlMinor={fig.pnlMinor}
         xirr={xirrBy?.get(holdingXirrKey(row)) ?? null}
         showXirr={Boolean(xirrBy)}
@@ -508,6 +583,7 @@ function GroupRow({
   isFamilyView,
   expanded,
   onToggle,
+  portfolioTotalMarket,
   tabTotalMarket,
   today,
   xirrBy,
@@ -519,6 +595,8 @@ function GroupRow({
   isFamilyView: boolean;
   expanded: boolean;
   onToggle: () => void;
+  /** Forwarded to expanded child rows for their "% of port." share. */
+  portfolioTotalMarket: number;
   tabTotalMarket: number;
   today: string | null;
   xirrBy?: Map<string, number | null>;
@@ -579,6 +657,7 @@ function GroupRow({
           dayChangePct={group.dayChangePct}
           currentValueMinor={group.currentValueMinor}
           portfolioPct={group.portfolioPct}
+          classPct={tabTotalMarket > 0 ? (group.currentValueMinor / tabTotalMarket) * 100 : null}
           pnlMinor={group.pnlMinor}
           // Grouped rows only ever show the combined XIRR; the table never
           // averages child XIRRs. Nothing computable ⇒ em dash.
@@ -593,6 +672,7 @@ function GroupRow({
               row={child}
               index={i}
               isFamilyView={isFamilyView}
+              portfolioTotalMarket={portfolioTotalMarket}
               tabTotalMarket={tabTotalMarket}
               today={today}
               xirrBy={xirrBy}
@@ -615,6 +695,7 @@ function ChildRow({
   row,
   index,
   isFamilyView,
+  portfolioTotalMarket,
   tabTotalMarket,
   today,
   xirrBy,
@@ -625,6 +706,8 @@ function ChildRow({
   row: InvestmentHoldingRow;
   index: number;
   isFamilyView: boolean;
+  /** Total market value of the WHOLE portfolio (all classes) for "% of port.". */
+  portfolioTotalMarket: number;
   tabTotalMarket: number;
   today: string | null;
   xirrBy?: Map<string, number | null>;
@@ -632,7 +715,7 @@ function ChildRow({
   onAddTxn?: (row: InvestmentHoldingRow) => void;
   onViewTxns?: (row: InvestmentHoldingRow) => void;
 }) {
-  const fig = figuresOf(row, tabTotalMarket);
+  const fig = figuresOf(row, portfolioTotalMarket, tabTotalMarket);
   const day = rowDayChangeOf(row);
   return (
     <tr className="[&>td]:border-t [&>td]:border-slate-800/70 [&>td:first-child]:border-l-2 [&>td:first-child]:border-l-blue-500/40 bg-slate-900/60">
@@ -662,6 +745,7 @@ function ChildRow({
         dayChangePct={day.pct}
         currentValueMinor={fig.currentValueMinor}
         portfolioPct={fig.portfolioPct}
+        classPct={fig.classPct}
         pnlMinor={fig.pnlMinor}
         xirr={xirrBy?.get(holdingXirrKey(row)) ?? null}
         showXirr={Boolean(xirrBy)}
@@ -739,9 +823,9 @@ function SymbolEditor({ name, onSave }: { name: string; onSave: (symbol: string)
 /**
  * Read-only holdings detail table for one asset class / owner, fed by
  * HoldingsBrowser (already filtered + sorted). Kite-style decluttered layout:
- * single-line numeric columns, hairline row dividers, hover highlight, a
- * sticky Total footer, and no repeated per-row noise (no "units", no per-row
- * "as of" dates, no weight bar column).
+ * stacked two-line numeric columns (primary figure + muted sub-line), hairline
+ * row dividers, hover highlight, a sticky Total footer, and no repeated
+ * per-row noise (no weight bar column, no repeated folio lines).
  *
  * Strict P&L math: a row contributes ONLY when it has both a purchase cost
  * and a priced market value; otherwise the cell renders a muted "—".
@@ -757,12 +841,16 @@ function SymbolEditor({ name, onSave }: { name: string; onSave: (symbol: string)
  * combined XIRR of the group's merged cash flows (never an average of child
  * XIRRs). Clicking the row or its chevron expands the children underneath
  * (indented, left-bordered, account-labelled instead of repeating the holding
- * name). A "% of Portfolio" column sorts and reports the share of THIS tab's
- * total market value.
+ * name). "% of port." sorts and reports the share of the TOTAL portfolio
+ * (all asset classes, active owner — Value-Research style, so a tab's Total
+ * row sums to its portfolio share, not 100%), with a muted "% of class"
+ * sub-line against this tab's total.
  *
- * Responsive columns keep mobile overflow-free: 2 columns (Instrument left,
- * Current Value + stacked P&L right); every other numeric column appears
- * progressively (Qty sm, LTP/Invested md, Avg. cost lg, XIRR xl).
+ * Responsive columns keep mobile overflow-free: Instrument, 1D change and
+ * Cur. value/Qty (with the mobile-only stacked P&L line) always render;
+ * % of port. and P&L/XIRR appear from sm; LTP and Invested/Avg. cost from md.
+ * Every signed money/% cell is `whitespace-nowrap tabular-nums` so a `+` sign
+ * can never split onto its own line.
  *
  * The sticky <tfoot> totals sum the TOP-LEVEL rows only (the groups partition
  * `rows`, so an expanded child is never counted twice).
@@ -778,6 +866,7 @@ export default function HoldingsDetailTable({
   onViewTxns,
   xirrBy,
   computeGroupXirr,
+  portfolioTotalMarket,
 }: {
   rows: InvestmentHoldingRow[];
   owner: string;
@@ -804,6 +893,9 @@ export default function HoldingsDetailTable({
    * grouped rows render an em dash.
    */
   computeGroupXirr?: GroupXirrCompute<GroupableHoldingInput>;
+  /** Total priced market value of the WHOLE portfolio (all asset classes,
+   * active owner) — the "% of port." denominator (Value-Research style). */
+  portfolioTotalMarket: number;
 }) {
   // Clubbed rows start COLLAPSED: nothing is expanded on mount or on re-sort.
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
@@ -831,16 +923,18 @@ export default function HoldingsDetailTable({
   // Owner tag only when multiple owners exist in one "all" view.
   const showOwner = owner === 'all' && ownersCount !== undefined && ownersCount > 1;
 
-  // "% of portfolio" is measured against the ACTIVE TAB's total market value:
-  // every row counts, so the column sums to 100% and stays stable across sorts.
+  // "% of port." is measured against the TOTAL portfolio (all classes, active
+  // owner), supplied by HoldingsBrowser; this tab's own total drives the muted
+  // "% of class" sub-line. Both are monotonic rescalings of the same values,
+  // so row order is stable across sorts either way.
   const tabTotalMarket = useMemo(
     () => rows.reduce((sum, r) => sum + (pricedMarketOf(r) ?? 0), 0),
     [rows],
   );
 
   const groups = useMemo(
-    () => groupHoldings(rows, tabTotalMarket, computeGroupXirr ? { computeGroupXirr } : {}),
-    [rows, tabTotalMarket, computeGroupXirr],
+    () => groupHoldings(rows, portfolioTotalMarket, computeGroupXirr ? { computeGroupXirr } : {}),
+    [rows, portfolioTotalMarket, computeGroupXirr],
   );
 
   // Sorting applies to TOP-LEVEL rows only; children keep their own ordering.
@@ -897,12 +991,14 @@ export default function HoldingsDetailTable({
   let market = 0;
   let pnl = 0;
   let pnlInvested = 0;
+  let unitsTotal = 0;
   for (const g of orderedGroups) {
     for (const r of g.children) {
       const inv = investedOf(r);
       const mv = pricedMarketOf(r);
       if (inv !== null) invested += inv;
       if (mv !== null) market += mv;
+      if (typeof r.units === 'number' && Number.isFinite(r.units)) unitsTotal += r.units;
       if (inv !== null && mv !== null) {
         pnl += mv - inv;
         pnlInvested += inv;
@@ -910,6 +1006,17 @@ export default function HoldingsDetailTable({
     }
   }
   const totalPct = pnlPctLabel(pnl, pnlInvested);
+  // Footer sub-lines mirror the stacked columns: avg. cost under Invested,
+  // total qty under Cur. value. One tab = one asset class, so the qty
+  // precision follows the first row's class.
+  const totalAvgCost = unitsTotal > 0 ? Math.round(invested / unitsTotal) : null;
+  const totalUnitsText =
+    rows.length > 0 ? unitsTextOf(unitsTotal, rows[0].asset_class) : null;
+  // Total-row "% of port." = this tab's market as a share of the TOTAL
+  // portfolio (Value-Research style: a tab sums to its portfolio share, not
+  // 100%); the muted sub-line keeps the 100%-of-class reading.
+  const totalPortPct =
+    portfolioTotalMarket > 0 ? `${((market / portfolioTotalMarket) * 100).toFixed(1)}%` : null;
 
   return (
     <div className="min-w-0">
@@ -926,8 +1033,7 @@ export default function HoldingsDetailTable({
                 onSort={changeSort}
                 left
               />
-              <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden sm:table-cell">Qty</th>
-              <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden lg:table-cell">Avg. cost</th>
+              <th className="sticky top-0 z-10 whitespace-nowrap border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden md:table-cell">LTP</th>
               <SortHeader
                 col="dayChange"
                 label="1D change"
@@ -936,11 +1042,10 @@ export default function HoldingsDetailTable({
                 desc={sort?.desc ?? true}
                 onSort={changeSort}
               />
-              <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 pb-2 pr-3 text-right font-medium hidden md:table-cell">LTP</th>
               <SortHeader
                 col="invested"
-                label="Invested"
-                title="Sort this column by invested amount"
+                label="Invested / Avg. cost"
+                title="Sort this column by invested amount (avg. cost stacks under it)"
                 active={sort?.col === 'invested'}
                 desc={sort?.desc ?? true}
                 onSort={changeSort}
@@ -948,8 +1053,8 @@ export default function HoldingsDetailTable({
               />
               <SortHeader
                 col="value"
-                label="Cur. value"
-                title="Sort this column by current value"
+                label="Cur. value / Qty"
+                title="Sort this column by current value (quantity stacks under it)"
                 active={sort?.col === 'value'}
                 desc={sort?.desc ?? true}
                 onSort={changeSort}
@@ -957,29 +1062,18 @@ export default function HoldingsDetailTable({
               <SortHeader
                 col="share"
                 label="% of port."
-                title="Sort this column by share of this tab's portfolio"
+                title="Share of the TOTAL portfolio (all asset classes, active owner); the muted sub-line is the share of this tab"
                 active={sort?.col === 'share'}
                 desc={sort?.desc ?? true}
                 onSort={changeSort}
                 hideClass=" hidden sm:table-cell"
               />
-              <SortHeader
-                col="pnl"
-                label="P&L"
-                title="Sort this column by profit and loss"
-                active={sort?.col === 'pnl'}
-                desc={sort?.desc ?? true}
+              <DualSortHeader
+                pnlActive={sort.col === 'pnl'}
+                pnlDesc={sort.desc}
+                xirrActive={sort.col === 'xirr'}
+                xirrDesc={sort.desc}
                 onSort={changeSort}
-                hideClass=" hidden sm:table-cell"
-              />
-              <SortHeader
-                col="xirr"
-                label="XIRR p.a."
-                title="Sort this column by annualised return"
-                active={sort?.col === 'xirr'}
-                desc={sort?.desc ?? true}
-                onSort={changeSort}
-                hideClass=" hidden xl:table-cell"
               />
               {onMutated ? (
                 <th className="sticky top-0 z-10 border-b border-slate-800 bg-gray-900 w-12 pb-2 pr-1 font-medium" aria-label="Row actions" />
@@ -995,6 +1089,7 @@ export default function HoldingsDetailTable({
                   isFamilyView={isFamilyView}
                   expanded={expandedKeys.has(g.groupKey)}
                   onToggle={() => toggleExpand(g.groupKey)}
+                  portfolioTotalMarket={portfolioTotalMarket}
                   tabTotalMarket={tabTotalMarket}
                   today={today ?? null}
                   xirrBy={xirrBy}
@@ -1008,6 +1103,7 @@ export default function HoldingsDetailTable({
                   row={g.children[0]}
                   showOwner={showOwner}
                   isFamilyView={isFamilyView}
+                  portfolioTotalMarket={portfolioTotalMarket}
                   tabTotalMarket={tabTotalMarket}
                   today={today ?? null}
                   xirrBy={xirrBy}
@@ -1024,26 +1120,30 @@ export default function HoldingsDetailTable({
               <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-sm font-semibold">
                 Total
               </td>
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden sm:table-cell" />
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden lg:table-cell" />
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular" />
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right hidden md:table-cell" />
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden md:table-cell">
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden md:table-cell" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular whitespace-nowrap" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular whitespace-nowrap hidden md:table-cell">
                 {formatINR(invested)}
-              </td>
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular font-semibold">
-                {formatINR(market)}
-              </td>
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden sm:table-cell text-slate-400">
-                {tabTotalMarket > 0 ? '100.0%' : '—'}
-              </td>
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular hidden sm:table-cell">
-                <span className={pnlTone(pnl)}>{formatINRSigned(pnl)}</span>
-                {totalPct !== null ? (
-                  <span className={`ml-1.5 ${PILL_CLS} ${pnlPillCls(pnl)}`}>{totalPct}</span>
+                {totalAvgCost !== null ? (
+                  <span className="block text-xs font-normal text-slate-500">{formatINR(totalAvgCost)}</span>
                 ) : null}
               </td>
-              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 text-right hidden xl:table-cell" />
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular whitespace-nowrap font-semibold">
+                {formatINR(market)}
+                {totalUnitsText !== null ? (
+                  <span className="block text-xs font-normal text-slate-500">{totalUnitsText}</span>
+                ) : null}
+              </td>
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular whitespace-nowrap hidden sm:table-cell text-slate-400">
+                {totalPortPct !== null ? totalPortPct : '\u2014'}
+                <span className="block text-xs text-slate-500">{tabTotalMarket > 0 ? '100.0%' : '\u2014'}</span>
+              </td>
+              <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-3 text-right tabular whitespace-nowrap hidden sm:table-cell">
+                <span className={pnlTone(pnl)}>{formatINRSigned(pnl)}</span>
+                <span className="block text-xs font-normal text-slate-500">
+                  {totalPct !== null ? totalPct : '\u2014'}
+                </span>
+              </td>
               {onMutated ? (
                 <td className="sticky bottom-0 z-10 border-t border-slate-700/80 bg-gray-900 py-3 pr-1" />
               ) : null}
