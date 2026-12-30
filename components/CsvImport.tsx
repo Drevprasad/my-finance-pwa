@@ -39,6 +39,7 @@ import {
   saveRowOverride,
 } from '@/lib/csvImportMemory';
 import { ImportReferencePanel } from '@/components/csv-import/ImportReferencePanel';
+import { RecentBankImports } from '@/components/csv-import/RecentBankImports';
 import { HealthPill } from '@/components/csv-import/HealthPill';
 import {
   StagingNoticeBanners,
@@ -1521,6 +1522,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               const f = e.target.files?.[0];
               e.target.value = '';
               if (f) void onFile(f);
+            }}
+          />
+          {/* Phase 2 rollback UI: last 5 active bank CSV imports. Undo voids
+              (never deletes) the batch's transactions and refreshes account
+              balances + the parent views via loadMeta / onImported. */}
+          <RecentBankImports
+            onSaved={() => {
+              void loadMeta();
+              onImported?.();
             }}
           />
         </div>

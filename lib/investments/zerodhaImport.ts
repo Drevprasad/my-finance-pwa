@@ -35,6 +35,7 @@
  *    quotes the row directly (isNseSymbol hit) without an ISIN lookup.
  */
 import { getSupabase } from '@/lib/supabase';
+import { createInvestmentImportBatch } from './importBatches';
 import { isNseSymbol } from './nseSymbols';
 import { recomputeMfHoldingFifo, type MfFifoTxnLike } from './mfHoldingsSync';
 import type { ZerodhaClassifiedOrder, ZerodhaExistingTxnLike } from './types';
@@ -52,6 +53,9 @@ export interface ZerodhaImportSummary {
   holdingsRecomputed: number;
   /** FIFO replay warnings (over-redemption clamp, missing units/amount, …). */
   warnings: string[];
+  /** investment_import_batches row for this import; null when the batch
+   *  migration is not applied yet or nothing was sent. */
+  batchId: string | null;
 }
 
 /** Saved ledger data classifyZerodhaOrdersAgainstLedger needs for one owner. */
@@ -143,7 +147,14 @@ export function finalInstrumentKey(
  * Import the user-checked Zerodha orders into `owner`.
  * `selected` are the classified orders whose checkbox is ticked (new orders
  * default checked; duplicates only when the user explicitly ticks them).
- * `holdingKeys` comes from fetchZerodhaLedgerForOwner.
+ * `holdingKeys` comes from fetchZerodhaLedgerForOwner; `filename` is the
+ * uploaded tradebook's name (recorded on the import batch row).
+ *
+ * When rows are sent, an investment_import_batches row is created FIRST
+ * (touched keys + brand-new holding keys) and every transaction row is
+ * stamped with its import_batch_id, so the import can be rolled back.
+ * createInvestmentImportBatch degrades to null while the batch migration is
+ * not applied — the import then proceeds exactly as before, unstamped.
  */
 export async function importZerodhaTradebook(
   db: Db,
@@ -151,11 +162,36 @@ export async function importZerodhaTradebook(
   owner: string,
   selected: readonly ZerodhaClassifiedOrder[],
   holdingKeys: ReadonlySet<string>,
+  filename: string,
 ): Promise<ZerodhaImportSummary> {
   if (selected.length === 0)
-    return { txnsInserted: 0, holdingsInserted: 0, holdingsRecomputed: 0, warnings: [] };
+    return { txnsInserted: 0, holdingsInserted: 0, holdingsRecomputed: 0, warnings: [], batchId: null };
 
   const warnings: string[] = [];
+
+  // ---- 0. touched equity symbols (needed for the batch row BEFORE insert) --
+  const touched: Array<{ key: string; name: string; symbol: string | null; isNew: boolean }> = [];
+  const seen = new Set<string>();
+  for (const c of selected) {
+    const key = finalInstrumentKey(c, holdingKeys);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // Mirror the usable ticker into `symbol` so the price-refresh route quotes
+    // ISIN-keyed rows directly (isNseSymbol hit) without an ISIN lookup.
+    const ticker = isNseSymbol(c.order.instrument_key) ? c.order.instrument_key : null;
+    touched.push({ key, name: c.order.symbol, symbol: ticker, isNew: !holdingKeys.has(key) });
+  }
+
+  const batchId = await createInvestmentImportBatch(db, {
+    userId,
+    portfolioOwner: owner,
+    source: 'zerodha',
+    assetClass: 'stock',
+    filename,
+    rowCount: selected.length,
+    touchedKeys: touched.map((t) => t.key),
+    createdHoldingKeys: touched.filter((t) => t.isNew).map((t) => t.key),
+  });
 
   // ---- 1. transactions ---------------------------------------------------
   // Every row carries the ONE final instrument key (finalInstrumentKey) — the
@@ -174,25 +210,13 @@ export async function importZerodhaTradebook(
     source: 'zerodha',
     external_ref: c.order.external_ref, // zerodha:eq:<order_id>
     dedup_hash: c.order.dedup_hash,
+    ...(batchId ? { import_batch_id: batchId } : {}),
   }));
   // ignoreDuplicates kept as a safety net on top of the frontend classification.
   const { error } = await db
     .from('investment_transactions')
     .upsert(payload, { onConflict: 'user_id,portfolio_owner,dedup_hash', ignoreDuplicates: true });
   if (error) throw new Error(error.message);
-
-  // ---- 2. touched equity symbols: insert new rows, recompute existing ones --
-  const touched: Array<{ key: string; name: string; symbol: string | null; isNew: boolean }> = [];
-  const seen = new Set<string>();
-  for (const c of selected) {
-    const key = finalInstrumentKey(c, holdingKeys);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    // Mirror the usable ticker into `symbol` so the price-refresh route quotes
-    // ISIN-keyed rows directly (isNseSymbol hit) without an ISIN lookup.
-    const ticker = isNseSymbol(c.order.instrument_key) ? c.order.instrument_key : null;
-    touched.push({ key, name: c.order.symbol, symbol: ticker, isNew: !holdingKeys.has(key) });
-  }
 
   // Full ledger history for the touched keys (all sources, chronological) so
   // the FIFO replay is self-healing — same rule as syncTouchedMfHoldings.
@@ -294,5 +318,6 @@ export async function importZerodhaTradebook(
     holdingsInserted: insertRows.length,
     holdingsRecomputed,
     warnings,
+    batchId,
   };
 }

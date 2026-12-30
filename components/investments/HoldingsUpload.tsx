@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Banner, btn, inputCls } from '@/components/ui';
+import RecentInvestmentImports from '@/components/investments/RecentInvestmentImports';
 import { formatINR, formatINRSigned } from '@/lib/money';
 import { isNpsCraCsv, parseNpsCraCsvText, splitCsvLine } from '@/lib/investments/npsCsvParser';
 import { importNpsStatement } from '@/lib/investments/npsImport';
@@ -22,6 +23,7 @@ import {
   parseGrowwMfWorkbook,
 } from '@/lib/investments/growwMfParser';
 import { syncTouchedMfHoldings } from '@/lib/investments/mfHoldingsSync';
+import { createInvestmentImportBatch } from '@/lib/investments/importBatches';
 import { fnv1a, parseVrFile } from '@/lib/investments/vrExcelParser';
 import type {
   GrowwDedupeVerdict,
@@ -663,7 +665,7 @@ export default function HoldingsUpload({
           const diff = await diffTxns(db, st);
           // Insert ONLY new rows; duplicates are skipped, never re-saved.
           if (diff.newRows.length > 0) {
-            await saveTxns(db, userId, st, diff.newRows);
+            await saveTxns(db, userId, st, diff.newRows, entry.fileName);
           }
           tNew += diff.newRows.length;
           tDup += diff.duplicateCount;
@@ -718,6 +720,34 @@ export default function HoldingsUpload({
           });
         });
         if (payload.length > 0) {
+          // Batch row FIRST: touched keys = this file's checked rows; created
+          // keys = touched keys with no holding row yet (syncTouchedMfHoldings
+          // below upserts them into existence). Holdings are re-fetched per
+          // entry because the previous entry's sync may have created some.
+          const existingHoldingKeys = new Set<string>();
+          for (let from = 0; ; from += 1000) {
+            const { data: hData, error: hErr } = await db
+              .from('investment_holdings')
+              .select('instrument_key')
+              .eq('user_id', userId)
+              .eq('portfolio_owner', owner)
+              .range(from, from + 999);
+            if (hErr) throw new Error(hErr.message);
+            for (const h of hData ?? []) existingHoldingKeys.add(String(h.instrument_key));
+            if (!hData || hData.length < 1000) break;
+          }
+          const fileKeys = [...new Set(payload.map((p) => String(p.instrument_key)))];
+          const batchId = await createInvestmentImportBatch(db, {
+            userId,
+            portfolioOwner: owner,
+            source: 'groww_mf',
+            assetClass: 'mf',
+            filename: entry.fileName,
+            rowCount: payload.length,
+            touchedKeys: fileKeys,
+            createdHoldingKeys: fileKeys.filter((k) => !existingHoldingKeys.has(k)),
+          });
+          if (batchId) for (const row of payload) row.import_batch_id = batchId;
           const { error: upErr } = await db
             .from('investment_transactions')
             .upsert(payload, { onConflict: 'user_id,portfolio_owner,dedup_hash', ignoreDuplicates: true });
@@ -749,7 +779,14 @@ export default function HoldingsUpload({
         });
         zDupSkipped += entry.parsed.orders.length - selected.length;
         if (selected.length === 0) continue;
-        const sum = await importZerodhaTradebook(db, userId, owner, selected, ledger.holdingKeys);
+        const sum = await importZerodhaTradebook(
+          db,
+          userId,
+          owner,
+          selected,
+          ledger.holdingKeys,
+          entry.fileName,
+        );
         zSaved += sum.txnsInserted;
         zHoldingsNew += sum.holdingsInserted;
         zHoldingsRecomputed += sum.holdingsRecomputed;
@@ -812,7 +849,33 @@ export default function HoldingsUpload({
     userId: string,
     st: VrTxnStatement,
     rows: VrTxnRow[],
+    filename: string,
   ) {
+    // Batch asset class: the DB CHECK allows stock/mf/nps/mixed only — an
+    // sgb-only or multi-class file is recorded as 'mixed'.
+    const classes = [...new Set(rows.map((r) => r.asset_class))];
+    const batchAssetClass:
+      | 'stock'
+      | 'mf'
+      | 'nps'
+      | 'mixed' =
+      classes.length === 1 &&
+      (classes[0] === 'stock' || classes[0] === 'mf' || classes[0] === 'nps')
+        ? classes[0]
+        : 'mixed';
+    // VR transaction uploads never create holdings (saveHoldings is the VR
+    // Holdings path), so created_holding_keys stays empty.
+    const batchId = await createInvestmentImportBatch(db, {
+      userId,
+      portfolioOwner: st.portfolio_owner,
+      source: 'value_research',
+      assetClass: batchAssetClass,
+      filename,
+      rowCount: rows.length,
+      touchedKeys: [...new Set(rows.map((r) => r.instrument_key))],
+      createdHoldingKeys: [],
+    });
+
     const payload = rows.map((r) => ({
       user_id: userId,
       portfolio_owner: st.portfolio_owner,
@@ -827,6 +890,7 @@ export default function HoldingsUpload({
       source: 'vr_history',
       external_ref: r.folio ?? r.demat,
       dedup_hash: r.dedup_hash,
+      ...(batchId ? { import_batch_id: batchId } : {}),
     }));
 
     // ignoreDuplicates kept as a safety net on top of the frontend partition.
@@ -1190,6 +1254,11 @@ export default function HoldingsUpload({
       {done ? <Banner kind="success">{done}</Banner> : null}
       {growwSyncWarnings.length > 0 ? <Warnings warnings={growwSyncWarnings} /> : null}
       {zerodhaWarnings.length > 0 ? <Warnings warnings={zerodhaWarnings} /> : null}
+
+      {/* Phase 2 rollback UI: last 5 active investment imports. A <details>
+          (not a div), so the parent's `[&>div>div:first-child]:hidden` rule
+          that hides the redundant trigger row never touches it. */}
+      <RecentInvestmentImports onSaved={onSaved} onImportSuccess={onImportSuccess} />
 
       {hasFiles ? (
         <div className="surface-panel rounded-2xl p-4">

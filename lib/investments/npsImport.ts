@@ -8,7 +8,10 @@
  *  1. Fetch every saved `dedup_hash` for `confirmedOwner` and insert ONLY the
  *     transactions whose hash is not already saved (upsert with
  *     ignoreDuplicates as a safety net), so re-uploading the same statement
- *     never double-counts contribution cost.
+ *     never double-counts contribution cost. When rows are sent, an
+ *     investment_import_batches row is created FIRST and every transaction
+ *     row is stamped with its import_batch_id (createInvestmentImportBatch
+ *     degrades to null while the batch migration is not applied).
  *  2. Fetch existing `asset_class = 'nps'` holdings for `confirmedOwner`:
  *     - matched schemes (PFRDA scheme code -> scheme letter E/C/G -> normalized
  *       name; PRAN surfaced separately) get `units` and grow
@@ -25,6 +28,7 @@
  * Returns a clean summary `{ holdingsUpdated, txnsInserted, txnsSkipped }`.
  */
 import { getSupabase } from '@/lib/supabase';
+import { createInvestmentImportBatch } from './importBatches';
 import { planNpsUpdates } from './npsCsvParser';
 import type { NpsCraStatement } from './types';
 
@@ -39,6 +43,9 @@ export interface NpsImportSummary {
   txnsInserted: number;
   /** Transaction rows skipped as duplicates. */
   txnsSkipped: number;
+  /** investment_import_batches row for this import; null when the batch
+   *  migration is not applied yet or nothing was sent. */
+  batchId: string | null;
 }
 
 /** A saved NPS holding row as fetched for import. */
@@ -119,6 +126,41 @@ export async function importNpsStatement(
   // ---- 1. dedup transactions -------------------------------------------
   const existingHashes = await fetchExistingDedupHashes(db, owner);
   const newTxns = parsedNps.transactions.filter((t) => !existingHashes.has(t.dedup_hash));
+  const txnsInserted = newTxns.length;
+  const txnsSkipped = parsedNps.transactions.length - newTxns.length;
+
+  // Holdings + update plans are computed BEFORE the transaction insert: the
+  // batch row must record which holding keys this import will CREATE
+  // (unmatched schemes) so a later rollback can remove them.
+  const holdings = await fetchNpsHoldings(db, owner);
+  const byKey = new Map(holdings.map((h) => [h.instrument_key, h]));
+  // plans[i] corresponds to parsedNps.schemeSummaries[i] (same iteration order).
+  const plans = planNpsUpdates(parsedNps, holdings, existingHashes);
+
+  // Touched instrument keys (from the rows actually sent) + created keys.
+  // An unmatched plan inserts a holding with the SAME key expression the
+  // holdings loop below uses (plan.scheme_id ?? nps:<normalized name>).
+  const touchedKeys = [...new Set(newTxns.map((t) => npsInstrumentKey(t.scheme_id, t.scheme_name)))];
+  const createdHoldingKeys = [
+    ...new Set(
+      plans
+        .map((plan, i) => ({ plan, scheme: parsedNps.schemeSummaries[i] }))
+        .filter((x) => x.plan.matched_key === null || x.plan.matched_name === null)
+        .map((x) => x.plan.scheme_id ?? npsInstrumentKey(null, x.scheme.name)),
+    ),
+  ];
+
+  const batchId = await createInvestmentImportBatch(db, {
+    userId,
+    portfolioOwner: owner,
+    source: 'nps_cra',
+    assetClass: 'nps',
+    filename: parsedNps.fileName,
+    rowCount: newTxns.length,
+    touchedKeys,
+    createdHoldingKeys,
+  });
+
   if (newTxns.length > 0) {
     const payload = newTxns.map((t) => ({
       user_id: userId,
@@ -134,20 +176,15 @@ export async function importNpsStatement(
       source: 'nps_cra',
       external_ref: parsedNps.pran,
       dedup_hash: t.dedup_hash,
+      ...(batchId ? { import_batch_id: batchId } : {}),
     }));
     const { error } = await db
       .from('investment_transactions')
       .upsert(payload, { onConflict: 'user_id,portfolio_owner,dedup_hash', ignoreDuplicates: true });
     if (error) throw new Error(error.message);
   }
-  const txnsInserted = newTxns.length;
-  const txnsSkipped = parsedNps.transactions.length - newTxns.length;
 
   // ---- 2. holdings ------------------------------------------------------
-  const holdings = await fetchNpsHoldings(db, owner);
-  const byKey = new Map(holdings.map((h) => [h.instrument_key, h]));
-  // plans[i] corresponds to parsedNps.schemeSummaries[i] (same iteration order).
-  const plans = planNpsUpdates(parsedNps, holdings, existingHashes);
 
   const totalNewContrib = newTxns
     .filter((t) => t.kind === 'contribution')
@@ -228,5 +265,5 @@ export async function importNpsStatement(
   }
   if (errors.length > 0) throw new Error(errors.join(' · '));
 
-  return { holdingsUpdated, txnsInserted, txnsSkipped };
+  return { holdingsUpdated, txnsInserted, txnsSkipped, batchId };
 }
