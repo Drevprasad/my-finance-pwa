@@ -74,6 +74,23 @@ function isNpsOwner(owner: string): boolean {
 }
 
 /**
+ * Hub-embedded scope control (Phase 2B): the /tax tab shell owns the shared
+ * Owner + FY selectors and passes them down. Every prop is optional — omit
+ * them for the legacy standalone behaviour (internal state + ?owner= URL
+ * sync), so the browser stays drop-in identical when mounted bare.
+ */
+export interface TaxHarvesterBrowserProps {
+  /** Controlled owner scope ('all' = Family). Omit → internal ?owner= state. */
+  owner?: string;
+  /** Controlled FY label ('FY 2026-27'). Omit → internal default. */
+  fy?: string;
+  /** Receives owner changes instead of internal state + URL rewrite. */
+  onOwnerChange?: (owner: string) => void;
+  /** Receives FY changes instead of internal state. */
+  onFyChange?: (fy: string) => void;
+}
+
+/**
  * Read-only FIFO capital-gains browser (mounted at /tax; /investments/tax
  * redirects here preserving the query string).
  * Loads holdings + transactions via the paginated fetchAll helper (same pattern
@@ -83,15 +100,23 @@ function isNpsOwner(owner: string): boolean {
  * forward STCL/LTCL losses persist per-owner in localStorage. Must be mounted
  * inside a <Suspense> boundary (useSearchParams + Next 16 static prerendering).
  */
-export default function TaxHarvesterBrowser() {
+export default function TaxHarvesterBrowser({
+  owner: ownerProp,
+  fy: fyProp,
+  onOwnerChange,
+  onFyChange,
+}: TaxHarvesterBrowserProps = {}) {
   const router = useRouter();
   const params = useSearchParams();
   const [holdings, setHoldings] = useState<InvestmentHoldingRow[] | null>(null);
   const [txns, setTxns] = useState<InvestmentTransactionRow[] | null>(null);
   const [owners, setOwners] = useState<string[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
-  const [fy, setFy] = useState<string | null>(null);
+  const [ownerState, setOwnerState] = useState(() => params.get('owner') ?? 'all');
+  const [fyState, setFyState] = useState<string | null>(null);
+  // Controlled (hub) scope wins over internal state when provided.
+  const owner = ownerProp ?? ownerState;
+  const fy = fyProp ?? fyState;
   const [refDate, setRefDate] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('harvest');
   const [bucket, setBucket] = useState<BucketFilter>('all');
@@ -101,9 +126,14 @@ export default function TaxHarvesterBrowser() {
   const req = useRef(0);
 
   // URL sync: switching scope rewrites ?owner= (dropped for 'all' = Family),
-  // so the SubNav links keep the same scope on the other routes.
+  // so the SubNav links keep the same scope on the other routes. In controlled
+  // (hub) mode the parent owns the URL — just delegate the change upward.
   const setOwner = useCallback(
     (next: string) => {
+      if (onOwnerChange !== undefined) {
+        onOwnerChange(next);
+        return;
+      }
       setOwnerState(next);
       const qs = new URLSearchParams(params);
       if (next === 'all') qs.delete('owner');
@@ -111,7 +141,7 @@ export default function TaxHarvesterBrowser() {
       const s = qs.toString();
       router.replace(s ? `?${s}` : '/tax', { scroll: false });
     },
-    [router, params],
+    [onOwnerChange, router, params],
   );
 
   const load = useCallback(async () => {
@@ -139,7 +169,7 @@ export default function TaxHarvesterBrowser() {
     // Default FY + refDate: computed post-mount, never during SSR render.
     const ref = toISODate(new Date());
     setRefDate(ref);
-    setFy(getIndianFY(ref));
+    setFyState(getIndianFY(ref));
     // Owner dropdown: normalized, 'nps' never selectable.
     const ownerSet = new Set<string>();
     for (const r of holdingsRes.rows) if (!isNpsOwner(r.portfolio_owner)) ownerSet.add(r.portfolio_owner);
@@ -286,6 +316,9 @@ export default function TaxHarvesterBrowser() {
   const handlePrint = useCallback(() => window.print(), []);
 
   const fyDaysLeft = refDate !== null ? getFyDaysRemaining(effectiveFy, refDate) : 0;
+  // Hub-embedded (controlled) mode: the /tax page renders the shared
+  // "days left in FY" pill in its top scope bar — suppress the duplicate.
+  const hubEmbedded = ownerProp !== undefined || fyProp !== undefined;
   const lockedElss = report?.lockedElssLots ?? [];
   const setBfField = (o: string, field: 'stcl' | 'ltcl', raw: string) => {
     setBfInputs((prev) => ({ ...prev, [o]: { ...prev[o], [field]: raw } }));
@@ -318,7 +351,9 @@ export default function TaxHarvesterBrowser() {
         className="space-y-4 print:bg-white print:text-gray-900 print:[&_p]:text-gray-800 print:[&_span]:text-gray-800 print:[&_td]:text-gray-800 print:[&_th]:text-gray-600"
       >
         <div className="print:hidden">
-          <InvestmentsSubNav active="tax" owner={owner} owners={owners} onOwnerChange={setOwner} />
+          {/* Controlled (hub) mode: the page renders the shared owner select, so
+              hide the SubNav's owner dropdown (owners=undefined) but keep links. */}
+          <InvestmentsSubNav active="tax" owner={owner} owners={ownerProp === undefined ? owners : undefined} onOwnerChange={setOwner} />
         </div>
 
         {loadError ? (
@@ -331,21 +366,29 @@ export default function TaxHarvesterBrowser() {
           <>
             {/* Controls: FY selector + NPS pill + FY countdown pill */}
             <div className="flex flex-wrap items-center gap-3">
-              <label className="sr-only" htmlFor="tax-fy-select">Financial year</label>
-              <select
-                id="tax-fy-select"
-                value={effectiveFy}
-                onChange={(e) => setFy(e.target.value)}
-                className={selectCls}
-              >
-                {fys.map((f) => (
-                  <option key={f} value={f}>{f}</option>
-                ))}
-              </select>
+              {/* Controlled (hub) mode: the page renders the shared FY select. */}
+              {fyProp === undefined && (
+                <>
+                  <label className="sr-only" htmlFor="tax-fy-select">Financial year</label>
+                  <select
+                    id="tax-fy-select"
+                    value={effectiveFy}
+                    onChange={(e) => {
+                      if (onFyChange !== undefined) onFyChange(e.target.value);
+                      else setFyState(e.target.value);
+                    }}
+                    className={selectCls}
+                  >
+                    {fys.map((f) => (
+                      <option key={f} value={f}>{f}</option>
+                    ))}
+                  </select>
+                </>
+              )}
               <span className="rounded-full border border-slate-700/80 bg-slate-900/80 px-2.5 py-1 text-xs text-slate-400">
                 NPS excluded
               </span>
-              {fyDaysLeft > 0 ? (
+              {!hubEmbedded && fyDaysLeft > 0 ? (
                 <span
                   title="Aim ~Mar 25 for settlement"
                   className={`rounded-full border px-2.5 py-1 text-xs tabular ${
