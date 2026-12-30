@@ -3,8 +3,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Banner, btn, inputCls } from '@/components/ui';
 import { formatINR, formatINRSigned } from '@/lib/money';
-import { isNpsCraCsv, parseNpsCraCsvText } from '@/lib/investments/npsCsvParser';
+import { isNpsCraCsv, parseNpsCraCsvText, splitCsvLine } from '@/lib/investments/npsCsvParser';
 import { importNpsStatement } from '@/lib/investments/npsImport';
+import {
+  classifyZerodhaOrdersAgainstLedger,
+  isZerodhaTradebookCsv,
+  parseZerodhaTradebookCsvText,
+} from '@/lib/investments/zerodhaTradebookParser';
+import {
+  fetchZerodhaLedgerForOwner,
+  importZerodhaTradebook,
+  type ZerodhaLedgerForOwner,
+} from '@/lib/investments/zerodhaImport';
 import {
   classifyGrowwRows,
   isGrowwMfWorkbook,
@@ -27,6 +37,8 @@ import type {
   VrTxnRow,
   VrTxnStatement,
   VrTxnType,
+  ZerodhaClassifiedOrder,
+  ZerodhaTradebookParseResult,
 } from '@/lib/investments/types';
 import { getSupabase } from '@/lib/supabase';
 
@@ -164,6 +176,12 @@ interface GrowwEntry {
   parsed: GrowwMfStatement;
 }
 
+/** One parsed Zerodha Equity Tradebook .csv entry (no owner hint in the file). */
+interface ZerodhaEntry {
+  fileName: string;
+  parsed: ZerodhaTradebookParseResult;
+}
+
 /** A preview row: parsed Groww row + dedupe verdict + stable row key. */
 interface GrowwRowView {
   rowKey: string;
@@ -212,6 +230,24 @@ interface HoldDiff {
 }
 
 const DIFF_PAGE = 1000;
+
+/**
+ * True when any of the first 10 non-empty CSV rows carries every required
+ * Zerodha Equity Tradebook header (mirrors the parser's findHeaderRow scan).
+ */
+function hasZerodhaTradebookHeader(text: string): boolean {
+  const rows = text.split(/\r?\n/).map(splitCsvLine).filter((cells) => cells.some((c) => c !== ''));
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const tokens = rows[r].map((c) => c.replace(/\s+/g, ' ').trim().toLowerCase()).filter((t) => t !== '');
+    if (isZerodhaTradebookCsv(tokens)) return true;
+  }
+  return false;
+}
+
+/** Stable row key for a consolidated Zerodha order (preview + save selection). */
+function zerodhaRowKey(fileName: string, orderId: string, idx: number): string {
+  return `${fileName}#${orderId}#${idx}`;
+}
 
 /**
  * Fetch every saved `dedup_hash` for this owner (paginated) and partition the
@@ -437,6 +473,15 @@ export default function HoldingsUpload({
   const [growwExisting, setGrowwExisting] = useState<GrowwExistingTxnLike[]>([]);
   const [growwDataOwner, setGrowwDataOwner] = useState<string | null>(null);
   const [growwSyncWarnings, setGrowwSyncWarnings] = useState<string[]>([]);
+  const [zerodhaList, setZerodhaList] = useState<ZerodhaEntry[]>([]);
+  // Explicit checkbox picks by rowKey; absent = verdict default (new = checked).
+  const [zerodhaSelection, setZerodhaSelection] = useState<Record<string, boolean>>({});
+  // Saved ledger (txns + holdings ISIN map) for the CONFIRMED owner, fetched
+  // for the dedupe preview; null / stale owner => "comparing" state.
+  const [zerodhaLedger, setZerodhaLedger] = useState<
+    (ZerodhaLedgerForOwner & { owner: string }) | null
+  >(null);
+  const [zerodhaWarnings, setZerodhaWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -493,12 +538,19 @@ export default function HoldingsUpload({
     const entries: ParsedEntry[] = [];
     const npsEntries: NpsEntry[] = [];
     const growwEntries: GrowwEntry[] = [];
+    const zerodhaEntries: ZerodhaEntry[] = [];
     const failures: string[] = [];
     for (const f of files) {
       try {
         if (/\.csv$/i.test(f.name)) {
-          // Protean/NSDL CRA "NPS Transaction Statement".
           const text = await f.text();
+          // Zerodha Console "Equity Tradebook" — header-name gate FIRST (the
+          // tradebook has no PRAN, so it must not fall through to the NPS check).
+          if (hasZerodhaTradebookHeader(text)) {
+            zerodhaEntries.push({ fileName: f.name, parsed: parseZerodhaTradebookCsvText(text) });
+            continue;
+          }
+          // Protean/NSDL CRA "NPS Transaction Statement".
           if (!isNpsCraCsv(text)) {
             throw new Error('This .csv is not an NPS Transaction Statement (no PRAN found).');
           }
@@ -532,6 +584,10 @@ export default function HoldingsUpload({
     setParsedList(entries);
     setNpsList(npsEntries);
     setGrowwList(growwEntries);
+    setZerodhaList(zerodhaEntries);
+    setZerodhaSelection({});
+    setZerodhaLedger(null);
+    setZerodhaWarnings([]);
     const names = [
       ...entries.map((e) => e.parsed.statement.portfolio_owner),
       ...npsEntries.map((e) => e.parsed.detectedOwner),
@@ -545,9 +601,23 @@ export default function HoldingsUpload({
   }
 
   async function save() {
-    if (parsedList.length === 0 && npsList.length === 0 && growwList.length === 0) return;
+    if (
+      parsedList.length === 0 &&
+      npsList.length === 0 &&
+      growwList.length === 0 &&
+      zerodhaList.length === 0
+    )
+      return;
     if (confirmedOwner === '') {
       setError('Choose the portfolio to save into (or type a new one).');
+      return;
+    }
+    // Zerodha Tradebook needs an individual portfolio (PAN) — 'all' is the
+    // Family aggregate scope and is never a save target.
+    if (zerodhaList.length > 0 && confirmedOwner === 'all') {
+      setError(
+        'Zerodha Tradebook needs an individual portfolio owner (PAN) — Family is an aggregate view. Pick a member portfolio.',
+      );
       return;
     }
     setBusy(true);
@@ -576,6 +646,11 @@ export default function HoldingsUpload({
       let gGrowwDup = 0;
       const growwTouchedKeys = new Set<string>();
       const growwWarnings: string[] = [];
+      let zSaved = 0;
+      let zDupSkipped = 0;
+      let zHoldingsNew = 0;
+      let zHoldingsRecomputed = 0;
+      const zerodhaWarningsOut: string[] = [];
       for (const entry of npsList) {
         const sum = await importNpsStatement(db, entry.parsed, owner);
         npsHoldings += sum.holdingsUpdated;
@@ -654,6 +729,33 @@ export default function HoldingsUpload({
         growwWarnings.push(...sync.warnings);
       }
 
+      // Zerodha Tradebook: re-fetch the ledger for the CONFIRMED owner and
+      // re-classify (same self-healing rule as Groww), then insert only the
+      // checked rows; brand-new symbols get holdings rows, existing holdings
+      // get their units / avg cost recomputed from the full ledger.
+      for (const entry of zerodhaList) {
+        const ledger = await fetchZerodhaLedgerForOwner(db, owner);
+        const classified = classifyZerodhaOrdersAgainstLedger(
+          entry.parsed.orders,
+          ledger.existing,
+          ledger.holdingsByIsin,
+        );
+        const selected: ZerodhaClassifiedOrder[] = [];
+        entry.parsed.orders.forEach((order, i) => {
+          const rowKey = zerodhaRowKey(entry.fileName, order.order_id, i);
+          const checked =
+            rowKey in zerodhaSelection ? zerodhaSelection[rowKey] : classified[i].selectedByDefault;
+          if (checked) selected.push(classified[i]);
+        });
+        zDupSkipped += entry.parsed.orders.length - selected.length;
+        if (selected.length === 0) continue;
+        const sum = await importZerodhaTradebook(db, userId, owner, selected, ledger.holdingKeys);
+        zSaved += sum.txnsInserted;
+        zHoldingsNew += sum.holdingsInserted;
+        zHoldingsRecomputed += sum.holdingsRecomputed;
+        zerodhaWarningsOut.push(...sum.warnings);
+      }
+
       const parts: string[] = [];
       if (hNew + hUpdated + hRemoved > 0) {
         parts.push(`Holdings: ${hNew} new, ${hUpdated} updated, ${hRemoved} removed`);
@@ -671,7 +773,15 @@ export default function HoldingsUpload({
           `Groww MF: ${gNew} new, ${gVrDup} already in VR, ${gGrowwDup} duplicates skipped`,
         );
       }
-      const fileCount = parsedList.length + npsList.length + growwList.length;
+      if (zSaved + zDupSkipped > 0) {
+        parts.push(
+          `Zerodha: ${zSaved} new orders, ${zDupSkipped} duplicates skipped${
+            zHoldingsNew > 0 ? `, ${zHoldingsNew} new holdings` : ''
+          }${zHoldingsRecomputed > 0 ? `, ${zHoldingsRecomputed} holdings recomputed` : ''}`,
+        );
+      }
+      const fileCount =
+        parsedList.length + npsList.length + growwList.length + zerodhaList.length;
       setDone(
         parts.length > 0
           ? `${parts.join(' · ')} → ${labelOf(owner)}${fileCount > 1 ? ` (${fileCount} files)` : ''}`
@@ -680,9 +790,13 @@ export default function HoldingsUpload({
       setParsedList([]);
       setNpsList([]);
       setGrowwList([]);
+      setZerodhaList([]);
       setGrowwMapping({});
       setGrowwSelection({});
+      setZerodhaSelection({});
+      setZerodhaLedger(null);
       setGrowwSyncWarnings(growwWarnings);
+      setZerodhaWarnings(zerodhaWarningsOut);
       onSaved();
       onImportSuccess?.(owner);
       onExternalClose?.();
@@ -771,8 +885,10 @@ export default function HoldingsUpload({
     }
   }
 
-  const hasFiles = parsedList.length > 0 || npsList.length > 0 || growwList.length > 0;
-  const fileCount = parsedList.length + npsList.length + growwList.length;
+  const hasFiles =
+    parsedList.length > 0 || npsList.length > 0 || growwList.length > 0 || zerodhaList.length > 0;
+  const fileCount =
+    parsedList.length + npsList.length + growwList.length + zerodhaList.length;
 
   // --- Phase 6A: detected heading, mismatch guard, confirmed owner ---------
   // Phase 7B: a CRA subscriber name is a full printed name, so it is resolved
@@ -805,7 +921,14 @@ export default function HoldingsUpload({
     clickedKey !== null && detectedKey !== null && clickedKey !== confirmedOwner;
   // Unknown heading, or files disagreeing: the user must confirm explicitly.
   const needsExplicitConfirm = hasFiles && (headingsDisagree || detectedKey === null);
-  const canSave = !busy && confirmedOwner !== '' && (!needsExplicitConfirm || ownerConfirmed);
+  // Zerodha Tradebook: an individual portfolio owner (PAN) is required — 'all'
+  // is the Family aggregate scope, never a save target.
+  const zerodhaNeedsIndividualOwner = zerodhaList.length > 0 && confirmedOwner === 'all';
+  const canSave =
+    !busy &&
+    confirmedOwner !== '' &&
+    (!needsExplicitConfirm || ownerConfirmed) &&
+    !zerodhaNeedsIndividualOwner;
 
   // --- Groww MF preview -----------------------------------------------------
   // Reference data (MF holdings + saved txns) for the CONFIRMED owner only —
@@ -843,6 +966,77 @@ export default function HoldingsUpload({
       cancelled = true;
     };
   }, [growwList, confirmedOwner]);
+
+  // --- Zerodha Tradebook preview -------------------------------------------
+  // Saved ledger (txns + holdings ISIN map) for the CONFIRMED owner only —
+  // same stale-owner guard as the Groww reference data above.
+  useEffect(() => {
+    if (zerodhaList.length === 0 || confirmedOwner === '') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const db = getSupabase();
+        const owner = confirmedOwner;
+        const ledger = await fetchZerodhaLedgerForOwner(db, owner);
+        if (cancelled) return;
+        setZerodhaLedger({ ...ledger, owner });
+      } catch (e) {
+        if (!cancelled) {
+          setError(
+            e instanceof Error ? e.message : 'Could not load existing Zerodha comparison data.',
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [zerodhaList, confirmedOwner]);
+
+  const zerodhaLedgerForOwner =
+    zerodhaLedger !== null && zerodhaLedger.owner === confirmedOwner ? zerodhaLedger : null;
+  const zerodhaComparing = zerodhaList.length > 0 && zerodhaLedgerForOwner === null;
+
+  // Classify every consolidated order against the saved ledger with plain
+  // per-render derivations (the React-Compiler lint rejects manual memoization
+  // here — same rule as the Groww preview above).
+  const zerodhaClassified: ZerodhaClassifiedOrder[] = [];
+  const zerodhaRowKeys: string[] = [];
+  // Per-entry row ranges, recomputed every render from the CURRENT zerodhaList
+  // (same pattern as growwRowRanges above).
+  const zerodhaRowRanges: Array<{ start: number; end: number }> = [];
+  for (const entry of zerodhaList) {
+    const start = zerodhaRowKeys.length;
+    entry.parsed.orders.forEach((order, i) => {
+      zerodhaRowKeys.push(zerodhaRowKey(entry.fileName, order.order_id, i));
+    });
+    zerodhaClassified.push(
+      ...classifyZerodhaOrdersAgainstLedger(
+        entry.parsed.orders,
+        zerodhaLedgerForOwner?.existing ?? [],
+        zerodhaLedgerForOwner?.holdingsByIsin ?? new Map(),
+      ),
+    );
+    zerodhaRowRanges.push({ start, end: zerodhaRowKeys.length });
+  }
+
+  /** Verdict default: new rows checked; duplicate rows unchecked. */
+  const zerodhaIsChecked = (rowKey: string, c: ZerodhaClassifiedOrder): boolean =>
+    rowKey in zerodhaSelection ? zerodhaSelection[rowKey] : c.selectedByDefault;
+
+  const zerodhaSelectedCount = zerodhaClassified.filter((c, i) =>
+    zerodhaIsChecked(zerodhaRowKeys[i], c),
+  ).length;
+  const zerodhaNewCount = zerodhaClassified.filter((c) => c.status === 'new').length;
+  const zerodhaDupExact = zerodhaClassified.filter((c) => c.status === 'duplicate_exact').length;
+  const zerodhaDupCross = zerodhaClassified.filter((c) => c.status === 'duplicate_cross_source').length;
+  const zerodhaPartialFills = zerodhaList.reduce((sum, e) => sum + e.parsed.stats.partialFillOrders, 0);
+  const zerodhaInFileDups = zerodhaList.reduce(
+    (sum, e) => sum + e.parsed.stats.inFileDuplicateTrades,
+    0,
+  );
+  const zerodhaUpToDate =
+    zerodhaList.length > 0 && zerodhaClassified.length > 0 && zerodhaSelectedCount === 0;
 
   // Unique scheme names across the picked Groww files (the mapper rows).
   const growwSchemes = Array.from(
@@ -909,9 +1103,10 @@ export default function HoldingsUpload({
   const growwUpToDate =
     growwList.length > 0 && growwRowViews.length > 0 && growwSelectedCount === 0;
   const allUpToDate =
-    (parsedList.length + growwList.length) > 0 &&
+    (parsedList.length + growwList.length + zerodhaList.length) > 0 &&
     parsedList.every((entry) => entryUpToDate(entry)) &&
-    growwUpToDate;
+    growwUpToDate &&
+    zerodhaUpToDate;
 
   /** 1-click "Switch target to <DetectedOwner>" (manual override stays free). */
   function switchTargetToDetected() {
@@ -931,9 +1126,13 @@ export default function HoldingsUpload({
     setParsedList([]);
     setNpsList([]);
     setGrowwList([]);
+    setZerodhaList([]);
     setGrowwMapping({});
     setGrowwSelection({});
+    setZerodhaSelection({});
+    setZerodhaLedger(null);
     setGrowwSyncWarnings([]);
+    setZerodhaWarnings([]);
     setError(null);
     setDone(null);
     setOwnerConfirmed(false);
@@ -953,6 +1152,10 @@ export default function HoldingsUpload({
     setGrowwList((list) => list.filter((_, i) => i !== idx));
   }
 
+  function removeZerodhaAt(idx: number) {
+    setZerodhaList((list) => list.filter((_, i) => i !== idx));
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
@@ -966,8 +1169,9 @@ export default function HoldingsUpload({
         </button>
         <p className="text-xs text-slate-400">
           Value Research Holdings Statement &amp; Transaction History (.xls), the
-          Protean CRA NPS Transaction Statement (.csv), or a Groww Mutual Fund
-          Transactions export (.xlsx)
+          Protean CRA NPS Transaction Statement (.csv), a Zerodha Console Equity
+          Tradebook export (.csv), or a Groww Mutual Fund Transactions export
+          (.xlsx)
         </p>
         <input
           ref={fileRef}
@@ -985,6 +1189,7 @@ export default function HoldingsUpload({
       {error ? <Banner kind="error">{error}</Banner> : null}
       {done ? <Banner kind="success">{done}</Banner> : null}
       {growwSyncWarnings.length > 0 ? <Warnings warnings={growwSyncWarnings} /> : null}
+      {zerodhaWarnings.length > 0 ? <Warnings warnings={zerodhaWarnings} /> : null}
 
       {hasFiles ? (
         <div className="surface-panel rounded-2xl p-4">
@@ -1041,6 +1246,12 @@ export default function HoldingsUpload({
                 <p key={`${entry.fileName}-${idx}`} className="text-xs">
                   • Already up to date — all {entry.parsed.rows.length} Groww MF
                   transactions already imported. {entry.fileName}
+                </p>
+              ))}
+              {zerodhaList.map((entry, idx) => (
+                <p key={`${entry.fileName}-${idx}`} className="text-xs">
+                  • Already up to date — all {entry.parsed.orders.length} Zerodha orders already
+                  imported. {entry.fileName}
                 </p>
               ))}
             </Banner>
@@ -1191,6 +1402,17 @@ export default function HoldingsUpload({
                 {' '}— holdings and transactions.
               </p>
             ) : null}
+            {zerodhaNeedsIndividualOwner ? (
+              <div className="mt-2">
+                <AmberBanner>
+                  <p>
+                    Zerodha Tradebook needs an individual portfolio owner (PAN) —
+                    &quot;Family&quot; is an aggregate view, not a save target. Choose a
+                    member portfolio above, or type the account holder&apos;s name.
+                  </p>
+                </AmberBanner>
+              </div>
+            ) : null}
           </fieldset>
           <ul className="space-y-2">
             {parsedList.map((entry, idx) => (
@@ -1276,6 +1498,42 @@ export default function HoldingsUpload({
               })}
             </ul>
           ) : null}
+          {zerodhaList.length > 0 ? (
+            <ul className="mt-2 space-y-2">
+              {zerodhaList.map((entry, idx) => {
+                const range = zerodhaRowRanges[idx] ?? { start: 0, end: 0 };
+                const entryClassified = zerodhaClassified.slice(range.start, range.end);
+                const fresh = entryClassified.filter((c) => c.status === 'new').length;
+                const dups = entryClassified.length - fresh;
+                return (
+                  <li key={`${entry.fileName}-${idx}`} className="flex items-center gap-2 text-xs text-gray-200">
+                    <span
+                      aria-hidden="true"
+                      className={`h-2 w-2 shrink-0 rounded-full ${fresh > 0 ? 'bg-emerald-400' : 'bg-slate-400'}`}
+                    />
+                    <span className="min-w-0 flex-1">
+                      {`Zerodha Equity Tradebook — ${labelOf(confirmedOwner)} · ${entry.parsed.orders.length} orders · ${entry.fileName} · ${fresh} new · ${dups} already in ledger${
+                        entry.parsed.stats.partialFillOrders > 0
+                          ? ` · ${entry.parsed.stats.partialFillOrders} partial fills consolidated`
+                          : ''
+                      }`}
+                    </span>
+                    {zerodhaList.length > 1 ? (
+                      <button
+                        type="button"
+                        className="min-h-10 shrink-0 rounded-lg px-2 text-xs text-slate-400 transition-colors hover:text-gray-200 focus:ring-2 focus:ring-blue-400/60 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                        aria-label={`Remove ${entry.fileName}`}
+                        disabled={busy}
+                        onClick={() => removeZerodhaAt(idx)}
+                      >
+                        ✕
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
         </div>
       ) : null}
 
@@ -1313,6 +1571,26 @@ export default function HoldingsUpload({
           }
         />
       ))}
+
+      {zerodhaList.length > 0 ? (
+        <ZerodhaPreview
+          fileName={zerodhaList.length === 1 ? zerodhaList[0].fileName : `${zerodhaList.length} files`}
+          ownerLabel={labelOf(confirmedOwner)}
+          comparing={zerodhaComparing}
+          selectedCount={zerodhaSelectedCount}
+          newCount={zerodhaNewCount}
+          dupExact={zerodhaDupExact}
+          dupCross={zerodhaDupCross}
+          partialFills={zerodhaPartialFills}
+          inFileDuplicates={zerodhaInFileDups}
+          rows={zerodhaClassified.map((c, i) => ({ rowKey: zerodhaRowKeys[i], c }))}
+          warnings={zerodhaList.flatMap((e) => e.parsed.warnings)}
+          isRowChecked={zerodhaIsChecked}
+          onToggleRow={(rowKey, checked) =>
+            setZerodhaSelection((prev) => ({ ...prev, [rowKey]: checked }))
+          }
+        />
+      ) : null}
     </div>
   );
 }
@@ -1640,6 +1918,150 @@ function GrowwPreview({
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Zerodha Equity Tradebook preview — double-entry guard UI. Duplicate rows
+ * start UNCHECKED (exact order_id vs cross-source VR/manual matches are
+ * distinguished); the user may tick one only if they genuinely placed two
+ * identical same-day orders at different brokers.
+ */
+function ZerodhaPreview({
+  fileName,
+  ownerLabel,
+  comparing,
+  selectedCount,
+  newCount,
+  dupExact,
+  dupCross,
+  partialFills,
+  inFileDuplicates,
+  rows,
+  warnings,
+  isRowChecked,
+  onToggleRow,
+}: {
+  fileName: string;
+  ownerLabel: string;
+  comparing: boolean;
+  selectedCount: number;
+  newCount: number;
+  dupExact: number;
+  dupCross: number;
+  partialFills: number;
+  inFileDuplicates: number;
+  rows: Array<{ rowKey: string; c: ZerodhaClassifiedOrder }>;
+  warnings: string[];
+  isRowChecked: (rowKey: string, c: ZerodhaClassifiedOrder) => boolean;
+  onToggleRow: (rowKey: string, checked: boolean) => void;
+}) {
+  return (
+    <div className="surface-panel rounded-2xl p-4">
+      <div className="mb-3">
+        <h3 className="text-sm font-semibold text-gray-100">Zerodha Equity Tradebook details</h3>
+        <p className="text-xs text-gray-500">
+          {fileName} · Importing into {ownerLabel} · {rows.length} orders
+        </p>
+      </div>
+
+      <div className="mb-2 flex flex-wrap items-center gap-2" aria-label="Zerodha dedup summary">
+        <Badge text={`${newCount} new orders`} tone="new" />
+        <Badge text={`${dupExact + dupCross} already in ledger (skipped)`} tone="warn" />
+        {partialFills > 0 ? (
+          <Badge text={`${partialFills} partial fills consolidated`} tone="muted" />
+        ) : null}
+      </div>
+      <p className="mb-2 text-xs text-slate-400">
+        {selectedCount} selected · exact order_id match: {dupExact} · cross-source (VR / manual)
+        match: {dupCross}
+        {inFileDuplicates > 0 ? ` · dropped ${inFileDuplicates} in-file duplicate trade row(s)` : ''}
+      </p>
+      <p className="mb-3 text-xs text-slate-500">
+        Brokerage/STT not in tradebook CSV — gross value imported. Duplicates start unchecked;
+        tick one only if you genuinely placed two identical same-day orders at different brokers.
+      </p>
+
+      {comparing ? (
+        <p className="mb-3 text-xs text-slate-400">
+          Comparing against the saved ledger for {ownerLabel}…
+        </p>
+      ) : null}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs text-gray-400">
+              <th className="pb-2 pr-3">Save</th>
+              <th className="pb-2 pr-3">Date</th>
+              <th className="pb-2 pr-3">Symbol</th>
+              <th className="pb-2 pr-3">Side</th>
+              <th className="pb-2 pr-3 text-right">Qty</th>
+              <th className="pb-2 pr-3 text-right">Unit Price</th>
+              <th className="pb-2 pr-3 text-right">Total</th>
+              <th className="pb-2">Status</th>
+            </tr>
+          </thead>
+          <tbody className="text-gray-200">
+            {rows.map(({ rowKey, c }) => {
+              const checked = isRowChecked(rowKey, c);
+              return (
+                <tr key={rowKey} className="border-t border-gray-800">
+                  <td className="py-2 pr-3">
+                    <input
+                      type="checkbox"
+                      aria-label={`Save ${c.order.trade_date} ${c.order.symbol} ${c.order.trade_type}`}
+                      className="h-4 w-4 cursor-pointer accent-blue-500"
+                      checked={checked}
+                      onChange={(e) => onToggleRow(rowKey, e.target.checked)}
+                    />
+                  </td>
+                  <td className="py-2 pr-3 tabular text-xs">{c.order.trade_date}</td>
+                  <td className="py-2 pr-3">
+                    {c.order.symbol}
+                    {c.order.isin !== null ? (
+                      <span className="block text-[10px] text-slate-500">{c.order.isin}</span>
+                    ) : null}
+                  </td>
+                  <td className="py-2 pr-3 text-xs text-gray-400">
+                    {c.order.trade_type === 'buy' ? 'Buy' : 'Sell'}
+                  </td>
+                  <td className="py-2 pr-3 text-right tabular">
+                    {c.order.quantity}
+                    {c.order.fills_count > 1 ? (
+                      <span className="ml-1.5 rounded-full border border-slate-600/80 px-1.5 py-px text-[10px] text-slate-400">
+                        {c.order.fills_count} fills
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className="py-2 pr-3 text-right tabular">{formatINR(c.order.unit_price_minor)}</td>
+                  <td
+                    className={`py-2 pr-3 text-right tabular ${
+                      c.order.amount_minor >= 0 ? 'text-emerald-400' : 'text-gray-200'
+                    }`}
+                  >
+                    {formatINRSigned(c.order.amount_minor)}
+                  </td>
+                  <td className="py-2">
+                    {c.status === 'new' ? (
+                      <Badge text="New" tone="new" />
+                    ) : c.status === 'duplicate_exact' ? (
+                      <Badge text="Duplicate (Zerodha)" tone="muted" />
+                    ) : (
+                      <span title={c.reason}>
+                        <Badge text="Duplicate (VR / Existing)" tone="warn" />
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <Warnings warnings={warnings} />
     </div>
   );
 }

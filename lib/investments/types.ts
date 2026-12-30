@@ -312,3 +312,111 @@ export interface GrowwHoldingLike {
   name: string;
   asset_class: string;
 }
+
+// ---------------------------------------------------------------------------
+// Zerodha Console "Equity Tradebook" CSV — Phase A (pure parser, no Supabase).
+// ---------------------------------------------------------------------------
+
+/** One EQ trade (fill) row from a Zerodha tradebook, pre-consolidation. */
+export interface ZerodhaTradebookFill {
+  trade_id: string;
+  order_id: string;
+  trade_date: string;
+  trade_type: 'buy' | 'sell';
+  exchange: string;
+  symbol: string;
+  isin: string | null;
+  quantity: number;
+  /** Per-unit price in paise (float32 noise rounded to the nearest paise). */
+  price_minor: number;
+  /** Fallback `SYMBOL.NS` / `SYMBOL.BO` key when no holding matches by ISIN. */
+  instrument_key: string;
+}
+
+/**
+ * One consolidated order: partial fills sharing
+ * (order_id, isin, trade_date, trade_type) summed into a single order.
+ * `external_ref` (`zerodha:eq:<order_id>`) is the canonical reference stored
+ * in investment_transactions.external_ref; `instrument_key` is the FALLBACK
+ * key — the importer resolves holdings by ISIN first (see classify helper).
+ */
+export interface ZerodhaConsolidatedOrder {
+  order_id: string;
+  external_ref: string;
+  trade_date: string;
+  trade_type: 'buy' | 'sell';
+  exchange: string;
+  symbol: string;
+  isin: string | null;
+  /** Fallback `SYMBOL.NS` / `SYMBOL.BO`; holdings are matched by ISIN first. */
+  instrument_key: string;
+  /** Summed quantity across all fills of the order. */
+  quantity: number;
+  /** Weighted-average unit price, always positive paise. */
+  unit_price_minor: number;
+  /** Signed paise: buy (outflow) negative, sell (inflow) positive. */
+  amount_minor: number;
+  /** Number of fills merged into this order (1 = single fill). */
+  fills_count: number;
+  /** Every trade_id merged into this order, in file order. */
+  trade_ids: string[];
+  /** Deterministic idempotency key: fnv1a(baseKey) + per-occurrence index. */
+  dedup_hash: string;
+}
+
+export interface ZerodhaTradebookStats {
+  /** Data rows seen in the file (before dedupe/consolidation, excl. header/blank). */
+  rawRows: number;
+  /** Rows dropped by the in-file trade_id dedupe layer. */
+  inFileDuplicateTrades: number;
+  /** Consolidated orders produced. */
+  consolidatedOrders: number;
+  /** Orders that merged more than one fill (partial fills). */
+  partialFillOrders: number;
+}
+
+export interface ZerodhaTradebookParseResult {
+  orders: ZerodhaConsolidatedOrder[];
+  warnings: string[];
+  stats: ZerodhaTradebookStats;
+}
+
+/** Cross-source dedupe verdict for a consolidated Zerodha order. */
+export type ZerodhaOrderStatus = 'new' | 'duplicate_exact' | 'duplicate_cross_source';
+
+/** A saved investment_transactions row shape the Zerodha matcher accepts. */
+export interface ZerodhaExistingTxnLike {
+  instrument_key: string;
+  txn_type: string;
+  txn_date: string;
+  units: number | null;
+  /** e.g. 'vr_history' — the source that originally saved the row. */
+  source: string;
+  /** Canonical broker reference, e.g. 'zerodha:eq:1300000061690562'. */
+  external_ref?: string | null;
+  dedup_hash?: string;
+  /** When set, orders are only compared against the same owner's rows. */
+  portfolio_owner?: string;
+  /** When set, used for identity matching alongside instrument_key. */
+  isin?: string | null;
+  name?: string | null;
+}
+
+/** A holdings row shape the Zerodha ISIN resolver accepts. */
+export interface ZerodhaHoldingLike {
+  instrument_key: string;
+}
+
+/** One parsed order plus its dedupe verdict against saved rows. */
+export interface ZerodhaClassifiedOrder {
+  order: ZerodhaConsolidatedOrder;
+  status: ZerodhaOrderStatus;
+  /** holdingsByIsin hit, else the SYMBOL.NS/.BO fallback key. */
+  resolvedInstrumentKey: string;
+  /** 'new' orders are selected by default; both duplicate statuses are not. */
+  selectedByDefault: boolean;
+  /** Human-readable reason for duplicate statuses. */
+  reason?: string;
+  /** For duplicate_cross_source: the saved row's source that matched. */
+  matchedSource?: string;
+}
