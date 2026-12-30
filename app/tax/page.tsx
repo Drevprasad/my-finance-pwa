@@ -3,6 +3,7 @@
 import { Suspense, useCallback, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import AppShell from '@/components/AppShell';
+import ItrHandbookView from '@/components/tax/ItrHandbookView';
 import SalaryProfileForm from '@/components/tax/SalaryProfileForm';
 import TaxForecastView from '@/components/tax/TaxForecastView';
 import TaxHarvesterBrowser from '@/components/investments/TaxHarvesterBrowser';
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'forecast', label: 'Forecast & Regime' },
   { id: 'salary', label: 'Salary & Other Income' },
   { id: 'cg', label: 'Capital Gains & Harvesting' },
+  { id: 'handbook', label: 'ITR-2 Handbook' },
 ] as const;
 type TabId = (typeof TABS)[number]['id'];
 /** Clean default: the existing harvester stays the landing tab (no ?tab= needed). */
@@ -32,12 +34,14 @@ const selectCls =
   'min-h-10 rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 text-sm text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
 /**
- * Tax hub: three accessible tabs (URL-synced ?tab=) sharing one Owner + FY
+ * Tax hub: four accessible tabs (URL-synced ?tab=) sharing one Owner + FY
  * scope bar. Forecast & Regime renders the Phase 2C TaxForecastView (regime
  * comparison + tax-saver suggestions); Salary & Other Income edits the
  * tax_profiles row via SalaryProfileForm; Capital Gains hosts the existing
  * TaxHarvesterBrowser unchanged (controlled scope props only — with no props
- * it behaves exactly as before).
+ * it behaves exactly as before); ITR-2 Handbook renders the Phase 4B filing
+ * pack (ItrHandbookView). The tab strip hides on print so the handbook's
+ * Print / Save PDF Pack outputs a clean document.
  */
 function TaxHub() {
   const router = useRouter();
@@ -95,8 +99,9 @@ function TaxHub() {
 
   return (
     <div className="space-y-4">
-      {/* Shared scope bar: Owner + FY apply to all three tabs */}
-      <div className="flex flex-wrap items-center gap-3">
+      {/* Shared scope bar: Owner + FY apply to all tabs (print header already
+          carries Owner / FY / AY, so the controls are hidden in the PDF pack) */}
+      <div className="flex flex-wrap items-center gap-3 print:hidden">
         <label className="sr-only" htmlFor="tax-hub-owner-select">Owner</label>
         <select
           id="tax-hub-owner-select"
@@ -137,7 +142,7 @@ function TaxHub() {
       </div>
 
       {/* Accessible tablist (aria-selected; panels wired via aria-controls) */}
-      <div role="tablist" aria-label="Tax hub sections" className="flex flex-wrap gap-1 border-b border-slate-800">
+      <div role="tablist" aria-label="Tax hub sections" className="flex flex-wrap gap-1 border-b border-slate-800 print:hidden">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -194,6 +199,9 @@ function TaxHub() {
             onOwnerChange={setOwner}
             onFyChange={setFy}
           />
+        )}
+        {tab === 'handbook' && (
+          <ItrHandbookView owner={owner} fy={effectiveFy} onPickOwner={setOwner} />
         )}
       </div>
     </div>

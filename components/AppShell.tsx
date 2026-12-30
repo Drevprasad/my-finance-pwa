@@ -85,7 +85,7 @@ export default function AppShell({
     return (
       <div className="min-h-dvh bg-gray-900 text-gray-100" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         {/* Fixed left sidebar — replaces the top-bar nav on owner pages. */}
-        <aside className="fixed inset-y-0 left-0 z-30 hidden w-56 flex-col border-r border-slate-800/80 bg-gray-950 md:flex">
+        <aside className="fixed inset-y-0 left-0 z-30 hidden w-56 flex-col border-r border-slate-800/80 bg-gray-950 md:flex print:hidden">
           <div className="px-5 pb-4 pt-5">
             <span className="text-lg font-bold tracking-tight text-white">My Finance</span>
           </div>
@@ -117,8 +117,8 @@ export default function AppShell({
           ) : null}
         </aside>
 
-        <div className="flex min-h-screen flex-col md:pl-56">
-          <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-gray-900/95 backdrop-blur">
+        <div className="flex min-h-screen flex-col md:pl-56 print:pl-0">
+          <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-gray-900/95 backdrop-blur print:hidden">
             <div className={`mx-auto flex w-full ${contentWidth} items-center justify-between gap-4 px-6 py-3.5`}>
               <div className="min-w-0">
                 <h1 className="truncate text-lg font-semibold text-white sm:text-xl">{title}</h1>
@@ -136,7 +136,7 @@ export default function AppShell({
         {/* Narrow-window fallback (<md): same bottom nav as the compact shell. */}
         <nav
           aria-label="Primary"
-          className="fixed inset-x-0 bottom-0 z-40 border-t border-gray-800 bg-gray-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+          className="fixed inset-x-0 bottom-0 z-40 border-t border-gray-800 bg-gray-950/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden print:hidden"
         >
           <ul className="mx-auto flex w-full max-w-md">
             {WIDE_TABS.map(t => {
