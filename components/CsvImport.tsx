@@ -165,7 +165,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
     );
     setAccounts(rows);
     if (rows.length > 0) {
-      setAccountId(prev => prev || String(rows[0].id));
+      // Investment pass-through accounts (e.g. "My Investment", "Dad's Investment",
+      // "Bhishi") are never bank-CSV import targets; the Transfer counterpart
+      // dropdown below still lists them via the unfiltered `accounts` state.
+      const defaultTarget = rows.find(a => a.subtype !== 'investment') ?? rows[0];
+      setAccountId(prev => prev || String(defaultTarget.id));
     }
     setCategories((catRes.data ?? []) as CategoryRow[]);
     setRules((ruleRes.data ?? []) as RuleRow[]);
@@ -195,6 +199,15 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
   const selectedAccount = useMemo(
     () => accounts.find(a => String(a.id) === accountId) ?? null,
     [accounts, accountId],
+  );
+
+  /** Freshness-card + import-target list: investment pass-through accounts are
+   *  hidden here (their real value lives in /investments). Memoised so the
+   *  panel's per-account freshness effect does not re-run every render. The
+   *  staging table's Transfer counterpart dropdown still gets full `accounts`. */
+  const referenceAccounts = useMemo(
+    () => accounts.filter(a => a.subtype !== 'investment'),
+    [accounts],
   );
 
   /** Read-only ledger context for the target account: existing transaction
@@ -1506,7 +1519,7 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
             </div>
           ) : null}
           <ImportReferencePanel
-            accounts={accounts}
+            accounts={referenceAccounts}
             categories={categories}
             accountId={accountId}
             onAccountIdChange={setAccountId}

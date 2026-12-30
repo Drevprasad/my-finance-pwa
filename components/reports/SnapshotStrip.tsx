@@ -60,8 +60,14 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
 
   // Mirror app/page.tsx + AccountCards: active, non-system only; liabilities are
   // already stored negative, so a plain sum of asset + liability rows is net worth.
+  // Investment pass-through accounts are excluded — real portfolio value and
+  // cost live in /investments, not in bank pass-through balances.
   const active = balances.filter(
-    b => b.is_active && b.subtype !== 'system' && (b.type === 'asset' || b.type === 'liability'),
+    b =>
+      b.is_active &&
+      b.subtype !== 'system' &&
+      b.subtype !== 'investment' &&
+      (b.type === 'asset' || b.type === 'liability'),
   );
   const netWorth = active.reduce((s, b) => s + b.balance_minor, 0);
 
@@ -79,9 +85,6 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
 
   const liquid = active
     .filter(b => b.type === 'asset' && LIQUID_SUBTYPES.has(b.subtype))
-    .reduce((s, b) => s + b.balance_minor, 0);
-  const invested = active
-    .filter(b => b.type === 'asset' && b.subtype === 'investment')
     .reduce((s, b) => s + b.balance_minor, 0);
   const cardOwed = -active
     .filter(b => b.subtype === 'credit_card' && b.balance_minor < 0)
@@ -108,12 +111,10 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
       <div className="mb-1 surface-label">
         As of today
       </div>
-      <div className={`grid grid-cols-2 gap-3 ${showRunway ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
+      <div className={`grid grid-cols-2 gap-3 ${showRunway ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
         <Card label="Net worth" value={formatINR(netWorth)} accent="border-l-blue-400"
               sub={cardOwed > 0 ? `Card owed ${formatINR(cardOwed)}` : null} />
         <Card label="Liquid cash" value={formatINR(liquid)} accent="border-l-cyan-400" />
-        <Card label="Investments (cost)" value={formatINR(invested)} accent="border-l-emerald-400"
-              href="/investments" />
         {showRunway ? (
           <Card label="Runway" value={`${runwayMonths.toFixed(1)} months`} accent="border-l-amber-400"
                 sub={`based on ${nMonths} month${nMonths === 1 ? '' : 's'}`} />
