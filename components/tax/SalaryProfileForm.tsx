@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { Banner, Card, CardTitle, Field, btn, inputCls } from '@/components/ui';
 import { ownerLabel } from '@/lib/investments/owners';
@@ -20,6 +20,8 @@ import {
   deleteTaxProfile,
   type TaxProfilePayload,
 } from '@/lib/tax/taxProfileStore';
+import { extractPdfLines, PdfPasswordError } from '@/lib/tax/pdfTextExtract';
+import { parseTaxPdfLines, type TaxPdfFields, type TaxPdfParseResult } from '@/lib/tax/taxPdfParser';
 
 // ---------------------------------------------------------------------------
 // Constants & pure helpers
@@ -230,6 +232,56 @@ function buildPayload(form: SalaryFormState): TaxProfilePayload {
   };
 }
 
+/** PDF parse field → form state key. Only detected fields are written; every
+ *  other input keeps whatever the user already typed (non-destructive). */
+const PDF_FIELD_TO_FORM_KEY: ReadonlyArray<[keyof TaxPdfFields, TextKey]> = [
+  // Form 16 (Part A + Part B)
+  ['grossSalaryMinor', 'form16Gross'],
+  ['exemptAllowancesMinor', 'form16Exempt'],
+  ['profTaxMinor', 'form16ProfTax'],
+  ['employerNpsMinor', 'form16Nps'],
+  ['ded80cMinor', 'sec80C'],
+  ['ded80ccd1bMinor', 'sec80CCD1B'],
+  ['ded80dMinor', 'sec80D'],
+  ['ded80ttaMinor', 'sec80TT'],
+  ['tdsSalaryMinor', 'form16Tds'],
+  // Payslip (monthly + YTD columns)
+  ['monthlyGrossMinor', 'grossMonthly'],
+  ['monthlyBasicDaMinor', 'basicMonthly'],
+  ['monthlyEmployerNpsMinor', 'npsMonthly'],
+  ['monthlyProfTaxMinor', 'profTaxMonthly'],
+  ['monthlyTdsMinor', 'tdsMonthly'],
+  ['ytdGrossMinor', 'grossYtd'],
+  ['ytdTdsMinor', 'tdsYtd'],
+];
+
+/** Non-destructive pre-fill: switches input mode to the detected doc type and
+ *  writes ONLY the detected fields. Returns the new form + fill count. Never
+ *  saves — the caller marks the form dirty for user review. */
+function applyPdfFields(
+  prev: SalaryFormState,
+  result: TaxPdfParseResult,
+): { form: SalaryFormState; filledCount: number } {
+  const next: SalaryFormState = { ...prev };
+  if (result.docType === 'form16' || result.docType === 'payslip') {
+    next.inputMode = result.docType;
+  }
+  let filledCount = 0;
+  for (const [pdfKey, formKey] of PDF_FIELD_TO_FORM_KEY) {
+    const minor = result.fields[pdfKey];
+    if (minor === undefined) continue;
+    next[formKey] = rupeeInput(minor);
+    filledCount += 1;
+  }
+  // 'Months remaining in FY' — the parser computes it from '(For N months)'
+  // or the payslip month; pre-fill it like every other input (editable).
+  if (result.monthsRemaining !== undefined) {
+    next.monthsRemaining = String(result.monthsRemaining);
+    filledCount += 1;
+  }
+  return { form: next, filledCount };
+}
+
 /** Read-only dividend total from the investment ledger for (owner, FY). */
 async function loadDividendsMinor(supabase: SupabaseClient, owner: string, fy: string): Promise<number> {
   const startYear = parseFyStartYear(fy);
@@ -351,12 +403,30 @@ export default function SalaryProfileForm({ owner, fy }: { owner: string; fy: st
   const [profileExists, setProfileExists] = useState<boolean>(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<boolean>(false);
 
+  // Phase 3B — PDF drop-to-pre-fill state (parsed locally, never uploaded).
+  const [prefill, setPrefill] = useState<{ result: TaxPdfParseResult; filledCount: number } | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<{ form: SalaryFormState; status: Status } | null>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfPassword, setPdfPassword] = useState('');
+  const [pdfPasswordReason, setPdfPasswordReason] = useState<'needed' | 'incorrect' | null>(null);
+  const [pdfDragging, setPdfDragging] = useState(false);
+  /** File kept between the password prompt and the re-parse attempt. */
+  const pendingPdfRef = useRef<File | null>(null);
+
   // Load the stored profile + ledger dividends whenever the scope changes.
   // Post-mount only (the suggestion path reads `new Date()`).
   useEffect(() => {
     let cancelled = false;
     void (async () => {
       setStatus('loading');
+      // A scope change invalidates any pre-fill session from the old scope.
+      setPrefill(null);
+      setUndoSnapshot(null);
+      setPdfError(null);
+      setPdfPassword('');
+      setPdfPasswordReason(null);
+      pendingPdfRef.current = null;
       setSaveError(null);
       const supabase = getSupabase();
       const { data: auth } = await supabase.auth.getUser();
@@ -397,10 +467,91 @@ export default function SalaryProfileForm({ owner, fy }: { owner: string; fy: st
     setStatus((s) => (s === 'loading' || s === 'saving' ? s : 'dirty'));
   }, []);
 
+  // ---- Phase 3B: PDF drop-to-pre-fill handlers ----
+
+  const onUndoPrefill = useCallback(() => {
+    if (undoSnapshot === null) return;
+    setForm(undoSnapshot.form);
+    setStatus(undoSnapshot.status);
+    setUndoSnapshot(null);
+    setPrefill(null);
+  }, [undoSnapshot]);
+
+  const onPdfFile = useCallback(async (file: File, password?: string) => {
+    setPdfBusy(true);
+    setPdfError(null);
+    let lines: string[] = [];
+    try {
+      lines = (await extractPdfLines(file, password)).lines;
+    } catch (err) {
+      // Guardrail: the password never outlives a parse attempt.
+      setPdfPassword('');
+      setPdfBusy(false);
+      if (err instanceof PdfPasswordError) {
+        pendingPdfRef.current = file;
+        setPdfPasswordReason(err.reason);
+      } else {
+        pendingPdfRef.current = null;
+        setPdfPasswordReason(null);
+        // Never fail silently: validation, worker-load and extraction errors
+        // all surface here as a visible banner.
+        setPdfError(
+          err instanceof Error ? `Could not read this PDF: ${err.message}` : 'Could not read this PDF.',
+        );
+      }
+      return;
+    }
+    setPdfPassword('');
+    setPdfPasswordReason(null);
+    pendingPdfRef.current = null;
+
+    let result: TaxPdfParseResult;
+    try {
+      result = parseTaxPdfLines(lines);
+    } catch (err) {
+      setPdfBusy(false);
+      setPdfError(
+        err instanceof Error ? `Could not parse this PDF: ${err.message}` : 'Could not parse this PDF.',
+      );
+      return;
+    }
+    setPdfBusy(false);
+
+    if (result.docType === 'unknown') {
+      // Nothing recognised: leave the form untouched, just explain why.
+      setUndoSnapshot(null);
+      setPrefill({ result, filledCount: 0 });
+      return;
+    }
+
+    const applied = applyPdfFields(form, result);
+    setUndoSnapshot({ form, status });
+    setForm(applied.form);
+    setStatus((s) => (s === 'loading' || s === 'saving' ? s : 'dirty'));
+    setPrefill({ result, filledCount: applied.filledCount });
+  }, [form, status]);
+
+  const onPdfFiles = useCallback(async (files: File[]) => {
+    const file = files[0];
+    if (file === undefined) return;
+    // Case-insensitive: '.pdf', '.PDF' or MIME 'application/pdf' all pass.
+    if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') {
+      setPdfError(`"${file.name}" is not a PDF — please choose or drop a .pdf file (Form 16 or payslip).`);
+      return;
+    }
+    await onPdfFile(file);
+  }, [onPdfFile]);
+
   const projection = useMemo(
     () => (form.inputMode === 'payslip' ? projectAnnualFromPayslip(buildPayslipInputs(form)) : null),
     [form],
   );
+
+  /** FY the PDF claims, when it differs from the selected FY (else null). */
+  const fyMismatch = useMemo(() => {
+    const detected = prefill?.result.detectedFy;
+    return detected !== undefined && detected !== fy ? detected : null;
+  }, [prefill, fy]);
 
   const onSave = useCallback(async () => {
     setStatus('saving');
@@ -473,6 +624,151 @@ export default function SalaryProfileForm({ owner, fy }: { owner: string; fy: st
       )}
 
       <div className="space-y-6">
+        {/* Phase 3B: compact PDF drop-to-pre-fill strip (local parse only) */}
+        <div className="min-w-0 rounded-lg border border-gray-700 bg-gray-900/60 p-3">
+          <label
+            htmlFor="sp-pdf-drop"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setPdfDragging(true);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPdfDragging(false);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              setPdfDragging(false);
+              void onPdfFiles(Array.from(e.dataTransfer.files));
+            }}
+            className={`flex min-h-11 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-dashed px-3 py-2 text-sm transition-colors focus-within:outline-none focus-within:ring-2 focus-within:ring-blue-400/60 ${
+              pdfDragging
+                ? 'border-blue-400 bg-blue-500/10 text-blue-200'
+                : 'border-gray-600 text-gray-300 hover:border-gray-500'
+            }`}
+          >
+            <input
+              id="sp-pdf-drop"
+              type="file"
+              accept=".pdf,.PDF,application/pdf"
+              className="sr-only"
+              onChange={(e) => {
+                // Copy the File references BEFORE resetting: the FileList is
+                // tied to the input and empties when value is cleared.
+                const picked: File[] = e.target.files !== null ? Array.from(e.target.files) : [];
+                // Reset immediately so re-selecting the SAME file fires again.
+                e.target.value = '';
+                if (picked.length > 0) void onPdfFiles(picked);
+              }}
+            />
+            <span className="font-semibold">Pre-fill from PDF</span>
+            <span className="text-xs text-gray-400">
+              Pre-fill from Payslip or Form 16 PDF (parsed locally in your browser — never uploaded)
+            </span>
+            {pdfBusy && <span className="text-xs text-gray-400">Reading PDF…</span>}
+          </label>
+
+          {pdfPasswordReason !== null && (
+            <div className="mt-2 flex flex-wrap items-end gap-2">
+              <div className="min-w-0 flex-1 basis-64">
+                <Field
+                  label={pdfPasswordReason === 'incorrect' ? 'PDF password (try again)' : 'PDF password'}
+                  htmlFor="sp-pdf-pw"
+                  hint="Usually PAN (lowercase/uppercase) + DOB for Form 16"
+                >
+                  <input
+                    id="sp-pdf-pw"
+                    type="password"
+                    autoComplete="off"
+                    value={pdfPassword}
+                    onChange={(e) => setPdfPassword(e.target.value)}
+                    className={inputCls}
+                  />
+                </Field>
+              </div>
+              <button
+                type="button"
+                disabled={pdfBusy || pdfPassword.trim() === ''}
+                onClick={() => {
+                  const file = pendingPdfRef.current;
+                  if (file !== null) void onPdfFile(file, pdfPassword);
+                }}
+                className={btn('neutral')}
+              >
+                Unlock &amp; parse
+              </button>
+            </div>
+          )}
+
+          {pdfError !== null && (
+            <div className="mt-2"><Banner kind="error">{pdfError}</Banner></div>
+          )}
+
+          {prefill !== null && (
+            <div className="mt-3 min-w-0 rounded-lg border border-gray-700 bg-gray-900 p-3 text-sm" aria-label="PDF pre-fill review">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-gray-100">
+                  {prefill.result.docType === 'form16'
+                    ? 'Form 16 detected'
+                    : prefill.result.docType === 'payslip'
+                      ? 'Payslip detected'
+                      : 'Unrecognised document'}
+                </span>
+                <span className="text-xs text-gray-400">
+                  {prefill.filledCount === 0
+                    ? 'no fields could be filled'
+                    : `${prefill.filledCount} field${prefill.filledCount === 1 ? '' : 's'} pre-filled — review before saving`}
+                </span>
+                {prefill.result.detectedMonth !== undefined && (
+                  <span className="text-xs text-gray-500">payslip month {prefill.result.detectedMonth}</span>
+                )}
+                {undoSnapshot !== null && (
+                  <button
+                    type="button"
+                    onClick={onUndoPrefill}
+                    className={`${btn('ghost', 'ml-auto min-h-9 px-3')} text-xs`}
+                  >
+                    Undo pre-fill
+                  </button>
+                )}
+              </div>
+              {fyMismatch !== null && (
+                <p className="mt-1 text-xs text-amber-300">
+                  FY mismatch — PDF looks like {fyMismatch}, but {fy} is selected. Verify before saving.
+                </p>
+              )}
+              {prefill.result.warnings.length > 0 && (
+                <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-amber-300/90">
+                  {prefill.result.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
+              {prefill.result.matchedLabels.length > 0 && (
+                <details className="mt-2">
+                  <summary className="cursor-pointer text-xs text-blue-300 hover:text-blue-200">
+                    View {prefill.result.matchedLabels.length} matched field
+                    {prefill.result.matchedLabels.length === 1 ? '' : 's'}
+                  </summary>
+                  <ul className="mt-1 space-y-0.5 text-xs">
+                    {prefill.result.matchedLabels.map((m, i) => (
+                      <li key={`${m.field}-${i}`} className="flex flex-wrap gap-x-2">
+                        <span className="min-w-0 text-gray-300">{m.label}</span>
+                        <span aria-hidden="true" className="text-gray-500">→</span>
+                        <span className="tabular text-gray-100">{formatINR(m.valueMinor)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {prefill.result.missingHints.length > 0 && (
+                <p className="mt-2 text-[11px] leading-relaxed text-gray-500">
+                  Not found in the PDF — double-check: {prefill.result.missingHints.join(' ')}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
         {/* Profile basics: age bracket + input-mode toggle */}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Age bracket" htmlFor="sp-age">
