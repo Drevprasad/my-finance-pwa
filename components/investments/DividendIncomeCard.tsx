@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { formatINR } from '@/lib/money';
 import { ownerLabel } from '@/lib/investments/owners';
 import {
@@ -8,6 +8,7 @@ import {
   groupDividendsByFY,
   groupDividendsByStock,
 } from '@/lib/investments/dividendSummary';
+import { ITR_QUARTERS, bucketByItrQuarter } from '@/lib/tax/itrQuarters';
 import type { InvestmentTransactionRow } from '@/lib/investments/types';
 
 /**
@@ -95,6 +96,34 @@ export default function DividendIncomeCard({
   const count = fyGroup?.count ?? 0;
   const ownerStrip = owner === 'all' && fyGroup !== null ? Object.entries(fyGroup.byOwner) : [];
 
+  // ITR-2 Sec 234C statutory quarters for the selected FY. fyDivRows are all
+  // valid FY dates (getIndianFY === fy), so skipped stays 0 and totalMinor
+  // reconciles to the headline total above.
+  const itrSplit = useMemo(
+    () => bucketByItrQuarter(fyDivRows, (d) => d.txn_date, (d) => d.amount_minor),
+    [fyDivRows],
+  );
+
+  // Subtle 1-click copy feedback: which row (quarter key or 'all') was copied.
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyText = (key: string, text: string) => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
+      },
+      () => undefined,
+    );
+  };
+  const copyAllTsv = () => {
+    const header = ['Quarter', 'Period', 'Payouts', 'Amount'].join('\t');
+    const rows = itrSplit.quarters.map((q, i) =>
+      [ITR_QUARTERS[i].key.toUpperCase(), ITR_QUARTERS[i].label, String(q.count), formatINR(q.totalMinor)].join('\t'),
+    );
+    copyText('all', [header, ...rows].join('\n'));
+  };
+
   return (
     <section aria-label="Dividend income" className="rounded-xl border border-slate-700/80 bg-slate-900/80 px-4 py-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -164,6 +193,68 @@ export default function DividendIncomeCard({
             </table>
           </div>
         )}
+      </details>
+
+      <details className="mt-2">
+        <summary className="cursor-pointer text-xs font-semibold text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
+          ITR-2 Quarterly Split (Sec 234C)
+        </summary>
+        <p className="mt-2 text-xs text-slate-500">
+          Advance-tax quarters for {fy} · instalment planning only — dividends stay slab-rate income.
+        </p>
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-slate-700/80 text-left text-xs text-slate-400">
+                <th className="pb-2 pr-3 font-medium">Quarter</th>
+                <th className="pb-2 pr-3 text-right font-medium">Payouts</th>
+                <th className="pb-2 pr-3 text-right font-medium">Amount</th>
+                <th className="pb-2 text-right font-medium"><span className="sr-only">Copy</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {itrSplit.quarters.map((q, i) => (
+                <tr key={q.key} className="border-b border-slate-800/80">
+                  <td className="py-2 pr-3">
+                    <span className="font-semibold tabular text-slate-300">{ITR_QUARTERS[i].key.toUpperCase()}</span>
+                    <span className="ml-2 text-slate-400">{ITR_QUARTERS[i].label}</span>
+                  </td>
+                  <td className="py-2 pr-3 text-right tabular text-slate-300">{q.count}</td>
+                  <td className="py-2 pr-3 text-right font-semibold tabular text-emerald-400">
+                    {formatINR(q.totalMinor)}
+                  </td>
+                  <td className="py-2 text-right">
+                    {q.totalMinor !== 0 ? (
+                      <button
+                        type="button"
+                        aria-label={`Copy ${ITR_QUARTERS[i].label} amount`}
+                        onClick={() => copyText(q.key, formatINR(q.totalMinor))}
+                        className="min-h-8 cursor-pointer rounded px-1.5 text-xs text-slate-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                      >
+                        {copiedKey === q.key ? 'Copied' : '⧉'}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td className="pt-2 pr-3 text-xs font-semibold text-slate-300">Total</td>
+                <td className="pt-2 pr-3 text-right tabular text-slate-300">{count}</td>
+                <td className="pt-2 pr-3 text-right font-bold tabular text-emerald-400">{formatINR(itrSplit.totalMinor)}</td>
+                <td className="pt-2 text-right">
+                  <button
+                    type="button"
+                    aria-label="Copy all quarters as TSV"
+                    onClick={copyAllTsv}
+                    className="min-h-8 cursor-pointer rounded px-1.5 text-xs text-slate-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                  >
+                    {copiedKey === 'all' ? 'Copied' : 'Copy TSV'}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </details>
     </section>
   );

@@ -277,7 +277,7 @@ export default function PortfolioSection() {
             <div className="ml-auto flex flex-wrap items-center gap-2">
               {/* Quick links carry the active ?owner= scope (dropped for
                   'all' = Family), matching the InvestmentsSubNav pattern. */}
-              <Link href={`/investments/tax${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>
+              <Link href={`/tax${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>
                 Tax
               </Link>
               <Link href={`/investments/benchmark${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>

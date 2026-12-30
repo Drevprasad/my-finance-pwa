@@ -28,6 +28,7 @@ import {
   type RealizedGainBucket,
   type RealizedGainRow,
 } from '@/lib/investments/taxEngine';
+import { ITR_QUARTERS, bucketByItrQuarter } from '@/lib/tax/itrQuarters';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
 type Tab = 'harvest' | 'realized' | 'radar';
@@ -73,7 +74,8 @@ function isNpsOwner(owner: string): boolean {
 }
 
 /**
- * Read-only FIFO capital-gains browser (mounted at /investments/tax).
+ * Read-only FIFO capital-gains browser (mounted at /tax; /investments/tax
+ * redirects here preserving the query string).
  * Loads holdings + transactions via the paginated fetchAll helper (same pattern
  * as HoldingsBrowser), scopes them by ?owner=, and renders computeTaxReport
  * outputs: a combined per-PAN/family summary table, KPI strip, grouped Harvest
@@ -107,7 +109,7 @@ export default function TaxHarvesterBrowser() {
       if (next === 'all') qs.delete('owner');
       else qs.set('owner', next);
       const s = qs.toString();
-      router.replace(s ? `?${s}` : '/investments/tax', { scroll: false });
+      router.replace(s ? `?${s}` : '/tax', { scroll: false });
     },
     [router, params],
   );
@@ -260,6 +262,20 @@ export default function TaxHarvesterBrowser() {
     () => (report === null ? [] : summarizeScheduleBuckets(report.owners.map((o) => o.scheduleCgBuckets))),
     [report],
   );
+
+  // ITR-2 Sec 234C split of realized gains by each lot's sell date, per series.
+  // Built from the UNFILTERED realizedRows (the bucket chips only filter the
+  // list below), so every series total reconciles with the KPI cards above.
+  const itrCgSplit = useMemo(() => {
+    const rows = report?.realizedRows ?? [];
+    const getDate = (r: RealizedGainRow) => r.sellDate;
+    const getAmount = (r: RealizedGainRow) => r.gainMinor;
+    return {
+      stcg: bucketByItrQuarter(rows.filter((r) => r.bucket === 'equity_stcg'), getDate, getAmount),
+      ltcg: bucketByItrQuarter(rows.filter((r) => r.bucket === 'equity_ltcg'), getDate, getAmount),
+      nonEquity: bucketByItrQuarter(rows.filter((r) => r.bucket === 'non_equity'), getDate, getAmount),
+    };
+  }, [report]);
 
   const handleExportCsv = useCallback(() => {
     if (report === null) return;
@@ -587,6 +603,68 @@ export default function TaxHarvesterBrowser() {
               </>
             ) : (
               <>
+                {(report?.realizedRows.length ?? 0) > 0 ? (
+                  <details className="rounded-xl border border-slate-700/80 bg-slate-900/80 px-4 py-3">
+                    <summary className="cursor-pointer text-sm font-semibold text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
+                      ITR-2 Quarterly Split (Sec 234C)
+                    </summary>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Realized lots bucketed by sell date · {effectiveFy} · Total row reconciles with the KPI cards above.
+                    </p>
+                    <div className="mt-2 overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b border-slate-700/80 text-left text-xs text-slate-400">
+                            <th className="pb-2 pr-3 font-medium">Quarter</th>
+                            <th className="pb-2 pr-3 text-right font-medium">Equity STCG (111A)</th>
+                            <th className="pb-2 pr-3 text-right font-medium">Equity LTCG (112A)</th>
+                            <th className="pb-2 pr-3 text-right font-medium">Non-Equity</th>
+                            <th className="pb-2 text-right font-medium">Total</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ITR_QUARTERS.map((def, i) => {
+                            const stcg = itrCgSplit.stcg.quarters[i];
+                            const ltcg = itrCgSplit.ltcg.quarters[i];
+                            const nonEq = itrCgSplit.nonEquity.quarters[i];
+                            const rowTotal = stcg.totalMinor + ltcg.totalMinor + nonEq.totalMinor;
+                            const qCls = (minor: number) =>
+                              `py-2 pr-3 text-right tabular ${minor < 0 ? 'text-red-400' : 'text-slate-300'}`;
+                            return (
+                              <tr key={def.key} className="border-b border-slate-800/80">
+                                <td className="py-2 pr-3">
+                                  <span className="font-semibold tabular text-slate-300">{def.key.toUpperCase()}</span>
+                                  <span className="ml-2 text-slate-400">{def.label}</span>
+                                </td>
+                                <td className={qCls(stcg.totalMinor)}>{formatINRSigned(stcg.totalMinor)}</td>
+                                <td className={qCls(ltcg.totalMinor)}>{formatINRSigned(ltcg.totalMinor)}</td>
+                                <td className={qCls(nonEq.totalMinor)}>{formatINRSigned(nonEq.totalMinor)}</td>
+                                <td className={`py-2 text-right tabular ${rowTotal < 0 ? 'text-red-400' : 'text-gray-100'}`}>
+                                  {formatINRSigned(rowTotal)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          <tr>
+                            <td className="pt-2 pr-3 text-xs font-semibold text-slate-300">Total</td>
+                            <td className={`pt-2 pr-3 text-right font-bold tabular ${itrCgSplit.stcg.totalMinor >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                              {formatINRSigned(itrCgSplit.stcg.totalMinor)}
+                            </td>
+                            <td className={`pt-2 pr-3 text-right font-bold tabular ${itrCgSplit.ltcg.totalMinor >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                              {formatINRSigned(itrCgSplit.ltcg.totalMinor)}
+                            </td>
+                            <td className={`pt-2 pr-3 text-right font-bold tabular ${itrCgSplit.nonEquity.totalMinor >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                              {formatINRSigned(itrCgSplit.nonEquity.totalMinor)}
+                            </td>
+                            <td className="pt-2 text-right font-bold tabular text-gray-100">
+                              {formatINRSigned(itrCgSplit.stcg.totalMinor + itrCgSplit.ltcg.totalMinor + itrCgSplit.nonEquity.totalMinor)}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </details>
+                ) : null}
                 {scheduleRows.length > 0 ? <ScheduleCgTable rows={scheduleRows} fyLabel={effectiveFy} /> : null}
                 <div role="group" aria-label="Bucket filter" className="flex flex-wrap gap-1.5 print:hidden">
                   {BUCKET_FILTERS.map((b) => (

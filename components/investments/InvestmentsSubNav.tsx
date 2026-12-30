@@ -65,7 +65,7 @@ export default function InvestmentsSubNav({
     },
     {
       key: 'tax',
-      href: `/investments/tax${suffix}`,
+      href: `/tax${suffix}`,
       label: 'Tax',
     },
     {

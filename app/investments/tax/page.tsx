@@ -1,22 +1,26 @@
-'use client';
-
-import { Suspense } from 'react';
-import AppShell from '@/components/AppShell';
-import TaxHarvesterBrowser from '@/components/investments/TaxHarvesterBrowser';
+import { redirect } from 'next/navigation';
 
 /**
- * Read-only capital-gains / tax-harvesting page. Data fetching lives inside
- * TaxHarvesterBrowser (mirrors HoldingsBrowser: paginated fetchAll for
- * holdings + transactions). useSearchParams() inside the browser is wrapped
- * in <Suspense> so Next 16 static prerendering stays clean. Initial owner
- * selection comes from ?owner=.
+ * /investments/tax was promoted to the top-level /tax route. This page is a
+ * permanent server-side redirect that preserves the ENTIRE incoming query
+ * string (?owner=, ?fy=, anything else) so old bookmarks and links keep
+ * working exactly as before.
  */
-export default function InvestmentTaxPage() {
-  return (
-    <AppShell wide title="Investments Tax" subtitle="FIFO capital-gains estimate & ₹1.25L LTCG harvesting">
-      <Suspense fallback={<p className="text-sm text-gray-400">Loading tax view…</p>}>
-        <TaxHarvesterBrowser />
-      </Suspense>
-    </AppShell>
-  );
+export default async function InvestmentsTaxRedirectPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const params = await searchParams;
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined) continue;
+    if (Array.isArray(value)) {
+      for (const v of value) qs.append(key, v);
+    } else {
+      qs.set(key, value);
+    }
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  redirect(`/tax${suffix}`);
 }

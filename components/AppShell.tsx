@@ -22,6 +22,7 @@ const SettingsIcon = (<svg {...ICON}><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20
 const DadIcon = (<svg {...ICON}><circle cx="12" cy="7" r="4" /><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /></svg>);
 const ImportIcon = (<svg {...ICON}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><path d="M7 10l5 5 5-5" /><path d="M12 15V3" /></svg>);
 const InvestmentsIcon = (<svg {...ICON}><path d="M3 17l6-6 4 4 8-8" /><path d="M15 7h6v6" /></svg>);
+const TaxIcon = (<svg {...ICON}><path d="M19 5 5 19" /><circle cx="6.5" cy="6.5" r="2.5" /><circle cx="17.5" cy="17.5" r="2.5" /></svg>);
 
 const BASE_TABS = [
   { href: '/', label: 'Home', icon: HomeIcon },
@@ -32,6 +33,7 @@ const BASE_TABS = [
 const DAD_TAB = { href: '/dad', label: 'Dad', icon: DadIcon };
 const IMPORT_TAB = { href: '/import', label: 'Import', icon: ImportIcon };
 const INVESTMENTS_TAB = { href: '/investments', label: 'Investments', icon: InvestmentsIcon };
+const TAX_TAB = { href: '/tax', label: 'Tax', icon: TaxIcon };
 
 export default function AppShell({
   title, subtitle, actions, children, wide = false, contentWidth = 'max-w-[1440px]',
@@ -61,13 +63,14 @@ export default function AppShell({
   }, []);
 
   const TABS = showDad ? [...BASE_TABS, DAD_TAB] : BASE_TABS;
-  // Owner wide-shell nav only: Home → Import → Reports → Investments → Dad →
-  // Settings; the compact shell (/dad, /, /lite) keeps BASE_TABS unchanged.
+  // Owner wide-shell nav only: Home → Import → Reports → Investments → Tax →
+  // Dad → Settings; the compact shell (/dad, /, /lite) keeps BASE_TABS unchanged.
   const WIDE_TABS = [
     BASE_TABS[0], // Home
     IMPORT_TAB,
     BASE_TABS[1], // Reports
     INVESTMENTS_TAB,
+    TAX_TAB,
     ...(showDad ? [DAD_TAB] : []),
     BASE_TABS[2], // Settings
   ];
@@ -95,7 +98,7 @@ export default function AppShell({
                     <Link
                       href={t.href}
                       aria-current={active ? 'page' : undefined}
-                      className={`flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-sm font-medium ${
+                      className={`flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                         active ? 'bg-blue-600 text-white' : 'text-gray-400 hover:bg-gray-800/60 hover:text-white'
                       }`}
                     >
