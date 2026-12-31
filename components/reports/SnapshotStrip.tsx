@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { getSupabase } from '@/lib/supabase';
-import { formatINR } from '@/lib/money';
+import { formatINR, formatINRCompact } from '@/lib/money';
 import { addDaysISO, startOfMonthISO } from '@/lib/dates';
 import { useToday } from '@/lib/use-today';
 import type { BalanceRow, DashboardSummary, SummaryPeriod } from '@/lib/types';
@@ -106,13 +106,13 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
 
   // Mirror app/page.tsx + AccountCards: active, non-system only; liabilities are
   // already stored negative, so a plain sum of asset + liability rows is net worth.
-  // Investment pass-through accounts are excluded — real portfolio value and
-  // cost live in /investments, not in bank pass-through balances.
+  // Investment-kind accounts count toward Net worth here (matched by subtype,
+  // never by name — future investment accounts are picked up automatically);
+  // only Liquid cash / Runway exclude them via LIQUID_SUBTYPES.
   const active = balances.filter(
     b =>
       b.is_active &&
       b.subtype !== 'system' &&
-      b.subtype !== 'investment' &&
       (b.type === 'asset' || b.type === 'liability'),
   );
   const netWorth = active.reduce((s, b) => s + b.balance_minor, 0);
@@ -135,6 +135,16 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
   const cardOwed = -active
     .filter(b => b.subtype === 'credit_card' && b.balance_minor < 0)
     .reduce((s, b) => s + b.balance_minor, 0);
+  // Investment-kind contribution to Net worth (exactly the rows netWorth sums),
+  // plus a one-line breakdown caption shown whenever Net worth can differ from
+  // Liquid cash: ledger investments and/or card debt.
+  const invTotal = active
+    .filter(b => b.subtype === 'investment')
+    .reduce((s, b) => s + b.balance_minor, 0);
+  const netWorthParts: string[] = [];
+  if (invTotal !== 0) netWorthParts.push(`Cash ${formatINRCompact(liquid)} + Inv ${formatINRCompact(invTotal)}`);
+  if (cardOwed > 0) netWorthParts.push(`Card owed ${formatINR(cardOwed)}`);
+  const netWorthSub = netWorthParts.length > 0 ? netWorthParts.join(' · ') : null;
 
   // Runway: liquid / avg monthly expenses of complete months that have data.
   // by_period rows can be daily (period.slice(0,7) === 'YYYY-MM' for both).
@@ -159,7 +169,7 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
       </div>
       <div className={`grid grid-cols-2 gap-3 ${showRunway || summaryFailed ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
         <Card label="Net worth" value={formatINR(netWorth)} accent="border-l-blue-400"
-              sub={cardOwed > 0 ? `Card owed ${formatINR(cardOwed)}` : null} />
+              sub={netWorthSub} />
         <Card label="Liquid cash" value={formatINR(liquid)} accent="border-l-cyan-400" />
         {showRunway ? (
           <Card label="Runway" value={`${runwayMonths.toFixed(1)} months`} accent="border-l-amber-400"
