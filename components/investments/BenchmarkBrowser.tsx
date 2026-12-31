@@ -20,6 +20,7 @@ import {
   type BenchmarkSeries,
   type BenchmarkSeriesMap,
   type HoldingAlpha,
+  type OwnerBenchmarkRollup,
 } from '@/lib/investments/benchmarkEngine';
 import { computeHealthSignals, type HealthSignalsResult } from '@/lib/investments/healthSignals';
 import { formatRefreshDateTime } from '@/lib/investments/formatRefreshTime';
@@ -37,6 +38,13 @@ interface AlphaSort {
 }
 /** Sub-tab class of a holding row inside the alpha table. */
 type AlphaClassTab = 'mf' | 'stock' | 'other';
+
+/** Sortable numeric columns of the Performance by Owner rollup table. */
+type OwnerRollupSortCol = 'value' | 'invested' | 'actual' | 'xirr' | 'alphaRupee' | 'alphaPct';
+interface OwnerRollupSort {
+  col: OwnerRollupSortCol;
+  dir: AlphaSortDir;
+}
 
 /** One rendered row of the alpha table: a family-consolidated group row
  * (ownerCount > 1, `members` set) or a flat single-owner row. */
@@ -114,10 +122,28 @@ function sortValueOf(r: AlphaTableRow, col: AlphaSortCol): number | null {
   }
 }
 
+/** Numeric value an owner rollup row sorts by for a column; null sorts last in both dirs. */
+function ownerRollupSortValueOf(r: OwnerBenchmarkRollup, col: OwnerRollupSortCol): number | null {
+  switch (col) {
+    case 'value':
+      return r.currentValueMinor;
+    case 'invested':
+      return r.investedMinor;
+    case 'actual':
+      return r.gainMinor;
+    case 'xirr':
+      return r.xirr;
+    case 'alphaRupee':
+      return r.alphaRupeeMinor;
+    case 'alphaPct':
+      return r.alphaPct;
+  }
+}
+
 /** Right-aligned rupee delta cell: compact signed value, emerald/rose polarity,
- * exact paise figure in the tooltip. Null renders a muted dash. */
+ * exact paise figure in the tooltip. Null renders a muted dash (tooltip kept). */
 function RupeeDelta({ minor, title }: { minor: number | null; title?: string }) {
-  if (minor === null) return <span className="tabular text-slate-500">—</span>;
+  if (minor === null) return <span className="tabular text-slate-500" title={title}>—</span>;
   return (
     <span
       className={`tabular font-semibold ${minor >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
@@ -129,8 +155,10 @@ function RupeeDelta({ minor, title }: { minor: number | null; title?: string }) 
 }
 
 /** Sortable table header cell — house pattern from HoldingsDetailTable
- * (rotating ▾ glyph, aria-sort on the th, cursor-pointer + focus ring). */
-function SortTh({
+ * (rotating ▾ glyph, aria-sort on the th, cursor-pointer + focus ring).
+ * Generic over the column id so the alpha table and the owner rollup table
+ * share one implementation. */
+function SortTh<C extends string>({
   label,
   title,
   col,
@@ -141,9 +169,9 @@ function SortTh({
 }: {
   label: string;
   title: string;
-  col: AlphaSortCol;
-  sort: AlphaSort;
-  onSort: (col: AlphaSortCol) => void;
+  col: C;
+  sort: { col: C; dir: AlphaSortDir };
+  onSort: (col: C) => void;
   left?: boolean;
   rowSpan?: number;
 }) {
@@ -245,6 +273,8 @@ export default function BenchmarkBrowser() {
   const [tab, setTab] = useState<Tab>('benchmark');
   /** Active table sort; default = Rupee Laggards (Alpha ₹ ascending). */
   const [sort, setSort] = useState<AlphaSort>({ col: 'alphaRupee', dir: 'asc' });
+  /** Owner rollup table sort; default = Current Value descending. */
+  const [ownerSort, setOwnerSort] = useState<OwnerRollupSort>({ col: 'value', dir: 'desc' });
   /** Alpha-table sub-tab selection; null = derive (first non-empty tab). */
   const [classTab, setClassTab] = useState<AlphaClassTab | null>(null);
   /** Expanded multi-owner family rows (instrument keys). */
@@ -371,6 +401,14 @@ export default function BenchmarkBrowser() {
     );
   }, []);
 
+  const handleOwnerSort = useCallback((col: OwnerRollupSortCol) => {
+    setOwnerSort((prev) =>
+      prev.col === col
+        ? { col, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { col, dir: 'desc' },
+    );
+  }, []);
+
   const toggleExpanded = useCallback((key: string) => {
     setExpandedKeys((prev) => {
       const next = new Set(prev);
@@ -463,15 +501,63 @@ export default function BenchmarkBrowser() {
     return rows;
   }, [alphaRows, showClassTabs, effectiveClassTab, sort]);
 
+  /** Owner rollup rows (Family view only), sorted by the active owner sort. */
+  const visibleOwnerRollups = useMemo(() => {
+    if (comparison === null || owner !== 'all') return [];
+    const rows = [...comparison.ownerRollups];
+    rows.sort((a, b) => {
+      const av = ownerRollupSortValueOf(a, ownerSort.col);
+      const bv = ownerRollupSortValueOf(b, ownerSort.col);
+      if (av === null && bv === null) return a.owner.localeCompare(b.owner);
+      if (av === null) return 1; // nulls always last
+      if (bv === null) return -1;
+      if (av !== bv) return ownerSort.dir === 'asc' ? av - bv : bv - av;
+      return a.owner.localeCompare(b.owner);
+    });
+    return rows;
+  }, [comparison, owner, ownerSort]);
+
+  /** Footer totals for the Performance by Owner table: rupee sums across ALL
+   * owners (true cost basis), while Alpha ₹ / Alpha % come from the clean
+   * pooled subset (incomplete-history owners excluded) — matching the KPI
+   * strip's pooled portfolio XIRR. */
+  const ownerTotals = useMemo(() => {
+    const rollups = comparison?.ownerRollups ?? [];
+    let currentValueMinor = 0;
+    let investedMinor = 0;
+    for (const r of rollups) {
+      currentValueMinor += r.currentValueMinor;
+      investedMinor += r.investedMinor;
+    }
+    const primary =
+      comparison !== null && comparison.primarySymbol !== null
+        ? comparison.benchmarks.find((b) => b.symbol === comparison.primarySymbol) ?? null
+        : null;
+    return {
+      currentValueMinor,
+      investedMinor,
+      gainMinor: currentValueMinor - investedMinor,
+      alphaRupeeMinor: primary?.wealthDiffMinor ?? null,
+      alphaPct: primary?.alpha ?? null,
+    };
+  }, [comparison]);
+
   const chartRows: ChartRow[] = useMemo(() => {
     if (comparison === null) return [];
+    // The trajectory dot tracks the clean subset: incomplete-history owners
+    // are excluded from the PME curve, so the "actual value" dot must match
+    // the curve rather than the all-owner rupee total.
+    const excluded = new Set(comparison.excludedOwnersFromXirr);
+    const cleanValueMinor = comparison.ownerRollups
+      .filter((r) => !excluded.has(r.owner))
+      .reduce((sum, r) => sum + r.currentValueMinor, 0);
     return comparison.timeline.map((p, i) => ({
       date: p.date,
       netInvested: p.netInvestedMinor / 100,
       benchmarkValue: p.benchmarkValueMinor / 100,
       actualValue:
         i === comparison.timeline.length - 1 && comparison.primarySymbol !== null
-          ? comparison.marketValueMinor / 100
+          ? cleanValueMinor / 100
           : null,
     }));
   }, [comparison]);
@@ -733,6 +819,138 @@ export default function BenchmarkBrowser() {
                 )}
               </Card>
 
+              {/* Performance by Owner (Family view only) */}
+              {owner === 'all' && comparison.ownerRollups.length > 1 ? (
+                <Card>
+                  <h3 className="text-sm font-semibold text-gray-100">Performance by Owner</h3>
+                  <p className="mt-0.5 text-xs text-gray-500">
+                    Pooled XIRR per owner on their exact cash flows vs. the PME of {activeBenchmarkLabel};
+                    click a row to filter the page to that owner.
+                  </p>
+                  {visibleOwnerRollups.length > 0 ? (
+                    <>
+                      {/* Desktop table */}
+                      <div className="mt-3 hidden overflow-x-auto sm:block">
+                        <table className="w-full text-left text-sm">
+                          <thead className="text-xs text-slate-400">
+                            <tr>
+                              <th rowSpan={2} scope="col" className="py-2 pr-3 text-left font-semibold">Owner</th>
+                              <SortTh col="value" label="Current Value" title="Sort by current value" sort={ownerSort} onSort={handleOwnerSort} rowSpan={2} />
+                              <SortTh col="invested" label="Invested" title="Sort by net invested" sort={ownerSort} onSort={handleOwnerSort} rowSpan={2} />
+                              <th colSpan={2} scope="colgroup" className="px-3 pb-1 pt-2 text-center text-xs font-semibold text-slate-300">Gain / Loss</th>
+                              <th colSpan={2} scope="colgroup" className="px-3 pb-1 pt-2 text-center text-xs font-semibold text-slate-300">vs {activeBenchmarkLabel}</th>
+                            </tr>
+                            <tr>
+                              <SortTh col="actual" label="Actual ₹" title="Sort by actual gain / loss in rupees" sort={ownerSort} onSort={handleOwnerSort} />
+                              <SortTh col="xirr" label="XIRR % p.a." title="Sort by pooled owner XIRR" sort={ownerSort} onSort={handleOwnerSort} />
+                              <SortTh col="alphaRupee" label="Alpha ₹" title="Sort by rupee alpha vs the benchmark PME" sort={ownerSort} onSort={handleOwnerSort} />
+                              <SortTh col="alphaPct" label="Alpha % p.a." title="Sort by annualised alpha vs the benchmark PME" sort={ownerSort} onSort={handleOwnerSort} />
+                            </tr>
+                          </thead>
+                          <tbody className="border-t border-slate-800">
+                            {visibleOwnerRollups.map((r) => (
+                              <tr
+                                key={r.owner}
+                                onClick={() => setOwner(r.owner)}
+                                title={`View ${ownerLabel(r.owner)} only`}
+                                className="group cursor-pointer border-t border-slate-800/60 transition-colors hover:bg-slate-800/40"
+                              >
+                                <td className="max-w-[260px] py-2 pr-3">
+                                  <span className="block truncate text-gray-200">
+                                    {ownerLabel(r.owner)}
+                                    <span className="ml-1.5 text-xs font-normal text-slate-500">
+                                      · {r.holdingCount} holding{r.holdingCount === 1 ? '' : 's'}
+                                    </span>
+                                    <span aria-hidden="true" className="ml-1.5 text-xs text-slate-500 opacity-0 transition-opacity group-hover:opacity-100">{'\u2192'}</span>
+                                  </span>
+                                </td>
+                                <td className="tabular py-2 pr-3 text-right text-gray-200">{formatINR(r.currentValueMinor)}</td>
+                                <td className="tabular py-2 pr-3 text-right text-slate-300">{formatINR(r.investedMinor)}</td>
+                                <td className="py-2 pr-3 text-right"><RupeeDelta minor={r.gainMinor} /></td>
+                                <td className={`tabular py-2 pr-3 text-right ${XIRR_TONE_CLS[xirrTone(r.xirr)]}`}>
+                                  {formatXirr(r.xirr)}
+                                </td>
+                                <td className="py-2 pr-3 text-right">
+                                  <RupeeDelta
+                                    minor={r.alphaRupeeMinor}
+                                    title={r.xirr === null
+                                      ? 'Incomplete transaction history — excluded from XIRR & Alpha'
+                                      : 'Current value minus the benchmark PME terminal value'}
+                                  />
+                                </td>
+                                <td className="py-2 pr-3 text-right"><AlphaBadge alpha={r.alphaPct} /></td>
+                              </tr>
+                            ))}
+                            <tr className="border-t border-slate-700">
+                              <td className="py-2 pr-3 font-bold text-gray-100">Total</td>
+                              <td className="tabular py-2 pr-3 text-right font-bold text-gray-100">{formatINR(ownerTotals.currentValueMinor)}</td>
+                              <td className="tabular py-2 pr-3 text-right font-bold text-gray-100">{formatINR(ownerTotals.investedMinor)}</td>
+                              <td className="py-2 pr-3 text-right"><RupeeDelta minor={ownerTotals.gainMinor} /></td>
+                              <td className={`tabular py-2 pr-3 text-right font-bold ${XIRR_TONE_CLS[xirrTone(comparison.portfolioXirr)]}`}>
+                                {formatXirr(comparison.portfolioXirr)}
+                              </td>
+                              <td className="py-2 pr-3 text-right">
+                                <RupeeDelta minor={ownerTotals.alphaRupeeMinor} title="Clean pooled rupee alpha vs the benchmark PME (incomplete-history owners excluded)" />
+                              </td>
+                              <td className="py-2 pr-3 text-right"><AlphaBadge alpha={ownerTotals.alphaPct} /></td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      {/* Mobile cards */}
+                      <div className="mt-3 space-y-2 sm:hidden">
+                        {visibleOwnerRollups.map((r) => (
+                          <div
+                            key={r.owner}
+                            onClick={() => setOwner(r.owner)}
+                            title={`View ${ownerLabel(r.owner)} only`}
+                            className="cursor-pointer rounded-lg border border-slate-700/70 bg-slate-900/60 p-3 transition-colors hover:bg-slate-800/60"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-semibold text-gray-100">
+                                  {ownerLabel(r.owner)}
+                                  <span aria-hidden="true" className="ml-1.5 text-xs font-normal text-slate-500">{'\u2192'}</span>
+                                </p>
+                                <p className="text-xs text-slate-400">
+                                  {r.holdingCount} holding{r.holdingCount === 1 ? '' : 's'}
+                                </p>
+                              </div>
+                              <AlphaBadge alpha={r.alphaPct} />
+                            </div>
+                            <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                              <p className="text-slate-400">Current Value<br /><span className="tabular text-gray-200">{formatINR(r.currentValueMinor)}</span></p>
+                              <p className="text-slate-400">Invested<br /><span className="tabular text-gray-300">{formatINR(r.investedMinor)}</span></p>
+                              <p className="text-slate-400">Gain / Loss<br /><RupeeDelta minor={r.gainMinor} /></p>
+                              <p className="text-slate-400">XIRR<br /><span className={`tabular ${XIRR_TONE_CLS[xirrTone(r.xirr)]}`}>{formatXirr(r.xirr)}</span></p>
+                              <p className="text-slate-400">Alpha ₹<br /><RupeeDelta minor={r.alphaRupeeMinor} /></p>
+                            </div>
+                          </div>
+                        ))}
+                        <div className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-sm font-bold text-gray-100">Total</p>
+                            <AlphaBadge alpha={ownerTotals.alphaPct} />
+                          </div>
+                          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                            <p className="text-slate-400">Current Value<br /><span className="tabular font-bold text-gray-100">{formatINR(ownerTotals.currentValueMinor)}</span></p>
+                            <p className="text-slate-400">Invested<br /><span className="tabular font-bold text-gray-100">{formatINR(ownerTotals.investedMinor)}</span></p>
+                            <p className="text-slate-400">Gain / Loss<br /><RupeeDelta minor={ownerTotals.gainMinor} /></p>
+                            <p className="text-slate-400">XIRR<br /><span className={`tabular font-bold ${XIRR_TONE_CLS[xirrTone(comparison.portfolioXirr)]}`}>{formatXirr(comparison.portfolioXirr)}</span></p>
+                            <p className="text-slate-400">Alpha ₹<br /><RupeeDelta minor={ownerTotals.alphaRupeeMinor} /></p>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ) : null}
+                  {comparison.excludedOwnersFromXirr.length > 0 ? (
+                    <p className="mt-2 text-xs text-slate-500">
+                      XIRR &amp; Alpha exclude {comparison.excludedOwnersFromXirr.map((id) => ownerLabel(id)).join(', ')} (incomplete transaction history)
+                    </p>
+                  ) : null}
+                </Card>
+              ) : null}
+
               {/* Per-holding alpha (>1Y) */}
               <Card>
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -836,7 +1054,12 @@ export default function BenchmarkBrowser() {
                                     {formatXirr(r.holdingXirr)}
                                   </td>
                                   <td className="py-2 pr-3 text-right">
-                                    <RupeeDelta minor={r.alphaRupeeMinor} title="Current value minus the benchmark PME terminal value" />
+                                    <RupeeDelta
+                                      minor={r.alphaRupeeMinor}
+                                      title={r.holdingXirr === null
+                                        ? 'Incomplete transaction history — Alpha excluded'
+                                        : 'Current value minus the benchmark PME terminal value'}
+                                    />
                                   </td>
                                   <td className="py-2 pr-3 text-right"><AlphaBadge alpha={r.alpha} /></td>
                                   <td className="tabular py-2 pr-3 text-right text-slate-300">{heldLabel(r.heldDays)}</td>

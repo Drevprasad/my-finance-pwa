@@ -75,7 +75,8 @@ export interface BenchmarkResult {
   benchmarkXirr: number | null;
   /** portfolioXirr - benchmarkXirr (fraction, e.g. 0.03 = +3% p.a.). */
   alpha: number | null;
-  /** actual priced market value - terminalValueMinor. */
+  /** Clean priced market value (excl. incomplete-history owners) -
+   * terminalValueMinor; both sides of the comparison exclude the same owners. */
   wealthDiffMinor: number;
   latestDate: string | null;
   skippedCount: number;
@@ -96,8 +97,10 @@ export interface HoldingAlpha {
   name: string;
   assetClass: string;
   marketValueMinor: number;
-  /** Net invested on this holding's exact cash flows (paise; outflow magnitudes
-   * minus inflows — negative only when cumulative inflows exceed outflows). */
+  /** True cost basis (paise): the holding's `purchase_cost_minor` /
+   * `avg_cost_minor × units` when available, else the net of its exact cash
+   * flows (outflow magnitudes minus inflows — negative only when cumulative
+   * inflows exceed outflows). */
   investedMinor: number;
   heldDays: number;
   holdingXirr: number | null;
@@ -128,7 +131,7 @@ export interface HoldingAlphaGroup {
   ownerCount: number;
   marketValueMinor: number;
   investedMinor: number;
-  /** marketValueMinor - investedMinor. */
+  /** marketValueMinor - investedMinor (sums of members' true cost bases). */
   actualGainMinor: number;
   /** Oldest member holding age (max heldDays). */
   heldDays: number;
@@ -140,6 +143,40 @@ export interface HoldingAlphaGroup {
   alpha: number | null;
   /** Sum of member alphaRupeeMinor; null when any member lacks a PME value. */
   alphaRupeeMinor: number | null;
+}
+
+/**
+ * Per-owner rollup for the Family view: one row per `portfolio_owner` with
+ * holdings or cash flows in the active scope. Rupee figures are plain
+ * per-owner sums; `xirr` is recomputed on that owner's pooled exact cash
+ * flows and `benchmarkXirr` is the PME XIRR on the same flows against the
+ * primary benchmark — never an average of per-holding rates.
+ */
+export interface OwnerBenchmarkRollup {
+  /** Raw portfolio_owner id — matches the owner dropdown values. */
+  owner: string;
+  holdingCount: number;
+  currentValueMinor: number;
+  /** True cost basis: holdings' `purchase_cost_minor` / `avg_cost_minor × units`
+   * when available, else the net of the owner's dated transactions (paise). */
+  investedMinor: number;
+  /** currentValueMinor - investedMinor. */
+  gainMinor: number;
+  /** Pooled exact-cashflow XIRR across all of this owner's scoped flows;
+   * null when the history is incomplete or non-convergent. */
+  xirr: number | null;
+  /** PME XIRR on this owner's exact cash flows vs. the primary benchmark;
+   * null for incomplete-history owners (never a bogus rate). */
+  benchmarkXirr: number | null;
+  /** Virtual benchmark terminal value of this owner's cash flows (paise);
+   * null when the primary benchmark has no usable points or the history is
+   * incomplete. */
+  pmeValueMinor: number | null;
+  /** currentValueMinor - pmeValueMinor; null with pmeValueMinor — including
+   * incomplete-history owners, whose rupee alpha would be bogus. */
+  alphaRupeeMinor: number | null;
+  /** xirr - benchmarkXirr; null when either side is unsolvable. */
+  alphaPct: number | null;
 }
 
 export interface BenchmarkComparison {
@@ -161,6 +198,14 @@ export interface BenchmarkComparison {
    * ownerCount === 1 groups render as plain flat rows. Same alpha-ascending
    * default order. */
   instrumentGroups: HoldingAlphaGroup[];
+  /** Per-owner rollups (Family view): one row per owner with holdings or cash
+   * flows in the active scope, sorted by currentValueMinor descending. */
+  ownerRollups: OwnerBenchmarkRollup[];
+  /** Owners dropped from the pooled XIRR / PME / alpha metrics because their
+   * own dated history is incomplete or non-convergent (same null-test as
+   * `pooledXirrMinor` in xirr.ts). Their rupee figures still count in totals;
+   * the UI captions them in a muted footnote. */
+  excludedOwnersFromXirr: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -357,6 +402,17 @@ function buildTimeline(
 
 const DAY7 = 365;
 
+/**
+ * True cost basis of one holding: `purchase_cost_minor`, else
+ * `avg_cost_minor × units`; null when neither is available. House pattern —
+ * mirrors `investedOf` in components/investments/HoldingsBrowser.tsx.
+ */
+function holdingInvestedMinor(h: InvestmentHoldingRow): number | null {
+  if (h.purchase_cost_minor !== null) return h.purchase_cost_minor;
+  if (h.avg_cost_minor !== null && h.units > 0) return Math.round(h.avg_cost_minor * h.units);
+  return null;
+}
+
 function holdingAlphasFor(
   scoped: ScopedInputs,
   points: BenchmarkPoint[],
@@ -376,9 +432,11 @@ function holdingAlphasFor(
     const heldDays = Math.round((Date.parse(today) - Date.parse(earliest)) / DAY_MS);
     if (heldDays <= DAY7) continue; // only holdings held > 365 days
     const flows = cashFlowsOf(own);
-    // Net invested: outflow magnitudes minus inflows (paise).
+    // True cost basis when the holding carries one; else the net of its exact
+    // cash flows (outflow magnitudes minus inflows, paise).
     let investedMinor = 0;
     for (const f of flows) investedMinor -= f.amountMinor;
+    investedMinor = holdingInvestedMinor(h) ?? investedMinor;
     const pme = simulatePme(flows, points);
     const holdingXirr = xirrMap.get(holdingXirrKey(h)) ?? null;
     const marketValueMinor = pricedMarketMinor(h) ?? 0;
@@ -386,6 +444,10 @@ function holdingAlphasFor(
       holdingXirr !== null && pme !== null && pme.benchmarkXirr !== null
         ? holdingXirr - pme.benchmarkXirr
         : null;
+    // Incomplete-history guard (xirr.ts source of truth): a null holding XIRR
+    // means the dated history is incomplete/non-convergent, so the PME XIRR and
+    // rupee alpha on the same flows are bogus — never show them.
+    const incomplete = holdingXirr === null;
     rows.push({
       portfolioOwner: h.portfolio_owner,
       instrumentKey: h.instrument_key,
@@ -395,9 +457,9 @@ function holdingAlphasFor(
       investedMinor,
       heldDays,
       holdingXirr,
-      benchmarkXirr: pme?.benchmarkXirr ?? null,
-      pmeValueMinor: pme?.terminalValueMinor ?? null,
-      alphaRupeeMinor: pme !== null ? marketValueMinor - pme.terminalValueMinor : null,
+      benchmarkXirr: incomplete ? null : pme?.benchmarkXirr ?? null,
+      pmeValueMinor: incomplete ? null : pme?.terminalValueMinor ?? null,
+      alphaRupeeMinor: incomplete || pme === null ? null : marketValueMinor - pme.terminalValueMinor,
       alpha,
     });
   }
@@ -437,14 +499,18 @@ function instrumentGroupsFor(
     const memberHoldings = scoped.holdings.filter((h) => keys.has(`${h.portfolio_owner}|${h.instrument_key}`));
     const marketValueMinor = members.reduce((s, m) => s + m.marketValueMinor, 0);
     const investedMinor = members.reduce((s, m) => s + m.investedMinor, 0);
-    const alphaRupeeMinor = members.every((m) => m.alphaRupeeMinor !== null)
-      ? members.reduce((s, m) => s + (m.alphaRupeeMinor ?? 0), 0)
-      : null;
     const heldDays = members.reduce((s, m) => Math.max(s, m.heldDays), 0);
     const holdingXirr = aggregateXirrMinor(memberTxns, memberHoldings, today);
-    const benchmarkXirr = points.length > 0
-      ? simulatePme(cashFlowsOf(memberTxns), points)?.benchmarkXirr ?? null
-      : null;
+    // Incomplete-history guard: a null pooled XIRR means the members' combined
+    // dated history is incomplete/non-convergent — the PME figures on the same
+    // flows would be bogus.
+    const incomplete = holdingXirr === null;
+    const benchmarkXirr = incomplete || points.length === 0
+      ? null
+      : simulatePme(cashFlowsOf(memberTxns), points)?.benchmarkXirr ?? null;
+    const alphaRupeeMinor = incomplete || !members.every((m) => m.alphaRupeeMinor !== null)
+      ? null
+      : members.reduce((s, m) => s + (m.alphaRupeeMinor ?? 0), 0);
     groups.push({
       instrumentKey,
       name: members[0].name,
@@ -472,12 +538,83 @@ function instrumentGroupsFor(
 }
 
 // ---------------------------------------------------------------------------
+// Per-owner rollup (Family view)
+// ---------------------------------------------------------------------------
+
+/**
+ * One rollup row per portfolio_owner with holdings or cash flows in the
+ * active scope. Rupee figures are plain per-owner sums (`investedMinor` from
+ * the holdings' true cost basis when available, else the net of dated txns).
+ *
+ * Incomplete-history guard — same source of truth as `pooledXirrMinor`
+ * (xirr.ts): an owner whose own pooled XIRR is null (incomplete or
+ * non-convergent dated history, e.g. NPS with partial rows) gets
+ * `xirr` / `benchmarkXirr` / `alphaPct` / `alphaRupeeMinor` nulled — its
+ * rupee figures still count in totals, but its rates and rupee alpha would
+ * be bogus. Excluded owner ids are returned for the UI footnote and for the
+ * pooled-metric exclusion in `computeBenchmarkComparison`.
+ */
+function ownerRollupsFor(
+  scoped: ScopedInputs,
+  points: BenchmarkPoint[],
+  today: string,
+): { rollups: OwnerBenchmarkRollup[]; excludedOwners: string[] } {
+  const ownerSet = new Set<string>();
+  for (const h of scoped.holdings) ownerSet.add(h.portfolio_owner);
+  for (const t of scoped.txns) ownerSet.add(t.portfolio_owner);
+  const rollups: OwnerBenchmarkRollup[] = [];
+  const excludedOwners: string[] = [];
+  for (const owner of ownerSet) {
+    const ownHoldings = scoped.holdings.filter((h) => h.portfolio_owner === owner);
+    const ownTxns = scoped.txns.filter((t) => t.portfolio_owner === owner);
+    if (ownHoldings.length === 0 && ownTxns.length === 0) continue;
+    const currentValueMinor = ownHoldings.reduce((sum, h) => sum + (pricedMarketMinor(h) ?? 0), 0);
+    // True cost basis from the holdings when any carries one; else the net of
+    // the owner's dated transactions (outflow magnitudes minus inflows).
+    let investedMinor = 0;
+    let hasCostBasis = false;
+    for (const h of ownHoldings) {
+      const c = holdingInvestedMinor(h);
+      if (c !== null) {
+        investedMinor += c;
+        hasCostBasis = true;
+      }
+    }
+    if (!hasCostBasis) {
+      for (const f of cashFlowsOf(ownTxns)) investedMinor -= f.amountMinor;
+    }
+    const xirr = aggregateXirrMinor(ownTxns, ownHoldings, today);
+    const incomplete = xirr === null;
+    if (incomplete) excludedOwners.push(owner);
+    // Skip the PME simulation entirely for incomplete-history owners: its
+    // terminal value would be built from partial flows.
+    const pme = incomplete ? null : simulatePme(cashFlowsOf(ownTxns), points);
+    const benchmarkXirr = pme?.benchmarkXirr ?? null;
+    rollups.push({
+      owner,
+      holdingCount: ownHoldings.length,
+      currentValueMinor,
+      investedMinor,
+      gainMinor: currentValueMinor - investedMinor,
+      xirr,
+      benchmarkXirr: incomplete ? null : benchmarkXirr,
+      pmeValueMinor: pme?.terminalValueMinor ?? null,
+      alphaRupeeMinor: incomplete || pme === null ? null : currentValueMinor - pme.terminalValueMinor,
+      alphaPct: xirr !== null && benchmarkXirr !== null ? xirr - benchmarkXirr : null,
+    });
+  }
+  rollups.sort((a, b) => b.currentValueMinor - a.currentValueMinor);
+  return { rollups, excludedOwners };
+}
+
+// ---------------------------------------------------------------------------
 // Main entry point
 // ---------------------------------------------------------------------------
 
 /**
  * Portfolio XIRR + per-benchmark PME comparison + month-end timeline +
- * per-holding alphas. Pure: same inputs always give the same output.
+ * per-holding alphas + per-owner rollups. Pure: same inputs always give the
+ * same output.
  */
 export function computeBenchmarkComparison(
   holdings: InvestmentHoldingRow[],
@@ -487,7 +624,31 @@ export function computeBenchmarkComparison(
 ): BenchmarkComparison {
   const { scope, today } = options;
   const scoped = scopeInputs(holdings, txns, scope);
-  const flows = cashFlowsOf(scoped.txns);
+
+  // Primary benchmark points first: the owner rollups need them, and the
+  // incomplete-history owners they identify feed the clean subset below.
+  let primarySymbol: BenchmarkSymbol | null = null;
+  let primaryPoints: BenchmarkPoint[] = [];
+  for (const symbol of BENCHMARK_SYMBOLS) {
+    const series = seriesMap[symbol];
+    if (series !== undefined && series.points.length > 0) {
+      primarySymbol = symbol;
+      primaryPoints = series.points;
+      break;
+    }
+  }
+
+  // Owner rollups: they decide which owners have incomplete history and must
+  // be dropped from the pooled rate metrics below.
+  const { rollups: ownerRollupRows, excludedOwners } = ownerRollupsFor(scoped, primaryPoints, today);
+
+  // Clean subset: rupee totals keep every owner, but pooled XIRR / PME /
+  // wealth-diff / timeline metrics exclude incomplete-history owners
+  // (same source of truth as pooledXirrMinor in xirr.ts).
+  const excludedSet = new Set(excludedOwners);
+  const cleanHoldings = scoped.holdings.filter((h) => !excludedSet.has(h.portfolio_owner));
+  const cleanTxns = scoped.txns.filter((t) => !excludedSet.has(t.portfolio_owner));
+  const flows = cashFlowsOf(cleanTxns);
 
   let netInvestedMinor = 0;
   for (const f of flows) {
@@ -496,18 +657,13 @@ export function computeBenchmarkComparison(
   netInvestedMinor = Math.max(0, netInvestedMinor);
 
   const marketValueMinor = scoped.holdings.reduce((sum, h) => sum + (pricedMarketMinor(h) ?? 0), 0);
-  const portfolioXirr = aggregateXirrMinor(scoped.txns, scoped.holdings, today);
+  const cleanMarketValueMinor = cleanHoldings.reduce((sum, h) => sum + (pricedMarketMinor(h) ?? 0), 0);
+  const portfolioXirr = aggregateXirrMinor(cleanTxns, cleanHoldings, today);
 
   const benchmarks: BenchmarkResult[] = [];
-  let primarySymbol: BenchmarkSymbol | null = null;
-  let primaryPoints: BenchmarkPoint[] = [];
   for (const symbol of BENCHMARK_SYMBOLS) {
     const series = seriesMap[symbol];
     if (!series || series.points.length === 0) continue;
-    if (primarySymbol === null) {
-      primarySymbol = symbol;
-      primaryPoints = series.points;
-    }
     const pme = simulatePme(flows, series.points);
     if (pme === null) continue;
     benchmarks.push({
@@ -520,7 +676,7 @@ export function computeBenchmarkComparison(
         portfolioXirr !== null && pme.benchmarkXirr !== null
           ? portfolioXirr - pme.benchmarkXirr
           : null,
-      wealthDiffMinor: marketValueMinor - pme.terminalValueMinor,
+      wealthDiffMinor: cleanMarketValueMinor - pme.terminalValueMinor,
       latestDate: pme.latestDate,
       skippedCount: pme.skippedCount,
     });
@@ -543,5 +699,7 @@ export function computeBenchmarkComparison(
     timeline: buildTimeline(flows, primaryPoints, today),
     holdingAlphas: holdingAlphaRows,
     instrumentGroups: instrumentGroupsFor(holdingAlphaRows, scoped, primaryPoints, today),
+    ownerRollups: ownerRollupRows,
+    excludedOwnersFromXirr: excludedOwners,
   };
 }
