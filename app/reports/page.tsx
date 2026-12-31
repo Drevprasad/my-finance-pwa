@@ -147,6 +147,9 @@ export default function Reports() {
   const [sortBy, setSortBy] = useState<SortField>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingTxn, setEditingTxn] = useState<TxnRow | null>(null);
+  // Two-step inline void confirmation (house pattern, see app/settings/page.tsx):
+  // the trash button swaps to "Confirm?" / "Cancel" on the row — no window.confirm.
+  const [voidConfirmId, setVoidConfirmId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   // Inspect-only focus for the right-hand list: set by clicking a breakdown row,
   // never touches the global filters, so the SQL fetch is untouched.
@@ -765,16 +768,20 @@ export default function Reports() {
           </div>
         ) : null}
 
-        <PeriodKpiRow
-          summary={summary}
-          prevSummary={prevSummary}
-          prevLabel={prevLabel}
-          span={span}
-          today={today}
-          firstTxnDate={firstTxnDate}
-          kindFilter={kindFilter === 'transfer' ? 'all' : kindFilter}
-          onToggleKind={k => setKindFilter(prev => (prev === k ? 'all' : k))}
-        />
+        {(isLoading || err) && summary === null ? (
+          <KpiRowSkeleton />
+        ) : (
+          <PeriodKpiRow
+            summary={summary}
+            prevSummary={prevSummary}
+            prevLabel={prevLabel}
+            span={span}
+            today={today}
+            firstTxnDate={firstTxnDate}
+            kindFilter={kindFilter === 'transfer' ? 'all' : kindFilter}
+            onToggleKind={k => setKindFilter(prev => (prev === k ? 'all' : k))}
+          />
+        )}
 
         {/* Compact bar overlay: fixed flush under the AppShell wide header (77px),
             slides in past scrollY > 220 and out below 180. The in-flow 3-row block
@@ -844,20 +851,28 @@ export default function Reports() {
           <div className="min-w-0 flex flex-col gap-6">
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-stretch 2xl:grid-cols-1">
               <div className="min-w-0 lg:col-span-7 2xl:col-span-1">
-                <SpendingBreakdown
-                  analytics={analytics}
-                  breakdown={analyticsAll}
-                  filtered={isFiltered}
-                  categoryFilterIds={filters.categoryIds}
-                  onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
-                  activePayee={searchQuery.trim() ? searchQuery : null}
-                  listFocus={listFocus}
-                  onToggleFocus={toggleListFocus}
-                  scopedTxnCount={txns.length}
-                />
+                {(isLoading || err) && analytics === null ? (
+                  <BreakdownSkeleton />
+                ) : (
+                  <SpendingBreakdown
+                    analytics={analytics}
+                    breakdown={analyticsAll}
+                    filtered={isFiltered}
+                    categoryFilterIds={filters.categoryIds}
+                    onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
+                    activePayee={searchQuery.trim() ? searchQuery : null}
+                    listFocus={listFocus}
+                    onToggleFocus={toggleListFocus}
+                    scopedTxnCount={txns.length}
+                  />
+                )}
               </div>
               <div className="min-w-0 lg:col-span-5 2xl:col-span-1">
-                <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
+                {(isLoading || err) && summary === null ? (
+                  <CashflowSkeleton />
+                ) : (
+                  <CashflowCombo summary={summary} filtered={isFiltered} span={span} />
+                )}
               </div>
             </div>
 
@@ -941,6 +956,7 @@ export default function Reports() {
 
                 <input
                   type="search"
+                  aria-label="Search transactions"
                   placeholder="Search transactions..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
@@ -1022,24 +1038,45 @@ export default function Reports() {
                           ))}
                         </td>
                         <td className="p-3 2xl:p-2 text-right">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setEditingTxn(t)}
-                              title="Edit Transaction"
-                              className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
-                            >
-                              {PencilIcon}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void voidOne(t.id)}
-                              title="Void Transaction"
-                              className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
-                            >
-                              {TrashIcon}
-                            </button>
-                          </div>
+                          {voidConfirmId === t.id ? (
+                            <span className="inline-flex flex-wrap items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => { setVoidConfirmId(null); void voidOne(t.id); }}
+                                title="Confirm void — the row stays in the database, hidden from balances"
+                                className="min-h-9 cursor-pointer rounded border border-red-900/60 bg-red-950/40 px-2 text-xs font-semibold text-red-300 transition-colors hover:bg-red-900/40 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                              >
+                                Confirm?
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setVoidConfirmId(null)}
+                                aria-label="Cancel void"
+                                className="min-h-9 cursor-pointer rounded px-1.5 text-xs text-gray-400 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setEditingTxn(t)}
+                                title="Edit Transaction"
+                                className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-blue-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                              >
+                                {PencilIcon}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setVoidConfirmId(t.id)}
+                                title="Void Transaction"
+                                className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-red-400 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                              >
+                                {TrashIcon}
+                              </button>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -1085,5 +1122,51 @@ function Chips({
         </button>
       ) : null}
     </div>
+  );
+}
+
+/* ── Loading skeletons ── Sized to each section's real layout (Card chrome, grid
+   gaps, chart heights) so data landing never pops in over a fake ₹0 or
+   "No transactions in this period." empty state. */
+
+function KpiRowSkeleton() {
+  return (
+    <div aria-hidden>
+      <div className="mb-1 surface-label">Selected period</div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 lg:gap-6">
+        {[0, 1, 2, 3].map(i => (
+          <div key={i} className="rounded-xl border border-slate-700/80 border-l-2 border-l-slate-600 bg-slate-900/80 px-4 py-3">
+            <div className="h-3 w-16 animate-pulse rounded bg-slate-800/60" />
+            <div className="mt-2 h-6 w-20 animate-pulse rounded bg-slate-800/60" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CashflowSkeleton() {
+  return (
+    <section aria-hidden className="surface-panel min-w-0 rounded-xl border border-gray-800 bg-gray-800/60 p-4 shadow-sm sm:p-6">
+      <div className="mb-4 h-6 w-28 animate-pulse rounded bg-gray-700/60" />
+      <div className="min-h-[260px] animate-pulse rounded bg-gray-700/40" />
+    </section>
+  );
+}
+
+function BreakdownSkeleton() {
+  return (
+    <section aria-hidden className="surface-panel min-w-0 rounded-xl border border-gray-800 bg-gray-800/60 p-4 shadow-sm sm:p-6">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="h-6 w-40 animate-pulse rounded bg-gray-700/60" />
+        <div className="h-8 w-44 animate-pulse rounded bg-gray-700/40" />
+      </div>
+      <div className="flex flex-col gap-3">
+        <div className="h-3 w-full animate-pulse rounded-full bg-gray-700/40" />
+        {[0, 1, 2, 3].map(i => (
+          <div key={i} className="h-10 animate-pulse rounded border border-gray-800 bg-gray-900" />
+        ))}
+      </div>
+    </section>
   );
 }

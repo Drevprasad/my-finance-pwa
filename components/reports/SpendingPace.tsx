@@ -64,6 +64,8 @@ type PaceState = {
   earlyMonth: boolean;
   /** Latest day-of-month with a non-zero expense in the viewed month (freshness badge). */
   latestExpenseDay: number | null;
+  /** One of the two mover-window RPCs failed: the comparison is unavailable. */
+  moversErr: boolean;
 };
 
 const EMPTY_STATE: PaceState = {
@@ -77,6 +79,7 @@ const EMPTY_STATE: PaceState = {
   moverLabel: '',
   earlyMonth: false,
   latestExpenseDay: null,
+  moversErr: false,
 };
 
 function PaceTooltip({ active, payload, label }: {
@@ -115,6 +118,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
   const [showAll, setShowAll] = useState(false);
   /** 0 = current month, -1 = last month, … (header month switcher). */
   const [monthOffset, setMonthOffset] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
   const req = useRef(0);
 
   useEffect(() => {
@@ -182,6 +186,10 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
         setState({ ...EMPTY_STATE, loading: false, err: mtdRes.error.message ?? 'Unknown error' });
         return;
       }
+
+      // Movers compare two windows; if either RPC failed the comparison is
+      // unavailable — never render fake "vs ₹0" rows or a fake "no movers" claim.
+      const moversErr = Boolean(curRes.error || prevRes.error);
 
       // Cumulative daily spend for the current month.
       const cumByDay = new Map<number, number>();
@@ -256,16 +264,16 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
           ? `Days 1–${dayEnd} of ${shortMonthLabel(viewFirst)} vs same days of ${shortMonthLabel(prevFirst)}`
           : `${shortMonthLabel(viewFirst)} vs ${shortMonthLabel(prevFirst)} (full month)`;
 
-      setState({ loading: false, err: null, cumByDay, mtdMinor, avgMinor, basis, movers, moverLabel, earlyMonth, latestExpenseDay });
+      setState({ loading: false, err: null, cumByDay, mtdMinor, avgMinor, basis, movers, moverLabel, earlyMonth, latestExpenseDay, moversErr });
     });
-  }, [today, accountIds, categoryIds, monthOffset]);
+  }, [today, accountIds, categoryIds, monthOffset, reloadKey]);
 
   const dayNum = Number(today.slice(8, 10));
   const viewFirst = shiftMonthISO(startOfMonthISO(today), monthOffset);
   const isCurrent = monthOffset === 0;
   const daysInMonth = Number(endOfMonthISO(viewFirst).slice(8, 10));
   const dayEnd = isCurrent ? dayNum : daysInMonth;
-  const { loading, err, cumByDay, mtdMinor, avgMinor, basis, movers, moverLabel, earlyMonth, latestExpenseDay } = state;
+  const { loading, err, cumByDay, mtdMinor, avgMinor, basis, movers, moverLabel, earlyMonth, latestExpenseDay, moversErr } = state;
 
   if (loading) {
     return (
@@ -282,8 +290,16 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
   if (err) {
     return (
       <Card padded={false} className="surface-panel p-5">
-        <div className="text-sm font-semibold text-gray-100">Spending pace</div>
-        <div className="mt-2 text-sm text-red-400">{err}</div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-gray-100">Spending pace</div>
+            <div className="mt-2 text-sm text-red-400">{err}</div>
+          </div>
+          <button type="button" onClick={() => setReloadKey(k => k + 1)}
+                  className="min-h-9 shrink-0 cursor-pointer rounded-lg border border-gray-700 px-3 py-1.5 text-xs font-semibold text-gray-300 transition-colors hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60">
+            Retry
+          </button>
+        </div>
       </Card>
     );
   }
@@ -399,7 +415,7 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
             No prior complete months yet{isCurrent ? ' — showing spend so far this month' : ' — no pace comparison available'}.
           </div>
         ) : null}
-        <ResponsiveContainer width="100%" height={228}>
+        <ResponsiveContainer width="100%" height={240}>
           <ComposedChart data={rows} margin={{ top: 8, right: 4, left: 0, bottom: 0 }}>
             <XAxis dataKey="day" ticks={xTicks} stroke="#9ca3af" fontSize={11} tickFormatter={d => `Day ${d}`} />
             <YAxis width={56} stroke="#9ca3af" fontSize={11} tickFormatter={v => formatINRCompact(Number(v) * 100)} />
@@ -449,10 +465,14 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
       <div className="mt-5 border-t border-slate-800/80 pt-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div className="text-sm font-semibold text-gray-100">Top category movers</div>
-          <div className="text-xs text-slate-400">{moverLabel}</div>
+          {moversErr ? null : <div className="text-xs text-slate-400">{moverLabel}</div>}
         </div>
-        {movers.length === 0 ? (
-          <div className="mt-3 text-sm text-slate-400">No movers yet — no categories crossed the noise floor in these windows.</div>
+        {moversErr ? (
+          <div className="mt-3 text-xs text-amber-400">
+            Couldn&apos;t load one of the spending windows — category movers are unavailable right now.
+          </div>
+        ) : movers.length === 0 ? (
+          <div className="mt-3 text-sm text-slate-400">No movers yet — nothing moved enough to matter in these windows.</div>
         ) : (
           <>
             <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
@@ -465,16 +485,16 @@ export default function SpendingPace({ today, accountIds, categoryIds, selectedC
                     type="button"
                     onClick={() => onSelectCategory(m.categoryId)}
                     title={selected ? 'Click to clear this category filter' : 'Click to filter reports by this category'}
-                    className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                    className={`flex flex-wrap cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                       selected
                         ? 'border-blue-600 bg-blue-900/40'
                         : 'border-gray-800 hover:border-gray-600'}`}
                   >
                     <span className="min-w-0 truncate text-xs font-medium text-gray-200">{m.name}</span>
-                    <span className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-gray-400">
-                      <span className="text-gray-200">{formatINR(m.curr)}</span>
+                    <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums text-gray-400">
+                      <span className="min-w-0 truncate text-gray-200">{formatINR(m.curr)}</span>
                       <span className="text-slate-400">vs</span>
-                      <span>{formatINR(m.prev)}</span>
+                      <span className="min-w-0 truncate">{formatINR(m.prev)}</span>
                       <span className={`rounded-full px-1.5 py-0.5 font-semibold ${
                         up ? 'bg-rose-900/50 text-rose-300' : 'bg-emerald-900/50 text-emerald-300'}`}>
                         {m.pct === null ? 'New' : formatINRSigned(m.delta)}

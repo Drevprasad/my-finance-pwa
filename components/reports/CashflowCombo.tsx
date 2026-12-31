@@ -196,43 +196,47 @@ export default function CashflowCombo({ summary, filtered = false, span }: {
         </div>
       ) : (
         <>
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1 rounded-lg border border-gray-800 p-0.5" role="group" aria-label="Cash flow granularity">
-              {(['daily','weekly','monthly'] as Gran[]).map(g => (
-                <button key={g} type="button" disabled={!isDaily && g !== 'monthly'}
-                        onClick={() => setOverride({ spanKey, gran: g })}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                          eff === g ? 'bg-gray-700 text-white'
-                          : !isDaily && g !== 'monthly' ? 'text-gray-600'
-                          : 'text-gray-400 hover:text-gray-200'}`}
-                        title={!isDaily && g !== 'monthly' ? 'Daily/weekly unavailable for spans over 62 days' : undefined}>
-                  {g === 'daily' ? 'Daily' : g === 'weekly' ? 'Weekly' : 'Monthly'}
-                </button>
-              ))}
+          {/* Empty periods get no controls at all — no dead disabled toggles,
+              no legend for a chart that isn't drawn. */}
+          {periods.length > 0 && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-1 rounded-lg border border-gray-800 p-0.5" role="group" aria-label="Cash flow granularity">
+                {(['daily','weekly','monthly'] as Gran[]).map(g => (
+                  <button key={g} type="button" disabled={!isDaily && g !== 'monthly'}
+                          onClick={() => setOverride({ spanKey, gran: g })}
+                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                            eff === g ? 'bg-gray-700 text-white'
+                            : !isDaily && g !== 'monthly' ? 'text-gray-600'
+                            : 'text-gray-400 hover:text-gray-200'}`}
+                          title={!isDaily && g !== 'monthly' ? 'Daily/weekly unavailable for spans over 62 days' : undefined}>
+                    {g === 'daily' ? 'Daily' : g === 'weekly' ? 'Weekly' : 'Monthly'}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-3 text-[11px] text-gray-400">
+                {side !== 'expense' && (
+                  <span className="flex items-center gap-1.5">
+                    <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#10b981' }} /> Income
+                  </span>
+                )}
+                {side !== 'income' && (
+                  <span className="flex items-center gap-1.5">
+                    <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#fb7185' }} /> Expense
+                  </span>
+                )}
+                {side === null && (
+                  <span className="flex items-center gap-1.5">
+                    <span aria-hidden className="h-0.5 w-3 rounded-sm" style={{ backgroundColor: NET_COLOR }} /> Net
+                  </span>
+                )}
+                {side !== 'income' && (
+                  <span className="flex items-center gap-1.5">
+                    <span aria-hidden className="h-0 w-3 border-t border-dashed border-gray-500" /> Avg expense
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-gray-400">
-              {side !== 'expense' && (
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#10b981' }} /> Income
-                </span>
-              )}
-              {side !== 'income' && (
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: '#fb7185' }} /> Expense
-                </span>
-              )}
-              {side === null && (
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-0.5 w-3 rounded-sm" style={{ backgroundColor: NET_COLOR }} /> Net
-                </span>
-              )}
-              {side !== 'income' && (
-                <span className="flex items-center gap-1.5">
-                  <span aria-hidden className="h-0 w-3 border-t border-dashed border-gray-500" /> Avg expense
-                </span>
-              )}
-            </div>
-          </div>
+          )}
           <div className="min-h-[260px] min-w-0 flex-1">
             <ResponsiveContainer width="100%" height="100%">
               <ComposedChart data={periods} margin={{ top: sparse ? 24 : 8, right: 4, left: 0, bottom: 0 }}>

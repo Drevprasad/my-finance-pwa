@@ -30,8 +30,13 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
   const [balances, setBalances] = useState<BalanceRow[] | null>(null);
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [failed, setFailed] = useState(false);
+  /** dashboard_summary (runway) failed on its own: balances still render, Runway shows "—". */
+  const [summaryFailed, setSummaryFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // Independent of period and filters: own query, no account/category filters.
+  // `balances` stays null until the first success, so it doubles as the loading
+  // flag; Retry keeps the banner up (no skeleton flash) until fresh data lands.
   useEffect(() => {
     if (!today) return; // useToday() is null until mounted; never compute dates in render
     const db = getSupabase();
@@ -50,13 +55,54 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
       ]);
       if (cancelled) return;
       if (balRes.error) { setFailed(true); return; }
+      setFailed(false);
+      setSummaryFailed(Boolean(sumRes.error));
       setBalances(((balRes.data ?? []) as BalanceRow[]));
       setSummary((sumRes.data as DashboardSummary | null) ?? null);
     })();
     return () => { cancelled = true; };
-  }, [today]);
+  }, [today, reloadKey]);
 
-  if (failed || !today || !balances) return null;
+  if (!today) return null;
+
+  if (failed) {
+    if (compact) return null; // slim fixed band: no room for a banner
+    return (
+      <section aria-label="As of today snapshot">
+        <div className="mb-1 surface-label">
+          As of today
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-900/60 bg-rose-950/40 px-4 py-3">
+          <span className="text-xs text-rose-300">Couldn&apos;t load balances — net worth and runway are unavailable.</span>
+          <button type="button" onClick={() => setReloadKey(k => k + 1)}
+                  className="min-h-8 shrink-0 cursor-pointer rounded-lg border border-rose-800 px-2.5 py-1 text-xs font-semibold text-rose-200 transition-colors hover:bg-rose-900/40 focus:outline-none focus:ring-2 focus:ring-blue-400/60">
+            Retry
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  if (!balances) {
+    if (compact) return null; // slim fixed band: KPIs fill in once balances land
+    // Skeleton sized to the 3-tile strip so the real tiles don't pop in.
+    return (
+      <section aria-label="As of today snapshot">
+        <div className="mb-1 surface-label">
+          As of today
+        </div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3" aria-hidden>
+          {[0, 1, 2].map(i => (
+            <div key={i} className="rounded-xl border border-slate-700/80 border-l-2 border-l-slate-600 bg-slate-900/80 px-4 py-3">
+              <div className="h-3 w-20 animate-pulse rounded bg-slate-800/60" />
+              <div className="mt-2 h-5 w-24 animate-pulse rounded bg-slate-800/60" />
+              <div className="mt-1.5 h-3 w-14 animate-pulse rounded bg-slate-800/60" />
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
 
   // Mirror app/page.tsx + AccountCards: active, non-system only; liabilities are
   // already stored negative, so a plain sum of asset + liability rows is net worth.
@@ -103,7 +149,7 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
     if (v > 0) { nMonths += 1; totalExpense += v; }
   }
   const avgExpense = nMonths > 0 ? totalExpense / nMonths : 0;
-  const showRunway = nMonths > 0 && avgExpense > 0 && liquid > 0;
+  const showRunway = !summaryFailed && nMonths > 0 && avgExpense > 0 && liquid > 0;
   const runwayMonths = showRunway ? liquid / avgExpense : 0;
 
   return (
@@ -111,13 +157,15 @@ export default function SnapshotStrip({ compact = false, children }: { compact?:
       <div className="mb-1 surface-label">
         As of today
       </div>
-      <div className={`grid grid-cols-2 gap-3 ${showRunway ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
+      <div className={`grid grid-cols-2 gap-3 ${showRunway || summaryFailed ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
         <Card label="Net worth" value={formatINR(netWorth)} accent="border-l-blue-400"
               sub={cardOwed > 0 ? `Card owed ${formatINR(cardOwed)}` : null} />
         <Card label="Liquid cash" value={formatINR(liquid)} accent="border-l-cyan-400" />
         {showRunway ? (
           <Card label="Runway" value={`${runwayMonths.toFixed(1)} months`} accent="border-l-amber-400"
                 sub={`based on ${nMonths} month${nMonths === 1 ? '' : 's'}`} />
+        ) : summaryFailed ? (
+          <Card label="Runway" value="—" accent="border-l-amber-400" sub="Unavailable" />
         ) : null}
       </div>
     </section>
