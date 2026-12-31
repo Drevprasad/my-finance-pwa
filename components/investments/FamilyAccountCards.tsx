@@ -1,9 +1,16 @@
 'use client';
 
-import type { KeyboardEvent } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import Link from 'next/link';
 import { formatINR, formatINRCompact, formatINRCompactSigned, formatINRSigned } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
+import { getSupabase } from '@/lib/supabase';
+import {
+  FD_CHANGED_EVENT,
+  normaliseFixedDepositRow,
+  sumActiveFdValuations,
+  type FixedDeposit,
+} from '@/lib/investments/fd';
 import { ownerLabel } from '@/lib/investments/owners';
 import {
   formatXirr,
@@ -37,9 +44,11 @@ function marketOf(r: InvestmentHoldingRow): number {
 }
 
 interface Metric {
-  /** Market value, or null when there are no holdings at all. */
+  /** Market value (priced holdings with cost fallback) PLUS active FD current
+   *  value; null when neither exists. */
   market: number | null;
-  /** Unrealised P&L % from priced holdings only; null when not computable. */
+  /** Unrealised P&L % — priced holdings strictly, plus active FD accrual over
+   *  FD principal in the basis; null when not computable. */
   pnlPct: number | null;
   pnlPctLabel: string | null;
   /** Pooled XIRR rate (fraction) or null; classes with a null per-class XIRR are excluded. */
@@ -51,24 +60,55 @@ interface Metric {
   txnCount: number;
   txnLatest: string | null;
   /** 1-day change vs previous session close for this scope (computeDayChange —
-   *  same prev-close formula as the hero and the holdings table). */
+   *  same prev-close formula as the hero and the holdings table). FDs never
+   *  contribute here — they have no prev_close, so the 1D line stays "—". */
   day: DayChangeResult;
+  /** Active FD principal in scope (paise); 0 when the scope has no active FDs.
+   *  Shown as an "incl. FD" subline on the expanded cards. */
+  fdPrincipalMinor: number;
+  /** True when the scope has at least one active FD — drives the "Fixed
+   *  Deposits excluded from XIRR" note. */
+  hasFd: boolean;
 }
 
+/** Active-FD rollup for one scope — the shape sumActiveFdValuations returns. */
+type FdScopeTotals = {
+  count: number;
+  principalMinor: number;
+  currentMinor: number;
+  accruedMinor: number;
+};
+
 /** Metrics for one scope (an owner slug, or every row for the Family card).
- *  Read-only derivation over rows already fetched by PortfolioSection. */
+ *  Read-only derivation over rows already fetched by PortfolioSection, plus
+ *  the scope's active-FD rollup (null/absent when the scope has no FDs). */
 function metricFor(
   holdings: InvestmentHoldingRow[],
   txns: InvestmentTransactionRow[],
   today: string | null,
+  fd: FdScopeTotals | null = null,
 ): Metric {
   const priced = holdings.filter(
     (r) => r.purchase_cost_minor !== null && pricedMarketMinor(r) !== null,
   );
   const pricedInvested = priced.reduce((a, r) => a + (r.purchase_cost_minor ?? 0), 0);
   const pricedMarket = priced.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
-  const pnlPct =
-    priced.length > 0 && pricedInvested > 0 ? ((pricedMarket - pricedInvested) / pricedInvested) * 100 : null;
+
+  // --- Fixed deposits (locked decision 3): active FD principal + current
+  // value fold into market; FD accrual folds into the P&L basis. FDs stay
+  // OUT of pooled XIRR and the 1D change. ---
+  const hasFd = fd !== null && fd.count > 0;
+  const fdPrincipal = hasFd ? fd.principalMinor : 0;
+  const fdCurrent = hasFd ? fd.currentMinor : 0;
+  const fdAccrued = hasFd ? fd.accruedMinor : 0;
+
+  let market: number | null =
+    holdings.length > 0 ? holdings.reduce((a, r) => a + marketOf(r), 0) : null;
+  if (hasFd) market = (market ?? 0) + fdCurrent;
+
+  const basisInvested = pricedInvested + fdPrincipal;
+  const basisPnl = (priced.length > 0 ? pricedMarket - pricedInvested : 0) + fdAccrued;
+  const pnlPct = basisInvested > 0 ? (basisPnl / basisInvested) * 100 : null;
 
   let holdingsLatest: string | null = null;
   for (const r of holdings) {
@@ -90,7 +130,7 @@ function metricFor(
 
   return {
     day: computeDayChange(holdings),
-    market: holdings.length > 0 ? holdings.reduce((a, r) => a + marketOf(r), 0) : null,
+    market,
     pnlPct,
     pnlPctLabel: pnlPct === null ? null : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`,
     xirr: pooled.rate,
@@ -99,6 +139,8 @@ function metricFor(
     holdingsLatest,
     txnCount: txns.length,
     txnLatest,
+    fdPrincipalMinor: fdPrincipal,
+    hasFd,
   };
 }
 
@@ -418,6 +460,14 @@ interface Props {
  * cash flows (never an average of per-owner XIRRs). Expanded cards also carry
  * a compact 1D change line (computeDayChange, the same prev-close formula as
  * the hero); the compact strip stays untouched.
+ *
+ * Native Fixed Deposits (fixed_deposits table) fold their active principal +
+ * current value into every card's Market Value and fold FD accrual into the
+ * Unrealised % basis; FD-only owners (active FDs) merge into the card set and
+ * the Family rollup — PortfolioSection discovers owners from holdings + txns
+ * alone, so the merge happens here. FDs are deliberately OUT of the pooled
+ * XIRR and the 1D change, and the totals re-fetch on FD_CHANGED_EVENT from
+ * FixedDepositsPanel. A failed FD fetch degrades safely to holdings-only.
  * `useToday()` is null until
  * mounted, so XIRR renders "—" on the first render.
  */
@@ -435,7 +485,58 @@ export default function FamilyAccountCards({
   isNpsOnly = false,
 }: Props) {
   const today = useToday();
+
+  // --- Native fixed deposits (self-fetch, additive to every scope) ---
+  const [fds, setFds] = useState<FixedDeposit[]>([]);
+  const [fdReloadKey, setFdReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const db = getSupabase();
+      const { data, error } = await db.from('fixed_deposits').select('*');
+      if (cancelled) return;
+      if (error) {
+        // Safe fallback: FD rows are additive — a failed fetch leaves fds
+        // empty, so the cards stay holdings-only. The FixedDepositsPanel
+        // banner is the single place the FD error is surfaced.
+        return;
+      }
+      setFds(((data ?? []) as Record<string, unknown>[]).map(normaliseFixedDepositRow));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fdReloadKey]);
+
+  // Re-fetch FD totals whenever the panel saves / closes an FD.
+  useEffect(() => {
+    const onFdChanged = () => setFdReloadKey((k) => k + 1);
+    window.addEventListener(FD_CHANGED_EVENT, onFdChanged);
+    return () => window.removeEventListener(FD_CHANGED_EVENT, onFdChanged);
+  }, []);
+
+  // Owners discovered from FDs only (active FDs) merge into the card set, so
+  // a family member whose portfolio is purely FDs still gets a card and
+  // rolls up into the Family card.
+  const allOwners = useMemo(() => {
+    const set = new Set(owners);
+    for (const f of fds) {
+      if (f.status === 'active') set.add(f.portfolio_owner);
+    }
+    return Array.from(set).sort();
+  }, [owners, fds]);
+
   if (hidden) return null;
+
+  // Active-FD rollup for one scope: null owner = Family (every row).
+  const fdFor = (ownerSlug: string | null) =>
+    today === null
+      ? null
+      : sumActiveFdValuations(
+          ownerSlug === null ? fds : fds.filter((f) => f.portfolio_owner === ownerSlug),
+          today,
+        );
 
   const cardProps = (o: string) => {
     const on = selectedOwners.has(o);
@@ -455,7 +556,7 @@ export default function FamilyAccountCards({
 
   const familyOn = selectedOwners.size === 0;
 
-  const familyMetric = metricFor(holdings, txns, today);
+  const familyMetric = metricFor(holdings, txns, today, fdFor(null));
   const familyDividends = summarizeDividends(txns, today);
 
   // Compact strip (default, T1): Family tile first, compact market value
@@ -469,7 +570,7 @@ export default function FamilyAccountCards({
         id="family-cards-strip"
         className="flex snap-x gap-3 overflow-x-auto py-1 md:grid md:grid-cols-[repeat(auto-fit,minmax(170px,1fr))] md:overflow-visible md:py-0"
       >
-        {owners.length > 1 ? (
+        {allOwners.length > 1 ? (
           <CompactTile
             key="all"
             label={ownerLabel('all')}
@@ -478,7 +579,7 @@ export default function FamilyAccountCards({
             onToggle={onSelectFamily}
           />
         ) : null}
-        {owners.map((o) => (
+        {allOwners.map((o) => (
           <CompactTile
             key={o}
             label={ownerLabel(o)}
@@ -486,6 +587,7 @@ export default function FamilyAccountCards({
               holdings.filter((r) => r.portfolio_owner === o),
               txns.filter((t) => t.portfolio_owner === o),
               today,
+              fdFor(o),
             )}
             on={selectedOwners.has(o)}
             onToggle={() => onToggleOwner(o)}
@@ -498,7 +600,7 @@ export default function FamilyAccountCards({
   return (
     <div id="family-cards-strip" className="grid grid-cols-1 items-stretch gap-3 md:grid-cols-2 lg:grid-cols-3">
       {/* Family: combined scope. Shown only when more than one owner exists. */}
-      {owners.length > 1 ? (
+      {allOwners.length > 1 ? (
         <div
           key="all"
           role="button"
@@ -521,6 +623,14 @@ export default function FamilyAccountCards({
           <p className="text-xl font-semibold tabular text-gray-100">
             {familyMetric.market !== null ? formatINR(familyMetric.market) : '—'}
           </p>
+          {familyMetric.fdPrincipalMinor > 0 ? (
+            <p
+              className="mt-0.5 text-xs tabular text-slate-400"
+              title={`Active FD principal ${formatINR(familyMetric.fdPrincipalMinor)}`}
+            >
+              incl. FD {formatINRCompact(familyMetric.fdPrincipalMinor)} principal
+            </p>
+          ) : null}
           <DayChangeLine day={familyMetric.day} />
           <div className="mt-2">
             <PnlPill pct={familyMetric.pnlPct} label={familyMetric.pnlPctLabel} />
@@ -547,6 +657,14 @@ export default function FamilyAccountCards({
                 {familyMetric.xirrExcluded.map((c) => EXCLUDED_CLASS_LABEL[c]).join(', ')} (incomplete txn history)
               </p>
             ) : null}
+            {familyMetric.hasFd ? (
+              <p
+                className="mt-0.5 text-[10px] leading-tight text-slate-500"
+                title="Fixed Deposits accrue interest instead of trading at market prices, so they are left out of the pooled XIRR"
+              >
+                Fixed Deposits excluded from XIRR
+              </p>
+            ) : null}
           </div>
           <DividendsLine
             totalMinor={familyDividends.totalMinor}
@@ -567,12 +685,13 @@ export default function FamilyAccountCards({
       ) : null}
 
       {/* One card per existing portfolio owner. */}
-      {owners.map((o) => {
+      {allOwners.map((o) => {
         const ownerTxns = txns.filter((t) => t.portfolio_owner === o);
         const m = metricFor(
           holdings.filter((r) => r.portfolio_owner === o),
           ownerTxns,
           today,
+          fdFor(o),
         );
         // NPS pays no dividends; its readout stays "—" like any zero scope.
         const divSummary =
@@ -594,6 +713,14 @@ export default function FamilyAccountCards({
             <p className="text-xl font-semibold tabular text-gray-100">
               {m.market !== null ? formatINR(m.market) : '—'}
             </p>
+            {m.fdPrincipalMinor > 0 ? (
+              <p
+                className="mt-0.5 text-xs tabular text-slate-400"
+                title={`Active FD principal ${formatINR(m.fdPrincipalMinor)}`}
+              >
+                incl. FD {formatINRCompact(m.fdPrincipalMinor)} principal
+              </p>
+            ) : null}
             <DayChangeLine day={m.day} />
             <div className="mt-2">
               <PnlPill pct={m.pnlPct} label={m.pnlPctLabel} />
@@ -618,6 +745,14 @@ export default function FamilyAccountCards({
                 >
                   Excludes{' '}
                   {m.xirrExcluded.map((c) => EXCLUDED_CLASS_LABEL[c]).join(', ')} (incomplete txn history)
+                </p>
+              ) : null}
+              {m.hasFd ? (
+                <p
+                  className="mt-0.5 text-[10px] leading-tight text-slate-500"
+                  title="Fixed Deposits accrue interest instead of trading at market prices, so they are left out of the pooled XIRR"
+                >
+                  Fixed Deposits excluded from XIRR
                 </p>
               ) : null}
             </div>

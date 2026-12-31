@@ -10,6 +10,12 @@ import {
 } from '@/lib/investments/overviewMetrics';
 import { useToday } from '@/lib/use-today';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
+import {
+  FD_CHANGED_EVENT,
+  normaliseFixedDepositRow,
+  sumActiveFdValuations,
+  type FixedDeposit,
+} from '@/lib/investments/fd';
 import { brokerOwnersForAccount, hasMappedBroker, ownerLabel } from '@/lib/investments/owners';
 import { getSupabase } from '@/lib/supabase';
 import {
@@ -168,6 +174,13 @@ function Kpi({
  * an inline 1-Day Change next to Invested, a By Product / True Mix toggle on
  * the allocation bar, a holdings-priced status line, and a trailing-12M
  * dividends subtext on the Dividends KPI.
+ *
+ * Native Fixed Deposits (fixed_deposits table): active FD principal + current
+ * value fold into Invested / Current Value / Unrealised P&L, and the totals
+ * re-fetch on FD_CHANGED_EVENT from FixedDepositsPanel. FDs are deliberately
+ * OUT of the pooled XIRR (interest accrual, not market cash flows) and the 1D
+ * change. A failed FD fetch degrades safely — the hero keeps showing
+ * holdings-only totals with a small amber note (FD rows are additive).
  */
 export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string }) {
   const today = useToday(); // null until mounted; XIRR stays null then
@@ -199,6 +212,38 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
     };
   }, [reloadKey]);
 
+  // --- Native fixed deposits (own table; never pooled into XIRR or 1D change) ---
+  const [fds, setFds] = useState<FixedDeposit[]>([]);
+  const [fdError, setFdError] = useState<string | null>(null);
+  const [fdReloadKey, setFdReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const db = getSupabase();
+      const { data, error } = await db.from('fixed_deposits').select('*');
+      if (cancelled) return;
+      if (error) {
+        // Safe fallback: FD rows are additive, so a failed FD fetch must
+        // never blank the whole hero — keep holdings-only totals + amber note.
+        setFdError(error.message);
+        return;
+      }
+      setFds(((data ?? []) as Record<string, unknown>[]).map(normaliseFixedDepositRow));
+      setFdError(null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fdReloadKey]);
+
+  // Re-fetch FD totals whenever the panel saves / closes an FD.
+  useEffect(() => {
+    const onFdChanged = () => setFdReloadKey((k) => k + 1);
+    window.addEventListener(FD_CHANGED_EVENT, onFdChanged);
+    return () => window.removeEventListener(FD_CHANGED_EVENT, onFdChanged);
+  }, []);
+
   // Owner scope — client-side filter on portfolio_owner (zero SQL), same as
   // FutureSimulator. 'all' (Family) keeps every row.
   const { scopedHoldings, scopedTxns } = useMemo(() => {
@@ -208,6 +253,12 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
       scopedTxns: txns.filter((t) => t.portfolio_owner === owner),
     };
   }, [holdings, txns, owner]);
+
+  // FD scope mirrors holdings/txns: 'all' (Family) keeps every row.
+  const scopedFds = useMemo(() => {
+    if (owner === 'all') return fds;
+    return fds.filter((r) => r.portfolio_owner === owner);
+  }, [fds, owner]);
 
   // --- Pending broker sync (merged from PendingSyncBridge) ---
   const [pending, setPending] = useState<PendingRow[] | null>(null);
@@ -354,6 +405,20 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
   }
 
   const hasHoldings = scopedHoldings.length > 0;
+
+  // --- Fixed-deposit rollup (locked decision 3): active FD principal +
+  // current value fold into Invested / Current Value / Unrealised P&L. FDs
+  // stay OUT of the pooled XIRR and the 1D change. Matured/closed rows are
+  // history — excluded here, shown in the panel. ---
+  const activeFds = scopedFds.filter((r) => r.status === 'active');
+  const fdPrincipalTotal = activeFds.reduce((a, r) => a + r.principal_minor, 0);
+  const fdVal = today !== null ? sumActiveFdValuations(activeFds, today) : null;
+  const fdCurrentTotal = fdVal?.currentMinor ?? 0;
+  const fdAccruedTotal = fdVal?.accruedMinor ?? 0;
+  const hasFd = activeFds.length > 0;
+  // Fold active FD principal into the Invested total (locked decision 3).
+  invInvested += fdPrincipalTotal;
+
   // Unrealised P&L / Return % come strictly from holdings that have BOTH cost
   // and a priced market value; the transactions-only net-invested fallback is
   // never subtracted here, and no priced holdings yields a muted "—".
@@ -362,8 +427,12 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
   );
   const pricedInvested = pricedRows.reduce((a, r) => a + (r.purchase_cost_minor ?? 0), 0);
   const pricedMarket = pricedRows.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
-  const invMarket = hasHoldings ? scopedHoldings.reduce((a, r) => a + marketOf(r), 0) : null;
-  const invPnl = pricedRows.length > 0 ? pricedMarket - pricedInvested : null;
+  let invMarket: number | null = hasHoldings
+    ? scopedHoldings.reduce((a, r) => a + marketOf(r), 0)
+    : null;
+  if (hasFd) invMarket = (invMarket ?? 0) + fdCurrentTotal;
+  const holdingsPnl = pricedRows.length > 0 ? pricedMarket - pricedInvested : null;
+  const invPnl = holdingsPnl !== null || hasFd ? (holdingsPnl ?? 0) + fdAccruedTotal : null;
   const totalDividends = scopedTxns
     .filter((r) => r.txn_type === 'dividend')
     .reduce((a, r) => a + r.amount_minor, 0);
@@ -431,10 +500,14 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
   const strictLiveMarket = scopedHoldings.reduce((a, r) => a + (pricedMarketMinor(r) ?? 0), 0);
   const totalWithPending = strictLiveMarket + pendingMinor;
 
-  // Hidden while loading and when the owner has no holdings and no txn classes
-  // (mf/stock/sgb) — matching the old hero inside AssetClassCards, which
-  // rendered null when there were no class cards.
-  if (!hasHoldings && !scopedTxns.some((t) => CLASSES.includes(t.asset_class))) {
+  // Hidden while loading and when the owner has no holdings, no txn classes
+  // (mf/stock/sgb) AND no active FDs — matching the old hero inside
+  // AssetClassCards, which rendered null when there were no class cards.
+  if (
+    !hasHoldings &&
+    !scopedTxns.some((t) => CLASSES.includes(t.asset_class)) &&
+    activeFds.length === 0
+  ) {
     return null;
   }
 
@@ -468,6 +541,11 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
               Excl. {txnOnlyLabels.join(' & ')} — upload full Holdings Statement
             </p>
           ) : null}
+          {fdError !== null ? (
+            <p className="mt-0.5 text-xs text-amber-400" title={fdError}>
+              FD totals unavailable — showing holdings only.
+            </p>
+          ) : null}
           {scopeMapped && pendingMinor > 0 ? (
             <p className="mt-1.5 text-xs tabular text-amber-400">
               + {formatINR(pendingMinor)} pending broker sync · Total {formatINR(totalWithPending)}
@@ -479,7 +557,11 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
             label="Unrealised P&L"
             value={
               invPnl !== null
-                ? `${formatINRSigned(invPnl)}${pctOf(invPnl, pricedInvested) ? ` (${pctOf(invPnl, pricedInvested)})` : ''}`
+                ? `${formatINRSigned(invPnl)}${
+                    pctOf(invPnl, pricedInvested + fdPrincipalTotal)
+                      ? ` (${pctOf(invPnl, pricedInvested + fdPrincipalTotal)})`
+                      : ''
+                  }`
                 : '—'
             }
             tone={invPnl !== null ? (invPnl >= 0 ? 'pos' : 'neg') : undefined}
@@ -499,6 +581,14 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
               >
                 Excludes{' '}
                 {pooled.excludedClasses.map((c) => EXCLUDED_CLASS_LABEL[c]).join(', ')} (incomplete txn history)
+              </p>
+            ) : null}
+            {hasFd ? (
+              <p
+                className="mt-0.5 text-[10px] leading-tight text-slate-500"
+                title="Fixed Deposits accrue interest instead of trading at market prices, so they are left out of the pooled XIRR"
+              >
+                Fixed Deposits excluded from XIRR
               </p>
             ) : null}
           </div>

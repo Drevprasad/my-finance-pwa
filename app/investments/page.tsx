@@ -4,6 +4,7 @@ import { Suspense, useCallback, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import AssetClassCards from '@/components/investments/AssetClassCards';
+import FixedDepositsPanel from '@/components/investments/FixedDepositsPanel';
 import InvestmentsStatusStrip from '@/components/investments/InvestmentsStatusStrip';
 import type { PortfolioSyncInfo } from '@/components/investments/InvestmentsStatusStrip';
 import InvestmentsToolbar from '@/components/investments/InvestmentsToolbar';
@@ -24,7 +25,9 @@ import WealthTrajectory from '@/components/investments/WealthTrajectory';
  * /investments/benchmark and /reports. Directly beneath it, the slim status
  * strip (InvestmentsStatusStrip) carries the Holdings / History freshness
  * pills — moved out of the Accounts card so zero chrome sits between the
- * toolbar and the Hero.
+ * toolbar and the Hero. The native Fixed Deposits panel (FixedDepositsPanel)
+ * mounts full-width directly below AssetClassCards; it shares the ?owner= scope
+ * and broadcasts FD_CHANGED_EVENT so the Hero and family cards refresh with it.
  */
 export default function Investments() {
   return (
@@ -70,6 +73,7 @@ function InvestmentsBody() {
       />
       <PortfolioSummaryHero owner={owner} />
       <AssetClassCards owner={owner} />
+      <FixedDepositsPanel owner={owner} />
       <PortfolioSection ref={portfolioRef} onSyncChange={handleSyncChange} />
       <WealthTrajectory owner={owner} />
       <FutureSimulator owner={owner} />
