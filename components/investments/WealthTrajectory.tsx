@@ -110,6 +110,9 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
   const [range, setRange] = useState<RangeKey>('6M');
   const [months, setMonths] = useState<MonthRow[] | null>(null);
   const [failed, setFailed] = useState(false);
+  // Retry bumps this key so the effect re-runs without a page refresh; the
+  // effect resets failed/months on entry, so the skeleton replaces the banner.
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -185,7 +188,7 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
       }
     })();
     return () => { cancelled = true; };
-  }, [owner]);
+  }, [owner, reloadKey]);
 
   const visible = useMemo(() => {
     const all = months ?? [];
@@ -255,15 +258,22 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
       </div>
 
       {failed ? (
-        <p className="mt-4 rounded-lg border border-rose-900/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">
-          Could not load investment history. Check your connection and refresh.
-        </p>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-900/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">
+          <p>Could not load investment history. Check your connection and retry.</p>
+          <button
+            type="button"
+            onClick={() => setReloadKey((k) => k + 1)}
+            className="min-h-10 cursor-pointer rounded-md border border-rose-700/60 bg-rose-900/40 px-3 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-800/50 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+          >
+            Retry
+          </button>
+        </div>
       ) : (
         <>
           {months === null ? (
             <div className="mt-4 h-[300px] animate-pulse rounded-lg bg-slate-800/60" aria-hidden />
           ) : months.length === 0 ? (
-            <p className="mt-4 text-xs text-slate-500">
+            <p className="mt-4 text-xs text-slate-400">
               No investment or ledger history yet — this chart appears once there are transactions.
             </p>
           ) : (
@@ -275,7 +285,7 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
                   <p className="mt-0.5 text-2xl font-bold tabular text-slate-100 sm:text-3xl">
                     {totals.ratePct === null ? '—' : `${totals.ratePct.toFixed(1)}%`}
                   </p>
-                  <p className="text-[11px] text-slate-500">net invested / income (matched months)</p>
+                  <p className="text-xs text-slate-400">net invested / income (matched months)</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Total invested</p>
@@ -292,21 +302,21 @@ export default function WealthTrajectory({ owner = 'all' }: { owner?: ScopeOwner
                       ? formatINRSigned(totals.investedMinor)
                       : formatINR(totals.investedMinor)}
                   </p>
-                  <p className="text-[11px] text-slate-500">buys − redemptions</p>
+                  <p className="text-xs text-slate-400">buys − redemptions</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Total income</p>
                   <p className="mt-0.5 text-lg font-bold tabular text-slate-100 sm:text-xl">
                     {formatINR(totals.incomeMinor)}
                   </p>
-                  <p className="text-[11px] text-slate-500">ledger income, this period</p>
+                  <p className="text-xs text-slate-400">ledger income, this period</p>
                 </div>
                 <div>
                   <p className="text-xs text-slate-400">Avg / month invested</p>
                   <p className="mt-0.5 text-lg font-bold tabular text-slate-100 sm:text-xl">
                     {formatINR(totals.avgInvestedMinor)}
                   </p>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-xs text-slate-400">
                     across {visible.length} month{visible.length === 1 ? '' : 's'}
                   </p>
                 </div>

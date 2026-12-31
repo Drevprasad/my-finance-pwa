@@ -154,7 +154,7 @@ function SyncLine({ metric }: { metric: Metric }) {
 }
 
 const CARD_CLS =
-  'rounded-2xl border bg-slate-900/80 px-4 py-3 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+  'flex flex-col rounded-2xl border bg-slate-900/80 px-4 py-3 transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 const CARD_IDLE = 'border-slate-700/80 cursor-pointer hover:border-slate-500/90';
 const CARD_ACTIVE = 'border-blue-500/70 bg-blue-500/5 cursor-pointer';
 
@@ -331,8 +331,10 @@ function SelectedMark({ label = 'Selected' }: { label?: string }) {
 const btnCls =
   'min-h-10 cursor-pointer rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 text-xs font-semibold text-gray-200 transition-colors hover:bg-slate-700/80 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
+// mt-auto pins the action bar to the card bottom so every card in a grid
+// row shares the same button baseline regardless of middle-section height.
 const FOOTER_CLS =
-  'border-t border-slate-800/80 pt-3 mt-3 flex items-center justify-between gap-2 flex-wrap';
+  'border-t border-slate-800/80 pt-3 mt-auto flex items-center justify-between gap-2 flex-wrap';
 const pillCls =
   'rounded-full border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-xs font-semibold text-gray-200 transition-colors hover:bg-slate-700/80 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
@@ -551,9 +553,6 @@ export default function FamilyAccountCards({
             trailing12mMinor={familyDividends.trailing12mMinor}
             href="/investments/transactions?tab=dividends"
           />
-          <p className="mt-2 text-xs tabular text-slate-400">
-            {familyMetric.holdingsCount} holding{familyMetric.holdingsCount === 1 ? '' : 's'}
-          </p>
           <SyncLine metric={familyMetric} />
           <div className={FOOTER_CLS}>
             <FooterLinks

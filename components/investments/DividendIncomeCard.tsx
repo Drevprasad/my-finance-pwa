@@ -229,7 +229,7 @@ export default function DividendIncomeCard({
                         type="button"
                         aria-label={`Copy ${ITR_QUARTERS[i].label} amount`}
                         onClick={() => copyText(q.key, formatINR(q.totalMinor))}
-                        className="min-h-8 cursor-pointer rounded px-1.5 text-xs text-slate-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                        className="min-h-10 cursor-pointer rounded px-1.5 text-xs text-slate-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                       >
                         {copiedKey === q.key ? 'Copied' : '⧉'}
                       </button>
@@ -246,7 +246,7 @@ export default function DividendIncomeCard({
                     type="button"
                     aria-label="Copy all quarters as TSV"
                     onClick={copyAllTsv}
-                    className="min-h-8 cursor-pointer rounded px-1.5 text-xs text-slate-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                    className="min-h-10 cursor-pointer rounded px-1.5 text-xs text-slate-500 hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                   >
                     {copiedKey === 'all' ? 'Copied' : 'Copy TSV'}
                   </button>

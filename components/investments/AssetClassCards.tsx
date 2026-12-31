@@ -24,6 +24,42 @@ const CLASSES: VrAssetClass[] = ['mf', 'stock', 'sgb'];
 
 const PAGE_CAPTION = 'Upload Holdings Statement for live value';
 
+/** Single horizontal row on desktop: 1 column mobile, 2 at sm, 4 at xl.
+ *  Shared by the loading skeleton and the real card grid so both occupy the
+ *  same layout — /investments doesn't jump when the data lands. */
+const gridCls = 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4';
+
+/** Loading skeleton — animate-pulse cards mirroring the real card structure
+ *  (house pattern: WealthTrajectory / SpendingPace / FutureSimulator
+ *  skeletons). h-[272px] ≈ the real holdings card height (p-4 32 + header
+ *  20+12 + stats grid 160 + footer 8+40) so /investments doesn't jump when
+ *  data lands. The 2×2 pulse grid is a placeholder for the real 2×3 grid —
+ *  the pinned footer keeps the header/stats top baseline identical. */
+function CardsSkeleton() {
+  return (
+    <div className={gridCls} aria-hidden>
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className="surface-panel flex h-[272px] flex-col rounded-2xl p-4">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="h-5 w-28 animate-pulse rounded bg-slate-800/60" />
+          </div>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+            {[0, 1, 2, 3].map((j) => (
+              <div key={j}>
+                <div className="h-4 w-16 animate-pulse rounded bg-slate-800/60" />
+                <div className="mt-0.5 h-6 w-20 animate-pulse rounded bg-slate-800/60" />
+              </div>
+            ))}
+          </div>
+          <div className="mt-auto flex flex-wrap items-center gap-x-4 pt-2">
+            <div className="h-4 w-24 animate-pulse rounded bg-slate-800/60" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function marketOf(r: InvestmentHoldingRow): number {
   return r.price_minor !== null && r.units > 0
     ? Math.round(r.price_minor * r.units)
@@ -48,6 +84,11 @@ function DayChangeKpi({ day }: { day: DayChangeResult | undefined }) {
       <div>
         <p className="text-xs text-slate-400">1D Change</p>
         <p className="text-base font-bold tabular-nums text-slate-400">—</p>
+        {/* Reserved sub-line — keeps this cell the same 56px height as the
+            priced state so the XIRR row below aligns across all 4 cards. */}
+        <p className="min-h-4 text-xs text-slate-400" aria-hidden>
+          {'\u00A0'}
+        </p>
       </div>
     );
   }
@@ -60,7 +101,16 @@ function DayChangeKpi({ day }: { day: DayChangeResult | undefined }) {
           day.dayChangeMinor >= 0 ? 'text-emerald-400' : 'text-rose-400'
         }`}
       >
-        {formatINRCompactSigned(day.dayChangeMinor)}{' '}
+        {formatINRCompactSigned(day.dayChangeMinor)}
+      </p>
+      {/* Pct on its own block sub-line (same treatment as Unrealised P&L):
+          a wrapped inline pct would make this cell taller than the P&L cell
+          and push the XIRR row out of alignment on this card only. */}
+      <p
+        className={`min-h-4 text-xs tabular ${
+          day.dayChangeMinor >= 0 ? 'text-emerald-400' : 'text-rose-400'
+        }`}
+      >
         ({day.dayChangePct >= 0 ? '+' : ''}
         {day.dayChangePct.toFixed(1)}%)
       </p>
@@ -126,8 +176,9 @@ interface ClassCardData {
  * self-fetches investment_holdings + investment_transactions (same pattern as
  * PortfolioSummaryHero) and scopes to `owner` client-side via portfolio_owner
  * (zero SQL), rendered directly under PortfolioSummaryHero on /investments so
- * both top sections stay in sync. Hidden while loading or when there are no
- * cards for the owner.
+ * both top sections stay in sync. Skeleton grid while loading, rose error
+ * banner + Retry on fetch failure, hidden when there are no cards for the
+ * owner.
  *  - With holdings: Invested / Market Value / Unrealised P&L (+₹ / +%) /
  *    1D Change (prev-close delta, "—" when no prev_close_minor) / holdings
  *    count / Dividends (when any), laid out in a 2-column grid.
@@ -141,6 +192,11 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
   const today = useToday(); // null until mounted; XIRR stays null then
   const [holdings, setHoldings] = useState<InvestmentHoldingRow[]>([]);
   const [txns, setTxns] = useState<InvestmentTransactionRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  // Retry bumps this key so the effect re-runs the fetch without a full page
+  // refresh; the banner stays up while retrying (no skeleton flash).
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -150,14 +206,20 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
         fetchAllInvestmentRows<InvestmentTransactionRow>('investment_transactions', '*'),
       ]);
       if (cancelled) return;
-      if (hRes.error || tRes.error) return;
+      if (hRes.error || tRes.error) {
+        setFailed(true);
+        setLoading(false);
+        return;
+      }
       setHoldings(hRes.rows.map((r) => ({ ...r, units: Number(r.units ?? 0) })));
       setTxns(tRes.rows);
+      setFailed(false);
+      setLoading(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey]);
 
   // Owner scope — client-side filter on portfolio_owner (zero SQL), same as
   // PortfolioSummaryHero. 'all' (Family) keeps every row.
@@ -206,10 +268,22 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
     cards.push({ asset_class: 'nps', kind: 'holdings', count: nh.length, invested, market, pnl: market - invested, dividends, xirr, day: computeDayChange(nh) });
   }
 
+  if (failed) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-900/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-300">
+        <p>Could not load asset-class cards. Check your connection and retry.</p>
+        <button
+          type="button"
+          onClick={() => setReloadKey((k) => k + 1)}
+          className="min-h-10 cursor-pointer rounded-md border border-rose-700/60 bg-rose-900/40 px-3 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-800/50 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (loading) return <CardsSkeleton />;
   if (cards.length === 0) return null;
-
-  // Single horizontal row on desktop: 1 column mobile, 2 at sm, 4 at xl.
-  const gridCls = 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4';
 
   const ownerQuery = owner === 'all' ? '' : `&owner=${encodeURIComponent(owner)}`;
   const linkCls =
@@ -219,7 +293,7 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
     <div className="space-y-3">
       <div className={gridCls}>
         {cards.map((card) => (
-          <div key={card.asset_class} className="surface-panel flex flex-col justify-between rounded-2xl p-4">
+          <div key={card.asset_class} className="surface-panel flex flex-col rounded-2xl p-4">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-gray-100">{CLASS_LABEL[card.asset_class]}</h3>
               {card.kind === 'holdings' ? (
@@ -242,9 +316,18 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
                     }`}
                   >
                     {formatINRCompactSigned(card.pnl ?? 0)}
-                    {pctOf(card.pnl ?? 0, card.invested ?? 0)
-                      ? ` (${pctOf(card.pnl ?? 0, card.invested ?? 0)})`
-                      : ''}
+                  </p>
+                  {/* Pct on its own block sub-line (never wraps): the inline
+                      "+₹12.75L (+51.3%)" form wrapped to 2 lines on narrow
+                      cards, pushing the XIRR row down on those cards only.
+                      min-h-4 keeps the cell a constant 56px even when pctOf
+                      is null (invested ≤ 0), so XIRR aligns on all 4 cards. */}
+                  <p
+                    className={`min-h-4 text-xs tabular ${
+                      (card.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {pctOf(card.pnl ?? 0, card.invested ?? 0) ?? '\u00A0'}
                   </p>
                 </div>
                 <DayChangeKpi day={card.day} />
@@ -285,7 +368,12 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
                 <XirrRow rate={card.xirr} />
               </div>
             )}
-            <div className="mt-2 flex flex-wrap items-center gap-x-4">
+            {/* mt-auto pins the links row to the card bottom; the header and
+                stats block sit at the same top baseline on every card
+                (justify-between used to vertically centre shorter stats
+                blocks, sinking Invested / Market Value on some cards).
+                pt-2 preserves the old mt-2 minimum gap when there's no slack. */}
+            <div className="mt-auto flex flex-wrap items-center gap-x-4 pt-2">
               {card.kind === 'holdings' ? (
                 <Link
                   href={`/investments/holdings?asset=${card.asset_class}${ownerQuery}`}

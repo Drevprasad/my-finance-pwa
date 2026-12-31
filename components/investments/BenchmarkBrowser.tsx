@@ -851,9 +851,17 @@ export default function BenchmarkBrowser() {
                             {visibleOwnerRollups.map((r) => (
                               <tr
                                 key={r.owner}
+                                tabIndex={0}
+                                aria-current={r.owner === owner ? 'true' : undefined}
                                 onClick={() => setOwner(r.owner)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setOwner(r.owner);
+                                  }
+                                }}
                                 title={`View ${ownerLabel(r.owner)} only`}
-                                className="group cursor-pointer border-t border-slate-800/60 transition-colors hover:bg-slate-800/40"
+                                className="group cursor-pointer border-t border-slate-800/60 transition-colors hover:bg-slate-800/40 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                               >
                                 <td className="max-w-[260px] py-2 pr-3">
                                   <span className="block truncate text-gray-200">
@@ -902,9 +910,17 @@ export default function BenchmarkBrowser() {
                         {visibleOwnerRollups.map((r) => (
                           <div
                             key={r.owner}
+                            tabIndex={0}
+                            aria-current={r.owner === owner ? 'true' : undefined}
                             onClick={() => setOwner(r.owner)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setOwner(r.owner);
+                              }
+                            }}
                             title={`View ${ownerLabel(r.owner)} only`}
-                            className="cursor-pointer rounded-lg border border-slate-700/70 bg-slate-900/60 p-3 transition-colors hover:bg-slate-800/60"
+                            className="cursor-pointer rounded-lg border border-slate-700/70 bg-slate-900/60 p-3 transition-colors hover:bg-slate-800/60 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">

@@ -437,6 +437,7 @@ export default function InvestmentImportWorkspace() {
               No imported transactions yet for this portfolio.
             </p>
           ) : (
+            <div className="overflow-x-auto">
             <table className="mt-3 w-full text-sm">
               <thead>
                 <tr className="border-b border-gray-800 text-left text-xs text-gray-400">
@@ -490,6 +491,7 @@ export default function InvestmentImportWorkspace() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </section>
       </div>

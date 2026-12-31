@@ -174,6 +174,9 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
   const [holdings, setHoldings] = useState<InvestmentHoldingRow[]>([]);
   const [txns, setTxns] = useState<InvestmentTransactionRow[]>([]);
   const [failed, setFailed] = useState(false);
+  // Retry bumps this key so the fetch effect re-runs without a full page
+  // refresh; the banner stays up while retrying (no flash of empty KPIs).
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -189,11 +192,12 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
       }
       setHoldings(hRes.rows.map((r) => ({ ...r, units: Number(r.units ?? 0) })));
       setTxns(tRes.rows);
+      setFailed(false);
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadKey]);
 
   // Owner scope — client-side filter on portfolio_owner (zero SQL), same as
   // FutureSimulator. 'all' (Family) keeps every row.
@@ -312,9 +316,18 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
   if (failed) {
     return (
       <div className="surface-panel rounded-2xl p-4">
-        <p className="text-xs text-rose-300">
-          Could not load investment data. Check your connection and refresh.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-rose-300">
+            Could not load investment data. Check your connection and retry.
+          </p>
+          <button
+            type="button"
+            onClick={() => setReloadKey((k) => k + 1)}
+            className="min-h-10 cursor-pointer rounded-md border border-rose-700/60 bg-rose-900/40 px-3 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-800/50 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+          >
+            Retry
+          </button>
+        </div>
       </div>
     );
   }
