@@ -11,10 +11,30 @@ import {
 import type { RefreshResult } from '@/app/api/holdings/refresh/route';
 
 const BTN_CLS =
-  'inline-flex min-h-10 items-center rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-60';
+  'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white transition-colors hover:bg-emerald-600 focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-60';
 
 const BTN_BUSY_CLS =
-  'inline-flex min-h-10 items-center rounded-lg bg-gray-700 px-3 text-sm font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+  'inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg bg-gray-700 px-3 text-sm font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+
+/** Refresh glyph (house ICON pattern) — spins while a refresh is in flight.
+ *  The global prefers-reduced-motion block in globals.css flattens it. */
+function RefreshIcon({ spinning }: { spinning?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={spinning ? 'h-4 w-4 shrink-0 animate-spin' : 'h-4 w-4 shrink-0'}
+    >
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+    </svg>
+  );
+}
 
 type Tone = 'success' | 'warn' | 'error';
 const TONE_CLS: Record<Tone, string> = {
@@ -39,7 +59,8 @@ function Summary({ tone, children }: { tone: Tone; children: ReactNode }) {
 }
 
 /**
- * "Refresh Live Prices" action for PortfolioSection's toolbar.
+ * "Refresh Prices" primary CTA for the /investments top toolbar
+ * (InvestmentsToolbar).
  *
  * Takes the caller's Supabase session token and POSTs it to
  * /api/holdings/refresh, which refreshes AMFI NAVs for mutual funds and Yahoo
@@ -51,9 +72,9 @@ function Summary({ tone, children }: { tone: Tone; children: ReactNode }) {
  * unresolved holdings the names collapse to a count behind a "Show list" toggle
  * so a 33-stock miss does not flood the toolbar.
  *
- * `hideTimestamp` moves the "Refreshed …" caption out of the header (the caller
- * renders it elsewhere, e.g. PortfolioSection's sync pill bar) so the toolbar
- * stays single-line on 13–14" screens.
+ * `hideTimestamp` moves the "Refreshed …" caption out of the button (the caller
+ * renders it elsewhere, e.g. next to the InvestmentsToolbar title) so the
+ * toolbar stays single-line on 13–14" screens.
  */
 export default function LivePricesButton({
   owner,
@@ -118,7 +139,8 @@ export default function LivePricesButton({
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={busy ? BTN_BUSY_CLS : BTN_CLS} onClick={() => void run()} disabled={busy}>
-          {busy ? 'Refreshing…' : 'Refresh Live Prices'}
+          <RefreshIcon spinning={busy} />
+          {busy ? 'Refreshing…' : 'Refresh Prices'}
         </button>
         {!hideTimestamp && refreshedCaption !== null ? (
           <p className="text-xs text-slate-500">

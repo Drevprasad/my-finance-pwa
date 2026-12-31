@@ -60,6 +60,30 @@ interface SyncDividendsResponse {
 
 const BTN_CLS =
   'inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm font-semibold text-gray-200 transition-colors hover:border-slate-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-60';
+// Toolbar trigger (InvestmentsToolbar): subtle ghost — no border or fill, so
+// the action group's outline/primary buttons read as the heavier hierarchy.
+// 40px touch target + visible focus ring per docs/DESIGN_MASTER.md. The modal
+// footer buttons keep the slate pill BTN_CLS above.
+const TRIGGER_CLS =
+  'inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-sm font-semibold text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-60';
+
+/** Dividend-download glyph (house ICON pattern) for the toolbar trigger. */
+const SyncIcon = (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth={1.75}
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+    className="h-4 w-4 shrink-0"
+  >
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M5 21h14" />
+  </svg>
+);
 const MODAL_CLS = 'w-full max-w-2xl rounded-2xl border border-slate-700/80 bg-slate-900 p-4 shadow-2xl';
 const LINK_CLS =
   'min-h-10 cursor-pointer rounded-md px-1 text-xs font-semibold text-blue-400 underline hover:text-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
@@ -216,7 +240,7 @@ export default function SyncDividendsButton({
     <>
       <button
         type="button"
-        className={BTN_CLS}
+        className={TRIGGER_CLS}
         disabled={busy}
         title="Backfill Yahoo dividend events (ex-date, per-share amount) into your transaction history"
         onClick={() => {
@@ -224,6 +248,7 @@ export default function SyncDividendsButton({
           void runPreview();
         }}
       >
+        {SyncIcon}
         Sync Div
       </button>
       {open

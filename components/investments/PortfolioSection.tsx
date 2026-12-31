@@ -1,30 +1,43 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Banner, Card, CardTitle } from '@/components/ui';
+import { Banner, Card } from '@/components/ui';
 import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
-import LivePricesButton from '@/components/investments/LivePricesButton';
 import MemberFilterBanner from '@/components/investments/MemberFilterBanner';
-import SyncDividendsButton from '@/components/investments/SyncDividendsButton';
-import { formatRefreshDateTime, useLastManualRefreshAt } from '@/lib/investments/formatRefreshTime';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
 const PILL_CLS =
   'inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/80 px-3 text-xs';
-// Quick links to the Tax & Benchmark pages in the Overview header: same dark
-// slate pill language as the sync pills, 48px tap target, focus ring per
-// docs/DESIGN_MASTER.md.
-const QUICK_LINK_CLS =
-  'inline-flex min-h-10 items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm font-semibold text-gray-200 transition-colors hover:border-slate-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
-// Compact header buttons (Tweak #2): "+ Add" and the Details/Compact toggle.
-// Same pill language as the quick links; 48px tap target, focus ring per
-// docs/DESIGN_MASTER.md.
-const HEADER_BTN_CLS =
-  'inline-flex min-h-10 cursor-pointer items-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-3 text-sm font-semibold text-gray-200 transition-colors hover:border-slate-600 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+// Subtle Details ▾ expand toggle (compact card-header row, top-right of the
+// PortfolioSection card): quiet tone matching the freshness pills — 32px
+// rounded-full ghost, no heavy button weight, per the /investments polish
+// brief. focus-visible (not focus) so the thick ring doesn't linger after a
+// mouse click. House additions: cursor-pointer, transition-colors.
+const DETAILS_TOGGLE_CLS =
+  'inline-flex min-h-[32px] cursor-pointer items-center gap-1 rounded-full border border-slate-800/80 px-3 text-xs text-slate-400 transition-colors hover:border-slate-700 hover:text-slate-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500/60';
+
+/** Small chevron that rotates 180° when expanded (flattened by the global
+ *  prefers-reduced-motion block in globals.css). */
+function DetailsChevron({ expanded }: { expanded: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={`h-3 w-3 shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /** YYYY-MM-DD → "18 Dec 2026" (locale-independent, no Date parsing needed). */
@@ -39,13 +52,22 @@ interface OwnerSyncStats {
   txnLatest: string | null;
 }
 
+/** Imperative surface the top toolbar (InvestmentsToolbar) uses to drive this
+ *  section from app/investments/page.tsx. */
+export interface PortfolioSectionHandle {
+  /** Re-fetch holdings + transactions (after a price refresh / dividend sync). */
+  reload: () => void;
+  /** Open the hidden HoldingsUpload picker with no pre-selected owner. */
+  openAddPortfolio: () => void;
+}
+
 /**
  * Live Investments block on /investments: owner discovery from BOTH
  * investment_holdings and investment_transactions (so owners who only have a
  * saved Transaction History still appear as family cards) + the
  * FamilyAccountCards multi-select. The full
  * holdings table now lives on the dedicated /investments/holdings page
- * (linked from the toolbar and from each summary card). Transactions browsing
+ * (linked from the expanded family cards' footers). Transactions browsing
  * lives on /investments/transactions. Existing panels (WealthTrajectory /
  * InvestmentsPanel / FutureSimulator) stay untouched.
  *
@@ -65,7 +87,12 @@ interface OwnerSyncStats {
  * XIRRs; lib/investments/xirr.ts aggregateXirrMinor already builds exactly
  * that single combined flow set.
  */
-export default function PortfolioSection() {
+export default function PortfolioSection({
+  ref,
+}: {
+  /** Handle for the top toolbar (reload + "+ Add"), wired in the page. */
+  ref?: Ref<PortfolioSectionHandle>;
+}) {
   const router = useRouter();
   const params = useSearchParams();
   const [owners, setOwners] = useState<string[]>([]);
@@ -113,9 +140,11 @@ export default function PortfolioSection() {
     setSelectedOwners(new Set());
     syncScopeFromSelection(new Set());
   }, [syncScopeFromSelection]);
-  // Tweak #2: compact tiles by default; "Details ▾" in the header expands the
-  // full cards (footer links + Upload buttons). In-memory only — no URL sync,
-  // no persistence (collapsed on every visit).
+  // Details ▾ (compact card-header row, top-right): expands the family cards
+  // IN PLACE — the full cards reveal invested/gain details, per-owner footer
+  // links and per-owner Upload buttons. In-memory only — no URL sync, no
+  // persistence (collapsed on every visit). This is a client component, so the
+  // state lives here; the page needs no wiring.
   const [expanded, setExpanded] = useState(false);
   // Held so the amber "Missing (click to upload)" status pills can trigger
   // the hidden file picker inside HoldingsUpload.
@@ -123,13 +152,6 @@ export default function PortfolioSection() {
   const registerOpen = useCallback((open: () => void) => {
     openPickerRef.current = open;
   }, []);
-
-  // Tweak #2: the "Refreshed …" caption lives at the right end of the bottom
-  // sync pill bar instead of the header, keeping the header single-line on
-  // 13–14" screens. Post-mount only (SSR snapshot null → hydration-safe); the
-  // module-level listeners in formatRefreshTime keep it live in this tab.
-  const lastRefreshedAt = useLastManualRefreshAt();
-  const refreshedCaption = formatRefreshDateTime(lastRefreshedAt);
 
   const loadAll = useCallback(async () => {
     const my = ++req.current;
@@ -209,6 +231,22 @@ export default function PortfolioSection() {
     [closeUpload, loadAll, setOwner],
   );
 
+  // The top toolbar (app/investments/page.tsx, above the hero) drives this
+  // section through the handle: reload the numbers after a price refresh /
+  // dividend sync, and open the hidden upload picker ("+ Add").
+  useImperativeHandle(
+    ref,
+    () => ({
+      reload: () => {
+        void loadAll();
+      },
+      openAddPortfolio: () => {
+        openUpload(null);
+      },
+    }),
+    [loadAll, openUpload],
+  );
+
   useEffect(() => {
     void (async () => {
       await loadAll();
@@ -271,63 +309,32 @@ export default function PortfolioSection() {
 
   return (
     <Card>
-      <CardTitle
-        right={
-          !loading && !loadError ? (
-            <div className="ml-auto flex flex-wrap items-center gap-2">
-              {/* Quick links carry the active ?owner= scope (dropped for
-                  'all' = Family), matching the InvestmentsSubNav pattern. */}
-              <Link href={`/tax${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>
-                Tax
-              </Link>
-              <Link href={`/investments/benchmark${owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`}`} className={QUICK_LINK_CLS}>
-                Benchmark
-              </Link>
-              <LivePricesButton
-                owner={owner}
-                onDone={() => {
-                  void loadAll();
-                }}
-                hideTimestamp
-              />
-              <SyncDividendsButton
-                owner={owner}
-                onDone={() => {
-                  void loadAll();
-                }}
-              />
-              {/* Tweak #2: "+ Add Portfolio" moved out of the card grid into
-                  the header; Details/Compact toggles the Family strip between
-                  compact tiles and full cards (in-memory, collapsed default). */}
-              <button
-                type="button"
-                className={HEADER_BTN_CLS}
-                onClick={() => openUpload(null)}
-                title="Upload a Holdings Statement or Transaction History to add a portfolio"
-                aria-label="Add portfolio"
-              >
-                + Add
-              </button>
-              <button
-                type="button"
-                className={HEADER_BTN_CLS}
-                aria-expanded={expanded}
-                aria-controls="family-cards-strip"
-                onClick={() => setExpanded((v) => !v)}
-                title={expanded ? 'Collapse to compact tiles' : 'Show full cards with Holdings / Txns links'}
-              >
-                {expanded ? 'Compact ▴' : 'Details ▾'}
-              </button>
-            </div>
-          ) : null
-        }
-      >
-        Live investments
-      </CardTitle>
       <div className="space-y-4">
-        {/* Family portfolio cards: compact tiles by default ("Details ▾" in
-            the header expands the full cards); footers link straight to
-            Holdings & Transactions; each owner's Upload button relabels to
+        {/* Compact card header: muted uppercase "Accounts" label (balances the
+            row without visual weight) + the subtle Details ▾ in-place expand
+            toggle, right-aligned. */}
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <p className="text-xs font-medium uppercase tracking-wider text-slate-500">Accounts</p>
+          <button
+            type="button"
+            className={DETAILS_TOGGLE_CLS}
+            aria-expanded={expanded}
+            aria-controls="family-cards-strip"
+            onClick={() => setExpanded((v) => !v)}
+            title={
+              expanded
+                ? 'Hide the expanded card details'
+                : 'Show the expanded card details (invested/gain details, Holdings / Txns links, Upload buttons)'
+            }
+          >
+            {expanded ? 'Hide details' : 'Details'}
+            <DetailsChevron expanded={expanded} />
+          </button>
+        </div>
+        {/* Family portfolio cards: compact selection tiles by default; the
+            subtle Details ▾ toggle in the card header above expands them in
+            place (invested/gain details, per-owner Holdings / Txns footer
+            links + Upload buttons). Each owner's Upload button relabels to
             "Upload .csv" when that scope is all NPS. */}
         <FamilyAccountCards
           owners={owners}
@@ -359,9 +366,9 @@ export default function PortfolioSection() {
             }}
           />
         </div>
-        {/* Sync status pills (live-price refresh moved into the header; the
-            "Refreshed …" caption sits at the right end of this bar). */}
-        <div className="flex flex-wrap items-center gap-3">
+        {/* Sync status pills, clean left-aligned row (the "Refreshed …"
+            caption lives next to the page toolbar title in InvestmentsToolbar). */}
+        <div className="flex flex-wrap items-center gap-2">
           {!loading && !loadError ? (
             <>
               {holdingsMissing ? (
@@ -394,11 +401,6 @@ export default function PortfolioSection() {
                 History · {sync.txnCount} txns{sync.txnLatest !== null ? ` (last ${fmtAsOf(sync.txnLatest)})` : ''}
               </span>
             )}
-            {refreshedCaption !== null ? (
-              <span className={`${PILL_CLS} ml-auto text-slate-500`}>
-                Refreshed <span className="tabular">{refreshedCaption}</span>
-              </span>
-            ) : null}
             </>
           ) : null}
         </div>
