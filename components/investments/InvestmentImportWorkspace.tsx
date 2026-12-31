@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, btn } from '@/components/ui';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
+import FdPdfImportPanel from '@/components/investments/FdPdfImportPanel';
 import RecentInvestmentImports from '@/components/investments/RecentInvestmentImports';
 import { getSupabase } from '@/lib/supabase';
 import { useToday } from '@/lib/use-today';
@@ -104,6 +105,9 @@ export default function InvestmentImportWorkspace() {
   /** Controlled open for the card's Import button (reset-then-open yields a
    *  false -> true edge even after a cancelled native file dialog). */
   const [uploadOpen, setUploadOpen] = useState(false);
+  /** Import-type toggle: the holdings/transactions importer or the dedicated
+   *  FD advice (PDF) upload flow. Local state — not a URL param. */
+  const [importTab, setImportTab] = useState<'holdings' | 'fd'>('holdings');
   const [dragging, setDragging] = useState(false);
   const [copied, setCopied] = useState(false);
   const req = useRef(0);
@@ -258,8 +262,42 @@ export default function InvestmentImportWorkspace() {
         ))}
       </div>
 
+      {/* ── Import-type toggle: holdings/transactions vs FD advice PDFs ── */}
+      <div role="group" aria-label="Import type" className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          aria-pressed={importTab === 'holdings'}
+          onClick={() => setImportTab('holdings')}
+          className={`inline-flex min-h-10 cursor-pointer items-center rounded-lg px-3 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+            importTab === 'holdings' ? SEG_ACTIVE : SEG_IDLE
+          }`}
+        >
+          Holdings / Transactions
+        </button>
+        <button
+          type="button"
+          aria-pressed={importTab === 'fd'}
+          onClick={() => setImportTab('fd')}
+          className={`inline-flex min-h-10 cursor-pointer items-center rounded-lg px-3 text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+            importTab === 'fd' ? SEG_ACTIVE : SEG_IDLE
+          }`}
+        >
+          FD Advice (PDF)
+        </button>
+      </div>
+
       {error ? <Banner kind="error">{error}</Banner> : null}
 
+      {importTab === 'fd' ? (
+        /* ── FD advice PDF flow — dedicated upload workspace; the owner pill
+            strip above still drives the ?owner= prefill for new rows. ── */
+        <FdPdfImportPanel
+          knownOwners={owners}
+          defaultOwner={ownerState !== 'all' ? ownerState : null}
+          onImported={() => void load()}
+        />
+      ) : (
+        <>
       {/* ── 2-column grid — exact mirror of the /import reference grid ── */}
       <div className="grid gap-4 lg:grid-cols-12">
         {/* ── Portfolio freshness (left) ── */}
@@ -499,6 +537,8 @@ export default function InvestmentImportWorkspace() {
       {/* ── Bottom full-width panel: last 5 imports + 1-click batch undo.
           Undo refreshes the freshness cards + cutoff table via load(). ── */}
       <RecentInvestmentImports onSaved={() => void load()} />
+        </>
+      )}
     </div>
   );
 }

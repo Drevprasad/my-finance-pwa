@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Banner, btn } from '@/components/ui';
 import { getSupabase } from '@/lib/supabase';
@@ -8,6 +8,7 @@ import { formatINR, MINOR_PER_RUPEE, parseMoneyToMinor } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
 import { ownerLabel } from '@/lib/investments/owners';
 import type { FixedDeposit, PayoutMode } from '@/lib/investments/fd';
+import { buildFdLabel, matchOwnerSlug, parseFdPdf } from '@/lib/investments/fdPdfParser';
 
 /**
  * Add / Edit / Close-Mature modal for one `public.fixed_deposits` row.
@@ -22,6 +23,10 @@ import type { FixedDeposit, PayoutMode } from '@/lib/investments/fd';
  *  - add:  blank form; the Owner dropdown pre-selects the panel's scoped
  *          member when individual, else the first known owner (Family view).
  *          "+ New owner…" reveals a slug input for a brand-new member.
+ *          Add mode also carries a compact "Fill from FD PDF" trigger in the
+ *          header: one bank FD advice PDF populates the form (owner fuzzy-
+ *          matched from the holder name) and a notice lists anything that
+ *          needs manual review.
  *  - edit: every field prefilled from `fd`; Owner pre-selects the FD's own
  *          slug (kept selectable even when unknown), written with
  *          `updated_at = now()`.
@@ -199,6 +204,14 @@ export default function FixedDepositModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // --- FD PDF auto-fill (add mode only): one advice PDF populates the form;
+  // pdfFilled keeps the source file name + the fields needing manual review. ---
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfFilled, setPdfFilled] = useState<{ fileName: string; warnings: string[] } | null>(
+    null,
+  );
+
   // End date defaults to today, but only after mount (useToday is null on the
   // first render — Next 16 cacheComponents blocks reading the clock in render).
   if (mode === 'close' && endDate === '' && today !== null) setEndDate(today);
@@ -207,13 +220,13 @@ export default function FixedDepositModal({
   // steps back out of the confirm (matches the note/remove modals).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || busy) return;
+      if (e.key !== 'Escape' || busy || pdfBusy) return;
       if (confirmStep) setConfirmStep(false);
       else onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [busy, confirmStep, onClose]);
+  }, [busy, pdfBusy, confirmStep, onClose]);
 
   const isClose = mode === 'close';
   const title =
@@ -324,8 +337,44 @@ export default function FixedDepositModal({
     }
   };
 
+  /** Add-mode-only: parse one FD advice PDF and populate the form fields.
+   *  Parsed fields overwrite; fields the parser missed keep their current
+   *  value and are listed in the warning notice for manual review. */
+  const fillFromPdf = async (file: File) => {
+    if (mode !== 'add' || busy || pdfBusy) return;
+    setPdfBusy(true);
+    setPdfFilled(null);
+    try {
+      const parsed = await parseFdPdf(file);
+      if (parsed.bankName !== null) setBankName(parsed.bankName);
+      const fdLabel = buildFdLabel(parsed.depositNumber);
+      if (fdLabel !== null) setLabel(fdLabel);
+      if (parsed.principalMinor !== null) setPrincipalText(rupeesText(parsed.principalMinor));
+      if (parsed.interestRatePct !== null) setRateText(String(parsed.interestRatePct));
+      if (parsed.startDate !== null) setStartDate(parsed.startDate);
+      if (parsed.maturityDate !== null) setMaturityDate(parsed.maturityDate);
+      if (parsed.payoutMode !== null) setPayoutMode(parsed.payoutMode);
+      if (parsed.notes !== null) setNotes(parsed.notes);
+      const matchedOwner = matchOwnerSlug(parsed.holderName, ownerOptions);
+      if (matchedOwner !== null) {
+        setOwnerChoice(matchedOwner);
+        setNewOwnerText('');
+      }
+      setPdfFilled({ fileName: file.name, warnings: parsed.warnings });
+    } catch {
+      setPdfFilled({
+        fileName: file.name,
+        warnings: [
+          'Could not read this PDF — check that it is a text-based FD advice (a scanned image has no extractable text).',
+        ],
+      });
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   return (
-    <ModalShell ariaLabel={title} onClose={() => { if (!busy) { if (confirmStep) setConfirmStep(false); else onClose(); } }}>
+    <ModalShell ariaLabel={title} onClose={() => { if (!busy && !pdfBusy) { if (confirmStep) setConfirmStep(false); else onClose(); } }}>
       {/* Locked context header: which FD this is. */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold text-gray-100">
@@ -341,7 +390,49 @@ export default function FixedDepositModal({
             {formatINR(fd.principal_minor)} · {Number(fd.interest_rate_pct)}%
           </span>
         ) : null}
+        {mode === 'add' ? (
+          <span className="ml-auto inline-flex items-center gap-2">
+            <input
+              ref={pdfInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = ''; // allow re-picking the same file
+                if (f) void fillFromPdf(f);
+              }}
+            />
+            <button
+              type="button"
+              className={btn('neutral', 'min-h-9 px-2 text-xs')}
+              onClick={() => pdfInputRef.current?.click()}
+              disabled={busy || pdfBusy}
+            >
+              {pdfBusy ? 'Parsing…' : 'Fill from FD PDF'}
+            </button>
+          </span>
+        ) : null}
       </div>
+
+      {pdfFilled !== null ? (
+        pdfFilled.warnings.length > 0 ? (
+          <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs leading-relaxed text-amber-200">
+            <p className="font-semibold">Filled from {pdfFilled.fileName} — please review:</p>
+            <ul className="mt-1 list-inside list-disc">
+              {pdfFilled.warnings.map((w, wi) => (
+                <li key={wi}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <div className="mb-3">
+            <Banner kind="success">
+              Filled from {pdfFilled.fileName} — please review before saving.
+            </Banner>
+          </div>
+        )
+      ) : null}
 
       {error ? (
         <div className="mb-3">

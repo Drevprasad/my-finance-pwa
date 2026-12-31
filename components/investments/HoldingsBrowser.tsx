@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Banner, Card, CardTitle, btn } from '@/components/ui';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
@@ -10,12 +10,18 @@ import HoldingTxnModal from '@/components/investments/HoldingTxnModal';
 import HoldingTxnDrawer from '@/components/investments/HoldingTxnDrawer';
 import TxnUndoToast, { type TxnUndoPayload } from '@/components/investments/TxnUndoToast';
 import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
+import FixedDepositsPanel from '@/components/investments/FixedDepositsPanel';
 import { getSupabase } from '@/lib/supabase';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 import { useToday } from '@/lib/use-today';
 import type { GroupableHoldingInput } from '@/lib/investments/groupHoldings';
 import { holdingsXirrBy, aggregateXirrMinor, xirrOf, formatXirr, xirrTone, type XirrFlow } from '@/lib/investments/xirr';
 import { computeDayChange } from '@/lib/investments/overviewMetrics';
+import {
+  FD_CHANGED_EVENT,
+  normaliseFixedDepositRow,
+  type FixedDeposit,
+} from '@/lib/investments/fd';
 import {
   formatRefreshDateTime,
   latestUpdatedAt,
@@ -77,11 +83,14 @@ function pnlOf(r: InvestmentHoldingRow): number | null {
 /**
  * Dedicated holdings browse (mounted at /investments/holdings).
  * Top-level asset tabs (Mutual Funds / Stocks & ETFs / SGBs — SGBs only when
- * SGB holdings exist) plus name/ISIN search and sorting. ?owner= and ?asset=
- * set the initial selection. Owner discovery mirrors PortfolioSection (union of
- * holdings + transaction owners); owners switch via the quiet owner dropdown
- * in InvestmentsSubNav. Asset tabs auto-hide classes with 0 holdings, and the
- * tab row is hidden when only one asset class exists (auto-selected).
+ * SGB holdings exist) plus a Fixed Deposits tab (reuses FixedDepositsPanel;
+ * visible when the selected owner has ≥1 FD or the tab is open via
+ * ?asset=fd / ?tab=fd) plus name/ISIN search and sorting. ?owner= and ?asset=
+ * set the initial selection. Owner discovery mirrors PortfolioSection (union
+ * of holdings + transaction + FD owners); owners switch via the quiet owner
+ * dropdown in InvestmentsSubNav. Asset tabs auto-hide classes with 0
+ * holdings, and the tab row is hidden when only one asset class exists
+ * (auto-selected) and no FDs.
  *
  * Read-only apart from the inline NSE ticker editor on stock rows with no
  * resolved symbol and the per-row '⋮' menu (notes + removal). Both write
@@ -93,7 +102,6 @@ function pnlOf(r: InvestmentHoldingRow): number | null {
 export default function HoldingsBrowser() {
   const router = useRouter();
   const params = useSearchParams();
-  const [owners, setOwners] = useState<string[]>([]);
   const [rows, setRows] = useState<InvestmentHoldingRow[] | null>(null);
   const [txnRows, setTxnRows] = useState<TxnLite[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -102,6 +110,14 @@ export default function HoldingsBrowser() {
     const a = params.get('asset');
     return a === 'stock' || a === 'sgb' || a === 'nps' ? (a as VrAssetClass) : 'mf';
   });
+  /** The Fixed Deposits tab is open. Deep links: ?asset=fd or ?tab=fd. While
+   *  open it stays selected even if the underlying assetChoice changes. */
+  const [fdOpen, setFdOpen] = useState(
+    () => params.get('asset') === 'fd' || params.get('tab') === 'fd',
+  );
+  /** All FD rows (best-effort count/owner source; the tab itself renders
+   *  FixedDepositsPanel, which fetches its own copy). null = not loaded. */
+  const [fdRows, setFdRows] = useState<FixedDeposit[] | null>(null);
   const [query, setQuery] = useState('');
   const [perf, setPerf] = useState<PerfFilter>('all');
   const [symbolError, setSymbolError] = useState<string | null>(null);
@@ -141,12 +157,21 @@ export default function HoldingsBrowser() {
   const setAsset = useCallback(
     (next: VrAssetClass) => {
       setAssetChoice(next);
+      setFdOpen(false);
       const qs = new URLSearchParams(params);
       qs.set('asset', next);
       router.replace(`?${qs.toString()}`, { scroll: false });
     },
     [router, params],
   );
+  // Opening the FD tab writes ?asset=fd (owner kept) so the selection
+  // survives a refresh and matches the InvestmentsSubNav link contract.
+  const openFd = useCallback(() => {
+    setFdOpen(true);
+    const qs = new URLSearchParams(params);
+    qs.set('asset', 'fd');
+    router.replace(`?${qs.toString()}`, { scroll: false });
+  }, [router, params]);
 
   const load = useCallback(async () => {
     const my = ++req.current;
@@ -165,10 +190,6 @@ export default function HoldingsBrowser() {
       units: Number(r.units),
     })));
     setTxnRows(txnsRes.rows);
-    const ownerSet = new Set<string>();
-    for (const r of holdingsRes.rows) ownerSet.add(r.portfolio_owner);
-    for (const r of txnsRes.rows) ownerSet.add(r.portfolio_owner);
-    setOwners(Array.from(ownerSet).sort());
   }, []);
 
   useEffect(() => {
@@ -176,6 +197,46 @@ export default function HoldingsBrowser() {
       await load();
     })();
   }, [load]);
+
+  // FD count + owner-dropdown source: best-effort (an error leaves fdRows
+  // null — the FD tab simply stays hidden and the panel keeps its own retry
+  // banner). Same fetch shape as FixedDepositsPanel; re-fetches on
+  // FD_CHANGED_EVENT so saves/closes from the panel update the pill counts.
+  const loadFds = useCallback(async () => {
+    const { data } = await getSupabase()
+      .from('fixed_deposits')
+      .select('*')
+      .order('start_date', { ascending: false });
+    if (data) {
+      setFdRows(((data ?? []) as Record<string, unknown>[]).map(normaliseFixedDepositRow));
+    }
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      await loadFds();
+    })();
+  }, [loadFds]);
+
+  useEffect(() => {
+    const onFdChanged = () => {
+      void loadFds();
+    };
+    window.addEventListener(FD_CHANGED_EVENT, onFdChanged);
+    return () => window.removeEventListener(FD_CHANGED_EVENT, onFdChanged);
+  }, [loadFds]);
+
+  // Owner discovery: union of holdings + transaction + FD owners (FD-only
+  // owners now appear in the dropdown too), sorted. Derived via memo — never
+  // state — so it can never trip the synchronous-setState-in-effect rule.
+  const owners = useMemo(() => {
+    if (rows === null || txnRows === null) return [];
+    const ownerSet = new Set<string>();
+    for (const r of rows) ownerSet.add(r.portfolio_owner);
+    for (const t of txnRows) ownerSet.add(t.portfolio_owner);
+    for (const fd of fdRows ?? []) ownerSet.add(fd.portfolio_owner);
+    return Array.from(ownerSet).sort();
+  }, [rows, txnRows, fdRows]);
 
   /** Persist a manually supplied NSE ticker so live-price refreshes can quote it. */
   const saveSymbol = useCallback(
@@ -199,6 +260,22 @@ export default function HoldingsBrowser() {
   // Available tabs = classes with stored holdings for this owner; derive, never set.
   const available = TAB_ORDER.filter((c) => scopedRows.some((r) => r.asset_class === c));
   const activeAsset = available.includes(assetChoice) ? assetChoice : (available[0] ?? 'mf');
+
+  // FD tab scope: every FD of the selected owner (any status) drives the
+  // pill's visibility; ACTIVE FDs drive the pill count and the "Holdings (N)"
+  // roll-up. Best-effort: fdRows null (fetch failed / not loaded yet) simply
+  // hides the pill unless the user deep-linked onto it.
+  const scopedFds = fdRows === null
+    ? []
+    : owner === 'all'
+      ? fdRows
+      : fdRows.filter((r) => r.portfolio_owner === owner);
+  const fdActiveCount = scopedFds.filter((r) => r.status === 'active').length;
+  // Show the FD pill when the selected owner has ≥1 FD (active or closed),
+  // OR while the user is on the FD tab (so it never vanishes mid-view — e.g.
+  // a ?asset=fd deep link for an owner whose FDs were all closed elsewhere).
+  const fdTabVisible = scopedFds.length > 0 || fdOpen;
+  const fdActive = fdOpen && fdTabVisible;
 
   // "% of port." denominator for the detail table: the TOTAL portfolio market
   // value (ALL asset classes) for the active owner scope — Value-Research
@@ -367,16 +444,60 @@ export default function HoldingsBrowser() {
           active="holdings"
           owner={owner}
           activeAsset={activeAsset}
-          holdingsCount={scopedRows.length}
+          holdingsCount={scopedRows.length + fdActiveCount}
           txnCount={txnRows?.filter((t) => owner === 'all' || t.portfolio_owner === owner).length}
           owners={owners}
           onOwnerChange={setOwner}
         />
 
+        {/* Asset tabs + Fixed Deposits pill: only classes with count > 0; the
+            row hides entirely when the active owner has just one asset class
+            (auto-selected) AND no FDs. The FD pill follows the same visibility
+            rule (≥1 FD for the owner, or the tab is already open) and sits
+            next to Mutual Funds / Stocks & ETFs / SGBs / NPS with identical
+            pill styling. */}
+        {!loading && (available.length > 1 || fdTabVisible) ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
+              {available.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-pressed={activeAsset === c}
+                  onClick={() => setAsset(c)}
+                  className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                    activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
+                  }`}
+                >
+                  {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
+                </button>
+              ))}
+              {fdTabVisible ? (
+                <button
+                  type="button"
+                  aria-pressed={fdActive}
+                  onClick={openFd}
+                  className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                    fdActive ? TAB_CLS.active : TAB_CLS.idle
+                  }`}
+                >
+                  Fixed Deposits ({fdActiveCount})
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>
         ) : loading ? (
           <p className="text-sm text-gray-400">Loading holdings…</p>
+        ) : fdActive ? (
+          /* FD tab: FixedDepositsPanel owns the KPI summary, table, Show
+             closed, + Add FD (with Fill from FD PDF), Edit and Close / Mature
+             — identical to /investments, zero duplicated code. `embedded`
+             drops its own surface shell so it nests inside this Card. */
+          <FixedDepositsPanel owner={owner} embedded />
         ) : rows.length === 0 ? (
           <p className="text-sm text-gray-400">
             No stored holdings yet. Upload a Value Research Holdings Statement (.xls) on the
@@ -385,27 +506,6 @@ export default function HoldingsBrowser() {
         ) : (
           <>
             {symbolError ? <Banner kind="error">{symbolError}</Banner> : null}
-            {/* Asset tabs: only classes with count > 0; hide the row entirely
-                when the active owner has just one asset class (auto-selected). */}
-            {available.length > 1 ? (
-              <div className="flex flex-wrap items-center gap-3">
-                <div role="group" aria-label="Asset class" className="flex flex-wrap gap-2">
-                  {available.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      aria-pressed={activeAsset === c}
-                      onClick={() => setAsset(c)}
-                      className={`min-h-10 rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
-                        activeAsset === c ? TAB_CLS.active : TAB_CLS.idle
-                      }`}
-                    >
-                      {TAB_LABEL[c]} ({scopedRows.filter((r) => r.asset_class === c).length})
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
 
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <div className="rounded-xl border border-slate-700/80 border-l-2 border-l-emerald-400 bg-slate-900/80 px-4 py-3">

@@ -73,10 +73,16 @@ const TOGGLE_CLS =
 const ACTION_CLS =
   'min-h-8 cursor-pointer rounded-md px-2 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
-/** Loading skeleton sized to the final layout (animate-pulse, no spinner). */
-function PanelSkeleton() {
+/** Loading skeleton sized to the final layout (animate-pulse, no spinner).
+ *  `embedded` drops the panel's own surface shell — used when the panel is
+ *  rendered inside another Card (HoldingsBrowser's Fixed Deposits tab). */
+function PanelSkeleton({ embedded = false }: { embedded?: boolean }) {
   return (
-    <div className="surface-panel rounded-2xl p-4" aria-busy="true" aria-label="Loading fixed deposits">
+    <div
+      className={embedded ? undefined : 'surface-panel rounded-2xl p-4'}
+      aria-busy="true"
+      aria-label="Loading fixed deposits"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="h-5 w-44 animate-pulse rounded bg-slate-800" />
         <div className="h-10 w-24 animate-pulse rounded-lg bg-slate-800" />
@@ -95,7 +101,15 @@ interface ModalState {
   fd?: FixedDeposit | null;
 }
 
-export default function FixedDepositsPanel({ owner = 'all' }: { owner?: string }) {
+export default function FixedDepositsPanel({
+  owner = 'all',
+  embedded = false,
+}: {
+  owner?: string;
+  /** Render without the panel's own surface-panel shell (for hosting inside
+   *  another Card, e.g. the HoldingsBrowser "Fixed Deposits" tab). */
+  embedded?: boolean;
+}) {
   const today = useToday(); // null until mounted; accrual/badges stay '—' then
   const [fds, setFds] = useState<FixedDeposit[] | null>(null);
   // Owner-dropdown discovery: individual slugs from investment_holdings
@@ -198,10 +212,13 @@ export default function FixedDepositsPanel({ owner = 'all' }: { owner?: string }
     );
   }
 
-  if (fds === null) return <PanelSkeleton />;
+  if (fds === null) return <PanelSkeleton embedded={embedded} />;
 
   return (
-    <section className="surface-panel rounded-2xl p-4" aria-label="Fixed deposits">
+    <section
+      className={embedded ? undefined : 'surface-panel rounded-2xl p-4'}
+      aria-label="Fixed deposits"
+    >
       {/* Header: title + active count + totals on the left, controls right. */}
       <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
         <div>
