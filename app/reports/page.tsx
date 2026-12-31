@@ -7,7 +7,7 @@ import ReportFilters, { FilterChips } from '@/components/ReportFilters';
 import CashflowCombo from '@/components/reports/CashflowCombo';
 import PeriodKpiRow from '@/components/reports/PeriodKpiRow';
 import SnapshotStrip from '@/components/reports/SnapshotStrip';
-import SpendingBreakdown from '@/components/reports/SpendingBreakdown';
+import SpendingBreakdown, { UNCAT_CATEGORY_ID, type ListFocus } from '@/components/reports/SpendingBreakdown';
 import SpendingPace from '@/components/reports/SpendingPace';
 import { Banner, Card, Field, btn, inputCls } from '@/components/ui';
 import {
@@ -148,6 +148,9 @@ export default function Reports() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingTxn, setEditingTxn] = useState<TxnRow | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  // Inspect-only focus for the right-hand list: set by clicking a breakdown row,
+  // never touches the global filters, so the SQL fetch is untouched.
+  const [listFocus, setListFocus] = useState<ListFocus | null>(null);
 
   const [rangeFrom, setRangeFrom] = useState('');
   const [rangeTo, setRangeTo] = useState('');
@@ -187,6 +190,23 @@ export default function Reports() {
 
   const payload = useMemo(() => rangesToPayload(ranges), [ranges]);
   const span = useMemo(() => spanOf(payload), [payload]);
+
+  // Auto-clear the inspect focus whenever a global filter changes (date ranges,
+  // accounts, or categories). Derive-during-render (house pattern, same as the
+  // range seeding below) instead of an effect.
+  const globalFilterSig = JSON.stringify([payload, filters.accountIds, filters.categoryIds]);
+  const [prevGlobalFilterSig, setPrevGlobalFilterSig] = useState(globalFilterSig);
+  if (globalFilterSig !== prevGlobalFilterSig) {
+    setPrevGlobalFilterSig(globalFilterSig);
+    setListFocus(null);
+  }
+
+  /** Breakdown row click: focus that row's slice, or clear when already focused. */
+  const toggleListFocus = (f: ListFocus) =>
+    setListFocus(prev => (prev !== null
+      && prev.type === f.type && prev.id === f.id && prev.side === f.side
+      && prev.label.toLowerCase() === f.label.toLowerCase()
+      ? null : f));
 
   // Previous-period window for the KPI comparison lines; null when no fair comparison exists
   // (days mode, all time, non-contiguous months, half-set custom range, window not reached).
@@ -461,6 +481,26 @@ export default function Reports() {
         return payeeMatch || catMatch || noteMatch || amountMatch;
       }
       
+      // 3. Inspect focus from a breakdown row click — client-side only; the
+      //    global filters and the SQL fetch are untouched.
+      if (listFocus) {
+        const sideOk = listFocus.side === 'income'
+          ? t.postings.some(p => p.accounts?.type === 'income')
+          : t.postings.some(p => p.accounts?.type === 'expense');
+        if (!sideOk) return false;
+        if (listFocus.type === 'payee') {
+          const want = listFocus.label.trim().toLowerCase();
+          if ((t.payee ?? '').trim().toLowerCase() !== want) return false;
+        } else if (listFocus.id === null) {
+          // Uncategorised: no category leg at all, or the real 'Uncategorised'
+          // category (id 13) — reports_analytics buckets NULL legs under -1.
+          const catLeg = t.postings.find(p => p.category_id != null);
+          if (catLeg && catLeg.category_id !== UNCAT_CATEGORY_ID) return false;
+        } else if (t.postings.find(p => p.category_id != null)?.category_id !== listFocus.id) {
+          return false;
+        }
+      }
+      
       return true;
     });
 
@@ -475,7 +515,7 @@ export default function Reports() {
       if (sortBy === 'category') return getTxnCategory(a).localeCompare(getTxnCategory(b)) * mult;
       return 0;
     });
-  }, [txns, kindFilter, sortBy, sortDir, catNameById, searchQuery]); 
+  }, [txns, kindFilter, sortBy, sortDir, catNameById, searchQuery, listFocus]); 
   
 
   // Same maths as the SQL: income = -(income-account legs), expense = +(expense-account legs).
@@ -811,7 +851,8 @@ export default function Reports() {
                   categoryFilterIds={filters.categoryIds}
                   onCategoryClick={id => setFilters(f => ({ ...f, categoryIds: toggleId(f.categoryIds, id) }))}
                   activePayee={searchQuery.trim() ? searchQuery : null}
-                  onPayeeClick={payee => setSearchQuery(payee ?? '')}
+                  listFocus={listFocus}
+                  onToggleFocus={toggleListFocus}
                   scopedTxnCount={txns.length}
                 />
               </div>
@@ -844,6 +885,39 @@ export default function Reports() {
               {' · '}Expenses <span className="text-rose-400">{formatINR(listTotals.expense)}</span>
               {txns.length === LIST_LIMIT ? ` · first ${LIST_LIMIT} only` : ''}
             </p>
+
+            {/* Inspect-focus bar: shown whenever a breakdown row focuses this list. */}
+            {listFocus ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-blue-500/40 bg-blue-500/10 px-2.5 py-1.5 text-xs">
+                <span className="min-w-0 truncate text-gray-200">
+                  Showing: <span className="font-semibold text-blue-300">{listFocus.label}</span>
+                </span>
+                <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                  {listFocus.type === 'category' && listFocus.id !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const id = listFocus.id as number;
+                        setListFocus(null);
+                        setFilters(f => ({ ...f, categoryIds: [id] }));
+                      }}
+                      title="Apply this category as a global page filter (KPIs, payees, cashflow)"
+                      className="min-h-8 cursor-pointer rounded-md border border-blue-500/50 bg-blue-600/20 px-2 py-1 font-semibold text-blue-200 transition hover:bg-blue-600/40 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                    >
+                      Filter whole page ↗
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => setListFocus(null)}
+                    title="Clear the focus and restore the full list"
+                    className="min-h-8 cursor-pointer rounded-md border border-gray-600 px-2 py-1 font-semibold text-gray-300 transition hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                  >
+                    Clear ×
+                  </button>
+                </span>
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               
