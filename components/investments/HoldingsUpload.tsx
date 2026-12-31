@@ -445,6 +445,7 @@ export default function HoldingsUpload({
   externalTargetOwner,
   onExternalClose,
   onImportSuccess,
+  hideRecentImports = false,
 }: {
   onSaved: () => void;
   registerOpen?: (open: () => void) => void;
@@ -459,6 +460,11 @@ export default function HoldingsUpload({
   onExternalClose?: () => void;
   /** Called with the user-confirmed owner key after a successful import. */
   onImportSuccess?: (confirmedOwner: string) => void;
+  /** Hide the embedded Recent Imports (Last 5) panel. /investments' Accounts
+   *  card no longer shows it (the batch-undo panel lives on /investments/import
+   *  and inside the holdings/transactions browsers' upload flows). Default:
+   *  shown — every other caller keeps the existing rendering. */
+  hideRecentImports?: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [parsedList, setParsedList] = useState<ParsedEntry[]>([]);
@@ -1257,8 +1263,12 @@ export default function HoldingsUpload({
 
       {/* Phase 2 rollback UI: last 5 active investment imports. A <details>
           (not a div), so the parent's `[&>div>div:first-child]:hidden` rule
-          that hides the redundant trigger row never touches it. */}
-      <RecentInvestmentImports onSaved={onSaved} onImportSuccess={onImportSuccess} />
+          that hides the redundant trigger row never touches it. Hidden on
+          /investments via hideRecentImports — the Accounts card no longer
+          shows the bar; the batch-undo panel lives on /investments/import. */}
+      {hideRecentImports ? null : (
+        <RecentInvestmentImports onSaved={onSaved} onImportSuccess={onImportSuccess} />
+      )}
 
       {hasFiles ? (
         <div className="surface-panel rounded-2xl p-4">

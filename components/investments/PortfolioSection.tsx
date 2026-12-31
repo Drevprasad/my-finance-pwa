@@ -6,11 +6,10 @@ import { Banner, Card } from '@/components/ui';
 import FamilyAccountCards from '@/components/investments/FamilyAccountCards';
 import HoldingsUpload from '@/components/investments/HoldingsUpload';
 import MemberFilterBanner from '@/components/investments/MemberFilterBanner';
+import type { PortfolioSyncInfo } from '@/components/investments/InvestmentsStatusStrip';
 import { getSupabase } from '@/lib/supabase';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
-const PILL_CLS =
-  'inline-flex min-h-10 items-center gap-2 rounded-full border border-slate-700/80 bg-slate-900/80 px-3 text-xs';
 // Subtle Details ▾ expand toggle (compact card-header row, top-right of the
 // PortfolioSection card): quiet tone matching the freshness pills — 32px
 // rounded-full ghost, no heavy button weight, per the /investments polish
@@ -38,27 +37,25 @@ function DetailsChevron({ expanded }: { expanded: boolean }) {
   );
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** YYYY-MM-DD → "18 Dec 2026" (locale-independent, no Date parsing needed). */
-function fmtAsOf(iso: string): string {
-  const [y, m, d] = iso.split('-');
-  return `${Number(d)} ${MONTHS[Number(m) - 1] ?? m} ${y}`;
-}
-
 interface OwnerSyncStats {
   holdingsLatest: string | null;
   txnCount: number;
   txnLatest: string | null;
 }
 
-/** Imperative surface the top toolbar (InvestmentsToolbar) uses to drive this
- *  section from app/investments/page.tsx. */
+/** Imperative surface the top toolbar (InvestmentsToolbar) and the slim status
+ *  strip (InvestmentsStatusStrip) use to drive this section from
+ *  app/investments/page.tsx. */
 export interface PortfolioSectionHandle {
   /** Re-fetch holdings + transactions (after a price refresh / dividend sync). */
   reload: () => void;
   /** Open the hidden HoldingsUpload picker with no pre-selected owner. */
   openAddPortfolio: () => void;
+  /** Status strip's amber Holdings pill → the hidden holdings file picker. */
+  openHoldingsPicker: () => void;
+  /** Status strip's amber History pill → the hidden upload for the current
+   *  `?owner=` scope (null = no pre-selected owner, i.e. Family). */
+  openHistoryUpload: () => void;
 }
 
 /**
@@ -89,9 +86,15 @@ export interface PortfolioSectionHandle {
  */
 export default function PortfolioSection({
   ref,
+  onSyncChange,
 }: {
   /** Handle for the top toolbar (reload + "+ Add"), wired in the page. */
   ref?: Ref<PortfolioSectionHandle>;
+  /** Reports the freshness facts (holdings as-of, txn count/latest) up to the
+   *  page so the slim status strip between the toolbar and the hero can render
+   *  the Holdings / History pills. Fired from an effect whenever a reported
+   *  value changes; the page stores them in state. */
+  onSyncChange?: (info: PortfolioSyncInfo) => void;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -231,9 +234,10 @@ export default function PortfolioSection({
     [closeUpload, loadAll, setOwner],
   );
 
-  // The top toolbar (app/investments/page.tsx, above the hero) drives this
-  // section through the handle: reload the numbers after a price refresh /
-  // dividend sync, and open the hidden upload picker ("+ Add").
+  // The top toolbar (app/investments/page.tsx, above the hero) and the slim
+  // status strip drive this section through the handle: reload the numbers
+  // after a price refresh / dividend sync, open the hidden upload picker
+  // ("+ Add"), and trigger the strip's amber upload pills.
   useImperativeHandle(
     ref,
     () => ({
@@ -243,8 +247,14 @@ export default function PortfolioSection({
       openAddPortfolio: () => {
         openUpload(null);
       },
+      openHoldingsPicker: () => {
+        openPickerRef.current?.();
+      },
+      openHistoryUpload: () => {
+        openUpload(owner === 'all' ? null : owner);
+      },
     }),
-    [loadAll, openUpload],
+    [loadAll, openUpload, owner],
   );
 
   useEffect(() => {
@@ -297,8 +307,26 @@ export default function PortfolioSection({
           { holdingsLatest: null, txnCount: 0, txnLatest: null },
         )
       : (ownerStats[owner] ?? { holdingsLatest: null, txnCount: 0, txnLatest: null });
-  const holdingsMissing = sync.holdingsLatest === null;
-  const historyMissing = sync.txnCount === 0;
+  // Report the freshness facts up to the page so the slim status strip
+  // (InvestmentsStatusStrip — between the top toolbar and the hero) can
+  // render the Holdings / History pills. Primitive deps only, so the
+  // callback fires only when a displayed value actually changes.
+  useEffect(() => {
+    onSyncChange?.({
+      loading,
+      loadError,
+      holdingsLatest: sync.holdingsLatest,
+      txnCount: sync.txnCount,
+      txnLatest: sync.txnLatest,
+    });
+  }, [
+    loading,
+    loadError,
+    sync.holdingsLatest,
+    sync.txnCount,
+    sync.txnLatest,
+    onSyncChange,
+  ]);
 
   // Selected-scope facts for the Family cards: the footer Holdings pill count
   // (from the summary selection) and the NPS-only flag — true only when EVERY
@@ -352,9 +380,13 @@ export default function PortfolioSection({
         {/* HoldingsUpload stays mounted in controlled mode so the card Upload
             buttons, the header "+ Add" and the sync pills still open it. Its
             redundant blue "Upload Statements" trigger row (the first row
-            inside) is hidden via CSS. */}
+            inside) is hidden via CSS, and the embedded full-width Recent
+            Imports (Last 5) bar below the family cards is hidden via
+            hideRecentImports — that batch-undo panel lives on
+            /investments/import. */}
         <div className="[&>div>div:first-child]:hidden">
           <HoldingsUpload
+            hideRecentImports
             registerOpen={registerOpen}
             existingOwners={owners}
             externalOpen={uploadOpen}
@@ -366,45 +398,10 @@ export default function PortfolioSection({
             }}
           />
         </div>
-        {/* Sync status pills, clean left-aligned row (the "Refreshed …"
-            caption lives next to the page toolbar title in InvestmentsToolbar). */}
-        <div className="flex flex-wrap items-center gap-2">
-          {!loading && !loadError ? (
-            <>
-              {holdingsMissing ? (
-              <button
-                type="button"
-                className={`${PILL_CLS} cursor-pointer border-amber-500/50 text-amber-400 transition-colors hover:bg-amber-500/10 focus:outline-none focus:ring-2 focus:ring-blue-400/60`}
-                onClick={() => openPickerRef.current?.()}
-              >
-                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-                Holdings · Missing (click to upload)
-              </button>
-            ) : (
-              <span className={`${PILL_CLS} text-gray-200`}>
-                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                Holdings · {fmtAsOf(sync.holdingsLatest ?? '')}
-              </span>
-            )}
-            {historyMissing ? (
-              <button
-                type="button"
-                className={`${PILL_CLS} cursor-pointer border-amber-500/50 text-amber-400 transition-colors hover:bg-amber-500/10 focus:outline-none focus:ring-2 focus:ring-blue-400/60`}
-                onClick={() => openUpload(owner === 'all' ? null : owner)}
-              >
-                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-amber-400" />
-                History · Missing (click to upload)
-              </button>
-            ) : (
-              <span className={`${PILL_CLS} text-gray-200`}>
-                <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-                History · {sync.txnCount} txns{sync.txnLatest !== null ? ` (last ${fmtAsOf(sync.txnLatest)})` : ''}
-              </span>
-            )}
-            </>
-          ) : null}
-        </div>
-
+        {/* The Holdings / History freshness pills moved OUT of this card to
+            the slim status strip above the hero (InvestmentsStatusStrip on
+            app/investments/page.tsx); this card now holds only the Accounts
+            header + Details ▾ toggle and the FamilyAccountCards. */}
         {loadError ? (
           <Banner kind="error">{loadError}</Banner>
         ) : loading ? (

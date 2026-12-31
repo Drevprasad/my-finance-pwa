@@ -1,9 +1,11 @@
 'use client';
 
-import { Suspense, useRef } from 'react';
+import { Suspense, useCallback, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import AssetClassCards from '@/components/investments/AssetClassCards';
+import InvestmentsStatusStrip from '@/components/investments/InvestmentsStatusStrip';
+import type { PortfolioSyncInfo } from '@/components/investments/InvestmentsStatusStrip';
 import InvestmentsToolbar from '@/components/investments/InvestmentsToolbar';
 import PortfolioSection from '@/components/investments/PortfolioSection';
 import type { PortfolioSectionHandle } from '@/components/investments/PortfolioSection';
@@ -19,7 +21,10 @@ import WealthTrajectory from '@/components/investments/WealthTrajectory';
  *
  * The action toolbar (InvestmentsToolbar) sits at the very top of the body —
  * above PortfolioSummaryHero — matching the top-of-page rhythm of
- * /investments/benchmark and /reports.
+ * /investments/benchmark and /reports. Directly beneath it, the slim status
+ * strip (InvestmentsStatusStrip) carries the Holdings / History freshness
+ * pills — moved out of the Accounts card so zero chrome sits between the
+ * toolbar and the Hero.
  */
 export default function Investments() {
   return (
@@ -36,11 +41,20 @@ function InvestmentsBody() {
   const owner = params.get('owner') ?? 'all';
 
   // The top toolbar drives PortfolioSection through its imperative handle:
-  // reload the numbers after a price refresh / dividend sync, and open the
-  // hidden upload picker ("+ Add"). The Details ▾ in-place expand toggle lives
-  // inside PortfolioSection's bottom pill row (client-side state there — no
-  // page-level wiring).
+  // reload the numbers after a price refresh / dividend sync, open the hidden
+  // upload picker ("+ Add"), and trigger the status strip's amber upload
+  // pills. The Details ▾ in-place expand toggle lives in the Accounts card
+  // header (client-side state there — no page-level wiring).
   const portfolioRef = useRef<PortfolioSectionHandle>(null);
+
+  // Freshness facts PortfolioSection reports up (onSyncChange) for the slim
+  // status strip between the toolbar and the hero. null until it has loaded —
+  // the strip then renders nothing (hydration-safe; no empty row above the
+  // Hero).
+  const [syncInfo, setSyncInfo] = useState<PortfolioSyncInfo | null>(null);
+  const handleSyncChange = useCallback((info: PortfolioSyncInfo) => {
+    setSyncInfo(info);
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -49,9 +63,14 @@ function InvestmentsBody() {
         onAddPortfolio={() => portfolioRef.current?.openAddPortfolio()}
         onReload={() => portfolioRef.current?.reload()}
       />
+      <InvestmentsStatusStrip
+        sync={syncInfo}
+        onUploadHoldings={() => portfolioRef.current?.openHoldingsPicker()}
+        onUploadHistory={() => portfolioRef.current?.openHistoryUpload()}
+      />
       <PortfolioSummaryHero owner={owner} />
       <AssetClassCards owner={owner} />
-      <PortfolioSection ref={portfolioRef} />
+      <PortfolioSection ref={portfolioRef} onSyncChange={handleSyncChange} />
       <WealthTrajectory owner={owner} />
       <FutureSimulator owner={owner} />
     </div>
