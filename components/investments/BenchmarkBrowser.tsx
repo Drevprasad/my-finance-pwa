@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   CartesianGrid, ComposedChart, Line, ReferenceDot, ResponsiveContainer,
@@ -11,7 +11,7 @@ import InvestmentsSubNav from '@/components/investments/InvestmentsSubNav';
 import HealthSignalsPanel from '@/components/investments/HealthSignalsPanel';
 import { fetchAllInvestmentRows } from '@/lib/investments/fetchAll';
 import { getSupabase } from '@/lib/supabase';
-import { formatINR } from '@/lib/money';
+import { formatINR, formatINRCompactSigned, formatINRSigned } from '@/lib/money';
 import { toISODate } from '@/lib/dates';
 import {
   computeBenchmarkComparison,
@@ -19,6 +19,7 @@ import {
   type BenchmarkScope,
   type BenchmarkSeries,
   type BenchmarkSeriesMap,
+  type HoldingAlpha,
 } from '@/lib/investments/benchmarkEngine';
 import { computeHealthSignals, type HealthSignalsResult } from '@/lib/investments/healthSignals';
 import { formatRefreshDateTime } from '@/lib/investments/formatRefreshTime';
@@ -27,14 +28,153 @@ import { ownerLabel } from '@/lib/investments/owners';
 import type { InvestmentHoldingRow, InvestmentTransactionRow } from '@/lib/investments/types';
 
 type Tab = 'benchmark' | 'health';
-type AlphaSort = 'laggards' | 'outperformers';
+/** Sortable numeric columns of the per-holding alpha table. */
+type AlphaSortCol = 'value' | 'invested' | 'actual' | 'xirr' | 'alphaRupee' | 'alphaPct' | 'held';
+type AlphaSortDir = 'asc' | 'desc';
+interface AlphaSort {
+  col: AlphaSortCol;
+  dir: AlphaSortDir;
+}
+/** Sub-tab class of a holding row inside the alpha table. */
+type AlphaClassTab = 'mf' | 'stock' | 'other';
 
-const XIRR_TONE_CLS = { pos: 'text-emerald-400', neg: 'text-red-400', muted: 'text-slate-500' } as const;
+/** One rendered row of the alpha table: a family-consolidated group row
+ * (ownerCount > 1, `members` set) or a flat single-owner row. */
+interface AlphaTableRow {
+  key: string;
+  name: string;
+  assetClass: string;
+  /** Quiet owner tag for flat rows in Family view; null otherwise. */
+  ownerTag: string | null;
+  ownerCount: number;
+  marketValueMinor: number;
+  investedMinor: number;
+  heldDays: number;
+  holdingXirr: number | null;
+  alpha: number | null;
+  alphaRupeeMinor: number | null;
+  /** Member rows when consolidated (multi-owner); null for flat rows. */
+  members: HoldingAlpha[] | null;
+}
+
+const XIRR_TONE_CLS = { pos: 'text-emerald-400', neg: 'text-rose-400', muted: 'text-slate-500' } as const;
 
 const PILL_ON = 'bg-blue-600 text-white';
 const PILL_OFF = 'bg-gray-800 text-gray-300 hover:text-white';
 const PILL_CLS =
   'inline-flex min-h-10 items-center rounded-lg px-3 text-sm font-semibold tabular transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60';
+
+/** Top scope pills — all equity-classified, stocks only, MFs only, everything. */
+const SCOPES: { value: BenchmarkScope; label: string; title: string }[] = [
+  { value: 'all_equity', label: 'All Equity', title: 'All equity-classified holdings (excludes debt funds, SGBs, NPS)' },
+  { value: 'stocks', label: 'Stocks', title: 'Stock holdings only' },
+  { value: 'mutual_funds', label: 'Mutual Funds', title: 'Mutual fund holdings only' },
+  { value: 'all_assets', label: 'All Assets', title: 'Every holding, including SGBs and NPS' },
+];
+
+/** Quick-sort presets; the first is the default table order. */
+const QUICK_SORTS: { label: string; title: string; col: AlphaSortCol; dir: AlphaSortDir }[] = [
+  { label: 'Rupee Laggards', title: 'Biggest rupee underperformance first (Alpha ₹ ascending)', col: 'alphaRupee', dir: 'asc' },
+  { label: 'Rupee Leaders', title: 'Biggest rupee outperformance first (Alpha ₹ descending)', col: 'alphaRupee', dir: 'desc' },
+  { label: '% Laggards', title: 'Biggest percentage underperformance first (Alpha % p.a. ascending)', col: 'alphaPct', dir: 'asc' },
+];
+
+/** '2y 10m' holding-age label from a day count. */
+function heldLabel(heldDays: number): string {
+  const y = Math.floor(heldDays / 365);
+  const m = Math.floor((heldDays % 365) / 30);
+  return `${y}y ${m}m`;
+}
+
+/** Raw asset_class -> alpha-table sub-tab ('etf' does not exist; VrAssetClass
+ * is mf | stock | sgb | nps, so 'other' catches SGBs and any future class). */
+function classOf(assetClass: string): AlphaClassTab {
+  if (assetClass === 'mf') return 'mf';
+  if (assetClass === 'stock') return 'stock';
+  return 'other';
+}
+
+/** Numeric value a row sorts by for a column; null sorts last in both dirs. */
+function sortValueOf(r: AlphaTableRow, col: AlphaSortCol): number | null {
+  switch (col) {
+    case 'value':
+      return r.marketValueMinor;
+    case 'invested':
+      return r.investedMinor;
+    case 'actual':
+      return r.marketValueMinor - r.investedMinor;
+    case 'xirr':
+      return r.holdingXirr;
+    case 'alphaRupee':
+      return r.alphaRupeeMinor;
+    case 'alphaPct':
+      return r.alpha;
+    case 'held':
+      return r.heldDays;
+  }
+}
+
+/** Right-aligned rupee delta cell: compact signed value, emerald/rose polarity,
+ * exact paise figure in the tooltip. Null renders a muted dash. */
+function RupeeDelta({ minor, title }: { minor: number | null; title?: string }) {
+  if (minor === null) return <span className="tabular text-slate-500">—</span>;
+  return (
+    <span
+      className={`tabular font-semibold ${minor >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+      title={title ?? formatINRSigned(minor)}
+    >
+      {formatINRCompactSigned(minor)}
+    </span>
+  );
+}
+
+/** Sortable table header cell — house pattern from HoldingsDetailTable
+ * (rotating ▾ glyph, aria-sort on the th, cursor-pointer + focus ring). */
+function SortTh({
+  label,
+  title,
+  col,
+  sort,
+  onSort,
+  left = false,
+  rowSpan,
+}: {
+  label: string;
+  title: string;
+  col: AlphaSortCol;
+  sort: AlphaSort;
+  onSort: (col: AlphaSortCol) => void;
+  left?: boolean;
+  rowSpan?: number;
+}) {
+  const active = sort.col === col;
+  const desc = active && sort.dir === 'desc';
+  return (
+    <th
+      scope="col"
+      rowSpan={rowSpan}
+      aria-sort={active ? (desc ? 'descending' : 'ascending') : 'none'}
+      className={`pr-3 font-medium ${left ? 'text-left' : 'text-right'} ${rowSpan !== undefined ? 'py-2 align-bottom' : 'pb-2'}`}
+    >
+      <button
+        type="button"
+        title={title}
+        onClick={() => onSort(col)}
+        className="group cursor-pointer whitespace-nowrap rounded text-xs font-medium text-slate-400 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+      >
+        {label}
+        <span
+          className={`ml-1 inline-block transition-transform duration-200${
+            active ? '' : ' opacity-0 group-hover:opacity-40'
+          }${active && !desc ? ' rotate-180' : ''}`}
+          aria-hidden="true"
+        >
+          {'\u25be'}
+        </span>
+      </button>
+    </th>
+  );
+}
 
 /** formatXirr rate as '+3.2% p.a.' / '−4.7% p.a.' with tone colour. */
 function AlphaBadge({ alpha }: { alpha: number | null }) {
@@ -44,7 +184,7 @@ function AlphaBadge({ alpha }: { alpha: number | null }) {
   const pct = `${alpha >= 0 ? '+' : '−'}${Math.abs(alpha * 100).toFixed(1)}%`;
   return (
     <span
-      className={`tabular text-sm font-semibold ${alpha >= 0 ? 'text-emerald-400' : 'text-red-400'}`}
+      className={`tabular text-sm font-semibold ${alpha >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
       title={`${pct} p.a. vs. benchmark`}
     >
       {pct} p.a.
@@ -101,9 +241,14 @@ export default function BenchmarkBrowser() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [owner, setOwnerState] = useState(() => params.get('owner') ?? 'all');
   const [today, setToday] = useState<string | null>(null);
-  const [scope, setScope] = useState<BenchmarkScope>('equity_only');
+  const [scope, setScope] = useState<BenchmarkScope>('all_equity');
   const [tab, setTab] = useState<Tab>('benchmark');
-  const [alphaSort, setAlphaSort] = useState<AlphaSort>('laggards');
+  /** Active table sort; default = Rupee Laggards (Alpha ₹ ascending). */
+  const [sort, setSort] = useState<AlphaSort>({ col: 'alphaRupee', dir: 'asc' });
+  /** Alpha-table sub-tab selection; null = derive (first non-empty tab). */
+  const [classTab, setClassTab] = useState<AlphaClassTab | null>(null);
+  /** Expanded multi-owner family rows (instrument keys). */
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set());
   // Benchmark series state — fetched once, so switching owner/scope is instant.
   const [seriesMap, setSeriesMap] = useState<BenchmarkSeriesMap>({});
   const [benchmarkLoading, setBenchmarkLoading] = useState(false);
@@ -218,18 +363,105 @@ export default function BenchmarkBrowser() {
     [seriesMap],
   );
 
-  const holdingAlphas = useMemo(() => {
+  const handleSort = useCallback((col: AlphaSortCol) => {
+    setSort((prev) =>
+      prev.col === col
+        ? { col, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { col, dir: 'desc' },
+    );
+  }, []);
+
+  const toggleExpanded = useCallback((key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  /** Label of the benchmark the table compares against (first with points). */
+  const activeBenchmarkLabel = useMemo(() => {
+    if (comparison === null || comparison.primarySymbol === null) return 'Benchmark';
+    const b = comparison.benchmarks.find((x) => x.symbol === comparison.primarySymbol);
+    return b?.label ?? comparison.primarySymbol;
+  }, [comparison]);
+
+  /**
+   * Rows for the alpha table. Family view consolidates per-instrument groups
+   * (multi-owner groups keep their member rows for the expandable sub-rows);
+   * a single owner renders flat rows with no consolidation.
+   */
+  const alphaRows: AlphaTableRow[] = useMemo(() => {
     if (comparison === null) return [];
-    const rows = [...comparison.holdingAlphas];
-    if (alphaSort === 'laggards') return rows; // engine already sorts laggards-first
+    if (owner === 'all') {
+      return comparison.instrumentGroups.map((g) => ({
+        key: g.instrumentKey,
+        name: g.name,
+        assetClass: g.assetClass,
+        ownerTag: g.ownerCount === 1 ? ownerLabel(g.owners[0].portfolioOwner) : null,
+        ownerCount: g.ownerCount,
+        marketValueMinor: g.marketValueMinor,
+        investedMinor: g.investedMinor,
+        heldDays: g.heldDays,
+        holdingXirr: g.holdingXirr,
+        alpha: g.alpha,
+        alphaRupeeMinor: g.alphaRupeeMinor,
+        members: g.ownerCount > 1 ? g.owners : null,
+      }));
+    }
+    return comparison.holdingAlphas.map((a) => ({
+      key: `${a.portfolioOwner}|${a.instrumentKey}`,
+      name: a.name,
+      assetClass: a.assetClass,
+      ownerTag: null,
+      ownerCount: 1,
+      marketValueMinor: a.marketValueMinor,
+      investedMinor: a.investedMinor,
+      heldDays: a.heldDays,
+      holdingXirr: a.holdingXirr,
+      alpha: a.alpha,
+      alphaRupeeMinor: a.alphaRupeeMinor,
+      members: null,
+    }));
+  }, [comparison, owner]);
+
+  /** Sub-tab counts — sub-tabs only render under the All Equity/All Assets scopes. */
+  const showClassTabs = scope === 'all_equity' || scope === 'all_assets';
+  const classCounts = useMemo(() => {
+    const counts: Record<AlphaClassTab, number> = { mf: 0, stock: 0, other: 0 };
+    for (const r of alphaRows) counts[classOf(r.assetClass)] += 1;
+    return counts;
+  }, [alphaRows]);
+
+  // Derived during render (house pattern — no effect): an empty/invalid
+  // selection falls back to the first non-empty tab in mf → stock → other order.
+  const effectiveClassTab: AlphaClassTab =
+    classTab !== null && classCounts[classTab] > 0
+      ? classTab
+      : classCounts.mf > 0
+        ? 'mf'
+        : classCounts.stock > 0
+          ? 'stock'
+          : 'other';
+
+  /** Rows shown in the table: class-tab filter (when sub-tabs are on) + sort. */
+  const visibleAlphaRows = useMemo(() => {
+    const inTab = showClassTabs
+      ? alphaRows.filter((r) => classOf(r.assetClass) === effectiveClassTab)
+      : alphaRows;
+    const rows = [...inTab];
     rows.sort((a, b) => {
-      if (a.alpha === null && b.alpha === null) return 0;
-      if (a.alpha === null) return 1;
-      if (b.alpha === null) return -1;
-      return b.alpha - a.alpha;
+      const av = sortValueOf(a, sort.col);
+      const bv = sortValueOf(b, sort.col);
+      if (av === null && bv === null) return a.name.localeCompare(b.name);
+      if (av === null) return 1; // nulls always last
+      if (bv === null) return -1;
+      if (av !== bv) return sort.dir === 'asc' ? av - bv : bv - av;
+      return a.name.localeCompare(b.name);
     });
     return rows;
-  }, [comparison, alphaSort]);
+  }, [alphaRows, showClassTabs, effectiveClassTab, sort]);
 
   const chartRows: ChartRow[] = useMemo(() => {
     if (comparison === null) return [];
@@ -258,22 +490,18 @@ export default function BenchmarkBrowser() {
       {/* Controls: scope toggle + PME info + per-symbol warning chips */}
       <div className="flex flex-wrap items-center gap-3">
         <div role="group" aria-label="Benchmark scope" className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            aria-pressed={scope === 'equity_only'}
-            onClick={() => setScope('equity_only')}
-            className={`${PILL_CLS} ${scope === 'equity_only' ? PILL_ON : PILL_OFF}`}
-          >
-            Equity Only (Fair)
-          </button>
-          <button
-            type="button"
-            aria-pressed={scope === 'all_assets'}
-            onClick={() => setScope('all_assets')}
-            className={`${PILL_CLS} ${scope === 'all_assets' ? PILL_ON : PILL_OFF}`}
-          >
-            All Assets
-          </button>
+          {SCOPES.map((s) => (
+            <button
+              key={s.value}
+              type="button"
+              aria-pressed={scope === s.value}
+              onClick={() => setScope(s.value)}
+              title={s.title}
+              className={`${PILL_CLS} ${scope === s.value ? PILL_ON : PILL_OFF}`}
+            >
+              {s.label}
+            </button>
+          ))}
         </div>
         <span
           className="inline-flex min-h-10 items-center rounded-full border border-slate-700 bg-slate-900/70 px-3 text-xs text-slate-400"
@@ -415,7 +643,7 @@ export default function BenchmarkBrowser() {
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="text-xs text-gray-500">Wealth Diff</span>
                         <span className="text-right">
-                          <span className={`tabular font-semibold ${comparison.marketValueMinor - b.terminalValueMinor >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                          <span className={`tabular font-semibold ${comparison.marketValueMinor - b.terminalValueMinor >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                             {formatINR(Math.abs(comparison.marketValueMinor - b.terminalValueMinor))}
                           </span>
                           <span className="block text-xs text-slate-500">
@@ -511,66 +739,125 @@ export default function BenchmarkBrowser() {
                   <div>
                     <h3 className="text-sm font-semibold text-gray-100">Per-holding Alpha (&gt;1Y held)</h3>
                     <p className="mt-0.5 text-xs text-gray-500">
-                      Holding XIRR vs. PME of the primary benchmark on this holding&rsquo;s exact cash flows.
+                      Holding XIRR vs. the PME of {activeBenchmarkLabel} on each holding&rsquo;s exact cash flows;
+                      Alpha ₹ is the current value minus the simulated benchmark value.
                     </p>
                   </div>
-                  <div role="group" aria-label="Sort holdings" className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      aria-pressed={alphaSort === 'laggards'}
-                      onClick={() => setAlphaSort('laggards')}
-                      className={`${PILL_CLS} ${alphaSort === 'laggards' ? PILL_ON : PILL_OFF}`}
-                    >
-                      Laggards first
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={alphaSort === 'outperformers'}
-                      onClick={() => setAlphaSort('outperformers')}
-                      className={`${PILL_CLS} ${alphaSort === 'outperformers' ? PILL_ON : PILL_OFF}`}
-                    >
-                      Outperformers first
-                    </button>
+                  <div role="group" aria-label="Quick sort" className="flex flex-wrap gap-2">
+                    {QUICK_SORTS.map((q) => {
+                      const active = sort.col === q.col && sort.dir === q.dir;
+                      return (
+                        <button
+                          key={q.label}
+                          type="button"
+                          aria-pressed={active}
+                          title={q.title}
+                          onClick={() => setSort({ col: q.col, dir: q.dir })}
+                          className={`${PILL_CLS} ${active ? PILL_ON : PILL_OFF}`}
+                        >
+                          {q.label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-                {holdingAlphas.length > 0 ? (
+                {showClassTabs ? (
+                  <div role="group" aria-label="Holding class" className="mt-3 flex flex-wrap gap-2">
+                    {(['mf', 'stock', 'other'] as const)
+                      .filter((t) => t !== 'other' || classCounts.other > 0)
+                      .map((t) => (
+                        <button
+                          key={t}
+                          type="button"
+                          aria-pressed={effectiveClassTab === t}
+                          onClick={() => setClassTab(t)}
+                          className={`${PILL_CLS} ${effectiveClassTab === t ? PILL_ON : PILL_OFF}`}
+                        >
+                          {t === 'mf' ? 'Mutual Funds' : t === 'stock' ? 'Stocks' : 'Other'}
+                          <span className="tabular ml-1.5 text-xs opacity-70">({classCounts[t]})</span>
+                        </button>
+                      ))}
+                  </div>
+                ) : null}
+                {visibleAlphaRows.length > 0 ? (
                   <>
                     {/* Desktop table */}
                     <div className="mt-3 hidden overflow-x-auto sm:block">
                       <table className="w-full text-left text-sm">
                         <thead className="text-xs text-slate-400">
                           <tr>
-                            <th className="py-2 pr-3 font-semibold">Security</th>
-                            {owner === 'all' ? <th className="py-2 pr-3 font-semibold">Owner</th> : null}
-                            <th className="py-2 pr-3 font-semibold">Asset Class</th>
-                            <th className="py-2 pr-3 text-right font-semibold">Value</th>
-                            <th className="py-2 pr-3 text-right font-semibold">Held</th>
-                            <th className="py-2 pr-3 text-right font-semibold">Holding XIRR</th>
-                            <th className="py-2 pr-3 text-right font-semibold">Benchmark XIRR</th>
-                            <th className="py-2 text-right font-semibold">Alpha</th>
+                            <th rowSpan={2} scope="col" className="py-2 pr-3 text-left font-semibold">Security</th>
+                            <SortTh col="value" label="Current Value" title="Sort by current value" sort={sort} onSort={handleSort} rowSpan={2} />
+                            <SortTh col="invested" label="Invested" title="Sort by net invested" sort={sort} onSort={handleSort} rowSpan={2} />
+                            <th colSpan={2} scope="colgroup" className="px-3 pb-1 pt-2 text-center text-xs font-semibold text-slate-300">Gain / Loss</th>
+                            <th colSpan={2} scope="colgroup" className="px-3 pb-1 pt-2 text-center text-xs font-semibold text-slate-300">vs {activeBenchmarkLabel}</th>
+                            <SortTh col="held" label="Held" title="Sort by holding age" sort={sort} onSort={handleSort} rowSpan={2} />
+                          </tr>
+                          <tr>
+                            <SortTh col="actual" label="Actual ₹" title="Sort by actual gain / loss in rupees" sort={sort} onSort={handleSort} />
+                            <SortTh col="xirr" label="XIRR % p.a." title="Sort by holding XIRR" sort={sort} onSort={handleSort} />
+                            <SortTh col="alphaRupee" label="Alpha ₹" title="Sort by rupee alpha vs the benchmark PME" sort={sort} onSort={handleSort} />
+                            <SortTh col="alphaPct" label="Alpha % p.a." title="Sort by annualised alpha vs the benchmark PME" sort={sort} onSort={handleSort} />
                           </tr>
                         </thead>
                         <tbody className="border-t border-slate-800">
-                          {holdingAlphas.map((a) => {
-                            const y = Math.floor(a.heldDays / 365);
-                            const m = Math.floor((a.heldDays % 365) / 30);
+                          {visibleAlphaRows.map((r) => {
+                            const expanded = r.members !== null && expandedKeys.has(r.key);
+                            const actualMinor = r.marketValueMinor - r.investedMinor;
                             return (
-                              <tr key={`${a.portfolioOwner}|${a.instrumentKey}|${a.name}`} className="border-t border-slate-800/60">
-                                <td className="max-w-[220px] truncate py-2 pr-3 text-gray-200" title={a.name}>{a.name}</td>
-                                {owner === 'all' ? (
-                                  <td className="py-2 pr-3 text-xs text-slate-400">{ownerLabel(a.portfolioOwner)}</td>
-                                ) : null}
-                                <td className="py-2 pr-3 text-xs text-slate-400">{a.assetClass}</td>
-                                <td className="tabular py-2 pr-3 text-right text-gray-200">{formatINR(a.marketValueMinor)}</td>
-                                <td className="tabular py-2 pr-3 text-right text-slate-300">{y}y {m}m</td>
-                                <td className={`tabular py-2 pr-3 text-right ${XIRR_TONE_CLS[xirrTone(a.holdingXirr)]}`}>
-                                  {formatXirr(a.holdingXirr)}
-                                </td>
-                                <td className={`tabular py-2 pr-3 text-right ${XIRR_TONE_CLS[xirrTone(a.benchmarkXirr)]}`}>
-                                  {formatXirr(a.benchmarkXirr)}
-                                </td>
-                                <td className="py-2 text-right"><AlphaBadge alpha={a.alpha} /></td>
-                              </tr>
+                              <Fragment key={r.key}>
+                                <tr className="border-t border-slate-800/60">
+                                  <td className="max-w-[260px] py-2 pr-3">
+                                    {r.members !== null ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleExpanded(r.key)}
+                                        aria-expanded={expanded}
+                                        title={`${r.ownerCount} family owners — ${expanded ? 'collapse' : 'expand'} owner rows`}
+                                        className="flex max-w-full cursor-pointer items-center gap-1.5 rounded text-left focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                                      >
+                                        <span aria-hidden="true" className="w-3 shrink-0 text-xs text-slate-500">{expanded ? '\u25be' : '\u25b8'}</span>
+                                        <span className="truncate text-gray-200" title={r.name}>{r.name}</span>
+                                        <span className="shrink-0 rounded-full border border-slate-700 bg-slate-800/80 px-1.5 text-[10px] tabular text-slate-400">×{r.ownerCount}</span>
+                                      </button>
+                                    ) : (
+                                      <span className="block truncate text-gray-200" title={r.name}>
+                                        {r.name}
+                                        {r.ownerTag !== null ? (
+                                          <span className="ml-1.5 text-xs font-normal text-slate-500">· {r.ownerTag}</span>
+                                        ) : null}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="tabular py-2 pr-3 text-right text-gray-200">{formatINR(r.marketValueMinor)}</td>
+                                  <td className="tabular py-2 pr-3 text-right text-slate-300">{formatINR(r.investedMinor)}</td>
+                                  <td className="py-2 pr-3 text-right"><RupeeDelta minor={actualMinor} /></td>
+                                  <td className={`tabular py-2 pr-3 text-right ${XIRR_TONE_CLS[xirrTone(r.holdingXirr)]}`}>
+                                    {formatXirr(r.holdingXirr)}
+                                  </td>
+                                  <td className="py-2 pr-3 text-right">
+                                    <RupeeDelta minor={r.alphaRupeeMinor} title="Current value minus the benchmark PME terminal value" />
+                                  </td>
+                                  <td className="py-2 pr-3 text-right"><AlphaBadge alpha={r.alpha} /></td>
+                                  <td className="tabular py-2 pr-3 text-right text-slate-300">{heldLabel(r.heldDays)}</td>
+                                </tr>
+                                {expanded && r.members !== null
+                                  ? r.members.map((m) => (
+                                      <tr key={`${r.key}|${m.portfolioOwner}`} className="border-t border-slate-800/40 bg-slate-900/40">
+                                        <td className="py-1.5 pl-7 pr-3 text-xs text-slate-400">{ownerLabel(m.portfolioOwner)}</td>
+                                        <td className="tabular py-1.5 pr-3 text-right text-xs text-gray-300">{formatINR(m.marketValueMinor)}</td>
+                                        <td className="tabular py-1.5 pr-3 text-right text-xs text-slate-400">{formatINR(m.investedMinor)}</td>
+                                        <td className="py-1.5 pr-3 text-right"><RupeeDelta minor={m.marketValueMinor - m.investedMinor} /></td>
+                                        <td className={`tabular py-1.5 pr-3 text-right text-xs ${XIRR_TONE_CLS[xirrTone(m.holdingXirr)]}`}>
+                                          {formatXirr(m.holdingXirr)}
+                                        </td>
+                                        <td className="py-1.5 pr-3 text-right"><RupeeDelta minor={m.alphaRupeeMinor} /></td>
+                                        <td className="py-1.5 pr-3 text-right"><AlphaBadge alpha={m.alpha} /></td>
+                                        <td className="tabular py-1.5 pr-3 text-right text-xs text-slate-400">{heldLabel(m.heldDays)}</td>
+                                      </tr>
+                                    ))
+                                  : null}
+                              </Fragment>
                             );
                           })}
                         </tbody>
@@ -578,28 +865,48 @@ export default function BenchmarkBrowser() {
                     </div>
                     {/* Mobile cards */}
                     <div className="mt-3 space-y-2 sm:hidden">
-                      {holdingAlphas.map((a) => {
-                        const y = Math.floor(a.heldDays / 365);
-                        const m = Math.floor((a.heldDays % 365) / 30);
-                        return (
-                          <div key={`${a.portfolioOwner}|${a.instrumentKey}|${a.name}`} className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <p className="truncate text-sm font-semibold text-gray-100" title={a.name}>{a.name}</p>
-                                <p className="text-xs text-slate-400">
-                                  {a.assetClass}{owner === 'all' ? ` · ${ownerLabel(a.portfolioOwner)}` : ''} · held {y}y {m}m
-                                </p>
-                              </div>
-                              <AlphaBadge alpha={a.alpha} />
+                      {visibleAlphaRows.map((r) => (
+                        <div key={r.key} className="rounded-lg border border-slate-700/70 bg-slate-900/60 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-semibold text-gray-100" title={r.name}>
+                                {r.name}
+                                {r.ownerCount > 1 ? (
+                                  <span className="ml-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-1.5 text-[10px] tabular text-slate-400">×{r.ownerCount}</span>
+                                ) : null}
+                              </p>
+                              <p className="text-xs text-slate-400">
+                                {r.ownerTag !== null
+                                  ? `${r.ownerTag} · `
+                                  : r.members !== null
+                                    ? `${r.ownerCount} owners · `
+                                    : ''}
+                                held {heldLabel(r.heldDays)}
+                              </p>
                             </div>
-                            <div className="mt-2 grid grid-cols-3 gap-2 text-xs">
-                              <p className="text-slate-400">Value<br /><span className="tabular text-gray-200">{formatINR(a.marketValueMinor)}</span></p>
-                              <p className="text-slate-400">Holding XIRR<br /><span className={`tabular ${XIRR_TONE_CLS[xirrTone(a.holdingXirr)]}`}>{formatXirr(a.holdingXirr)}</span></p>
-                              <p className="text-slate-400">Benchmark XIRR<br /><span className={`tabular ${XIRR_TONE_CLS[xirrTone(a.benchmarkXirr)]}`}>{formatXirr(a.benchmarkXirr)}</span></p>
-                            </div>
+                            <AlphaBadge alpha={r.alpha} />
                           </div>
-                        );
-                      })}
+                          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                            <p className="text-slate-400">Current Value<br /><span className="tabular text-gray-200">{formatINR(r.marketValueMinor)}</span></p>
+                            <p className="text-slate-400">Invested<br /><span className="tabular text-gray-300">{formatINR(r.investedMinor)}</span></p>
+                            <p className="text-slate-400">Gain / Loss<br /><RupeeDelta minor={r.marketValueMinor - r.investedMinor} /></p>
+                            <p className="text-slate-400">XIRR<br /><span className={`tabular ${XIRR_TONE_CLS[xirrTone(r.holdingXirr)]}`}>{formatXirr(r.holdingXirr)}</span></p>
+                            <p className="text-slate-400">Alpha ₹<br /><RupeeDelta minor={r.alphaRupeeMinor} /></p>
+                          </div>
+                          {r.members !== null ? (
+                            <div className="mt-2 space-y-1 border-t border-slate-800 pt-2">
+                              {r.members.map((m) => (
+                                <div key={m.portfolioOwner} className="flex items-center justify-between gap-2 text-xs">
+                                  <span className="truncate text-slate-400">{ownerLabel(m.portfolioOwner)}</span>
+                                  <span className="tabular shrink-0 text-gray-300">{formatINR(m.marketValueMinor)}</span>
+                                  <span className={`tabular shrink-0 ${XIRR_TONE_CLS[xirrTone(m.holdingXirr)]}`}>{formatXirr(m.holdingXirr)}</span>
+                                  <RupeeDelta minor={m.alphaRupeeMinor} />
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
                   </>
                 ) : (

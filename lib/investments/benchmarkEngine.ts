@@ -52,7 +52,13 @@ export interface BenchmarkSeries {
 /** Shape returned by the benchmark API route (partial: failing symbols carry error). */
 export type BenchmarkSeriesMap = Partial<Record<BenchmarkSymbol, BenchmarkSeries>>;
 
-export type BenchmarkScope = 'equity_only' | 'all_assets';
+/**
+ * Top scope pills: all equity-classified holdings, stocks only, mutual funds
+ * only, or everything (incl. SGBs/NPS). `stocks`/`mutual_funds` filter on the
+ * raw `asset_class`; `all_equity` mirrors the old equity-only scope (non-NPS,
+ * classifyAsset === 'Equity').
+ */
+export type BenchmarkScope = 'all_equity' | 'stocks' | 'mutual_funds' | 'all_assets';
 
 export interface BenchmarkComparisonOptions {
   scope: BenchmarkScope;
@@ -90,12 +96,50 @@ export interface HoldingAlpha {
   name: string;
   assetClass: string;
   marketValueMinor: number;
+  /** Net invested on this holding's exact cash flows (paise; outflow magnitudes
+   * minus inflows — negative only when cumulative inflows exceed outflows). */
+  investedMinor: number;
   heldDays: number;
   holdingXirr: number | null;
   /** PME XIRR over this holding's exact-dated cash flows vs. the primary benchmark. */
   benchmarkXirr: number | null;
+  /** Virtual benchmark terminal value of this holding's cash flows (paise);
+   * null when the primary benchmark has no usable points. */
+  pmeValueMinor: number | null;
+  /** marketValueMinor - pmeValueMinor (rupee alpha); null with pmeValueMinor. */
+  alphaRupeeMinor: number | null;
   /** holdingXirr - benchmarkXirr; null when either side is unsolvable. */
   alpha: number | null;
+}
+
+/**
+ * Family-consolidated view of every owner row sharing one `instrument_key`
+ * (e.g. a flexi-cap fund held by three family members). Parent aggregates sum
+ * the member rupee figures; XIRR figures are recomputed on the POOLED cash
+ * flows across owners (not averaged).
+ */
+export interface HoldingAlphaGroup {
+  instrumentKey: string;
+  /** Name of the largest-value member (deterministic across owners). */
+  name: string;
+  assetClass: string;
+  /** Member rows sorted by market value descending. */
+  owners: HoldingAlpha[];
+  ownerCount: number;
+  marketValueMinor: number;
+  investedMinor: number;
+  /** marketValueMinor - investedMinor. */
+  actualGainMinor: number;
+  /** Oldest member holding age (max heldDays). */
+  heldDays: number;
+  /** Pooled cash-flow XIRR across all owners (null when unsolvable). */
+  holdingXirr: number | null;
+  /** Pooled PME XIRR across all owners on the primary benchmark. */
+  benchmarkXirr: number | null;
+  /** Pooled holdingXirr - benchmarkXirr; null when either side is unsolvable. */
+  alpha: number | null;
+  /** Sum of member alphaRupeeMinor; null when any member lacks a PME value. */
+  alphaRupeeMinor: number | null;
 }
 
 export interface BenchmarkComparison {
@@ -113,6 +157,10 @@ export interface BenchmarkComparison {
   timeline: BenchmarkTimelinePoint[];
   /** Holdings held > 365 days, sorted by alpha ascending (laggards first). */
   holdingAlphas: HoldingAlpha[];
+  /** holdingAlphas consolidated by instrument_key across owners (Family view);
+   * ownerCount === 1 groups render as plain flat rows. Same alpha-ascending
+   * default order. */
+  instrumentGroups: HoldingAlphaGroup[];
 }
 
 // ---------------------------------------------------------------------------
@@ -157,8 +205,10 @@ interface ScopedInputs {
 }
 
 /**
- * equity_only keeps Equity-classified, non-NPS holdings and the transactions
- * matching those holdings (owner + instrument_key); all_assets keeps everything.
+ * Scope filtering: `all_equity` keeps Equity-classified, non-NPS holdings; the
+ * stock/mutual-fund scopes keep holdings whose raw `asset_class` matches; and
+ * `all_assets` keeps everything. In every case the transactions are narrowed to
+ * those matching the kept holdings (owner + instrument_key).
  */
 function scopeInputs(
   holdings: InvestmentHoldingRow[],
@@ -166,7 +216,14 @@ function scopeInputs(
   scope: BenchmarkScope,
 ): ScopedInputs {
   if (scope === 'all_assets') return { holdings, txns };
-  const kept = holdings.filter((h) => h.asset_class !== 'nps' && classifyAsset(h) === 'Equity');
+  let kept: InvestmentHoldingRow[];
+  if (scope === 'all_equity') {
+    kept = holdings.filter((h) => h.asset_class !== 'nps' && classifyAsset(h) === 'Equity');
+  } else if (scope === 'stocks') {
+    kept = holdings.filter((h) => h.asset_class === 'stock');
+  } else {
+    kept = holdings.filter((h) => h.asset_class === 'mf');
+  }
   const keys = new Set(kept.map((h) => `${h.portfolio_owner}|${h.instrument_key}`));
   return {
     holdings: kept,
@@ -319,8 +376,12 @@ function holdingAlphasFor(
     const heldDays = Math.round((Date.parse(today) - Date.parse(earliest)) / DAY_MS);
     if (heldDays <= DAY7) continue; // only holdings held > 365 days
     const flows = cashFlowsOf(own);
+    // Net invested: outflow magnitudes minus inflows (paise).
+    let investedMinor = 0;
+    for (const f of flows) investedMinor -= f.amountMinor;
     const pme = simulatePme(flows, points);
     const holdingXirr = xirrMap.get(holdingXirrKey(h)) ?? null;
+    const marketValueMinor = pricedMarketMinor(h) ?? 0;
     const alpha =
       holdingXirr !== null && pme !== null && pme.benchmarkXirr !== null
         ? holdingXirr - pme.benchmarkXirr
@@ -330,10 +391,13 @@ function holdingAlphasFor(
       instrumentKey: h.instrument_key,
       name: h.name,
       assetClass: h.asset_class,
-      marketValueMinor: pricedMarketMinor(h) ?? 0,
+      marketValueMinor,
+      investedMinor,
       heldDays,
       holdingXirr,
       benchmarkXirr: pme?.benchmarkXirr ?? null,
+      pmeValueMinor: pme?.terminalValueMinor ?? null,
+      alphaRupeeMinor: pme !== null ? marketValueMinor - pme.terminalValueMinor : null,
       alpha,
     });
   }
@@ -344,6 +408,67 @@ function holdingAlphasFor(
     return a.alpha - b.alpha;
   });
   return rows;
+}
+
+/**
+ * Consolidate per-owner alpha rows into one row per `instrument_key` (Family
+ * view). Parent rupee figures are plain sums; XIRR figures are recomputed on
+ * the pooled cash flows of every member (owner + instrument_key), so pooled
+ * rates reflect the family's combined entry/exit dates, not an average.
+ */
+function instrumentGroupsFor(
+  rows: HoldingAlpha[],
+  scoped: ScopedInputs,
+  points: BenchmarkPoint[],
+  today: string,
+): HoldingAlphaGroup[] {
+  if (rows.length === 0) return [];
+  const byKey = new Map<string, HoldingAlpha[]>();
+  for (const r of rows) {
+    const list = byKey.get(r.instrumentKey);
+    if (list !== undefined) list.push(r);
+    else byKey.set(r.instrumentKey, [r]);
+  }
+  const groups: HoldingAlphaGroup[] = [];
+  for (const [instrumentKey, members] of byKey) {
+    members.sort((a, b) => b.marketValueMinor - a.marketValueMinor);
+    const keys = new Set(members.map((m) => `${m.portfolioOwner}|${m.instrumentKey}`));
+    const memberTxns = scoped.txns.filter((t) => keys.has(`${t.portfolio_owner}|${t.instrument_key}`));
+    const memberHoldings = scoped.holdings.filter((h) => keys.has(`${h.portfolio_owner}|${h.instrument_key}`));
+    const marketValueMinor = members.reduce((s, m) => s + m.marketValueMinor, 0);
+    const investedMinor = members.reduce((s, m) => s + m.investedMinor, 0);
+    const alphaRupeeMinor = members.every((m) => m.alphaRupeeMinor !== null)
+      ? members.reduce((s, m) => s + (m.alphaRupeeMinor ?? 0), 0)
+      : null;
+    const heldDays = members.reduce((s, m) => Math.max(s, m.heldDays), 0);
+    const holdingXirr = aggregateXirrMinor(memberTxns, memberHoldings, today);
+    const benchmarkXirr = points.length > 0
+      ? simulatePme(cashFlowsOf(memberTxns), points)?.benchmarkXirr ?? null
+      : null;
+    groups.push({
+      instrumentKey,
+      name: members[0].name,
+      assetClass: members[0].assetClass,
+      owners: members,
+      ownerCount: members.length,
+      marketValueMinor,
+      investedMinor,
+      actualGainMinor: marketValueMinor - investedMinor,
+      heldDays,
+      holdingXirr,
+      benchmarkXirr,
+      alpha:
+        holdingXirr !== null && benchmarkXirr !== null ? holdingXirr - benchmarkXirr : null,
+      alphaRupeeMinor,
+    });
+  }
+  groups.sort((a, b) => {
+    if (a.alpha === null && b.alpha === null) return 0;
+    if (a.alpha === null) return 1;
+    if (b.alpha === null) return -1;
+    return a.alpha - b.alpha;
+  });
+  return groups;
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +530,8 @@ export function computeBenchmarkComparison(
     ? Math.max(...benchmarks.map((b) => b.skippedCount))
     : 0;
 
+  const holdingAlphaRows = holdingAlphasFor(scoped, primaryPoints, today);
+
   return {
     scope,
     portfolioXirr,
@@ -414,6 +541,7 @@ export function computeBenchmarkComparison(
     primarySymbol,
     benchmarks,
     timeline: buildTimeline(flows, primaryPoints, today),
-    holdingAlphas: holdingAlphasFor(scoped, primaryPoints, today),
+    holdingAlphas: holdingAlphaRows,
+    instrumentGroups: instrumentGroupsFor(holdingAlphaRows, scoped, primaryPoints, today),
   };
 }
