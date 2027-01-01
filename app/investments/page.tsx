@@ -4,7 +4,7 @@ import { Suspense, useCallback, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import AppShell from '@/components/AppShell';
 import AssetClassCards from '@/components/investments/AssetClassCards';
-import FixedDepositsPanel from '@/components/investments/FixedDepositsPanel';
+import FdSummaryCard from '@/components/investments/FdSummaryCard';
 import InvestmentsStatusStrip from '@/components/investments/InvestmentsStatusStrip';
 import type { PortfolioSyncInfo } from '@/components/investments/InvestmentsStatusStrip';
 import InvestmentsToolbar from '@/components/investments/InvestmentsToolbar';
@@ -25,12 +25,14 @@ import WealthTrajectory from '@/components/investments/WealthTrajectory';
  * /investments/benchmark and /reports. Directly beneath it, the slim status
  * strip (InvestmentsStatusStrip) carries the Holdings / History freshness
  * pills — moved out of the Accounts card so zero chrome sits between the
- * toolbar and the Hero. The native Fixed Deposits panel (FixedDepositsPanel)
- * mounts full-width directly below AssetClassCards; it shares the ?owner= scope
- * and broadcasts FD_CHANGED_EVENT so the Hero and family cards refresh with it.
- * FD advice PDFs picked through the "+ Add" upload are diverted by
- * PortfolioSection / HoldingsUpload into this panel's add modal (Import FD
- * PDF(s) tab) via the `fdPdfFiles` queue below.
+ * toolbar and the Hero. The compact Fixed Deposits summary card
+ * (FdSummaryCard) mounts directly below AssetClassCards in the same visual
+ * language; it shares the ?owner= scope and broadcasts FD_CHANGED_EVENT so the
+ * Hero and family cards refresh with it. The full FD table lives on
+ * /investments/holdings?tab=fd (linked from the card footer). FD advice PDFs
+ * picked through the "+ Add" upload are diverted by PortfolioSection /
+ * HoldingsUpload into this card's add modal (Import FD PDF(s) tab) via the
+ * `fdPdfFiles` queue below.
  */
 export default function Investments() {
   return (
@@ -75,7 +77,7 @@ function InvestmentsBody() {
   }, []);
 
   // FD advice PDFs diverted from the "+ Add" upload (HoldingsUpload smart
-  // routing): queued into FixedDepositsPanel's add modal (Import FD PDF(s)
+  // routing): queued into FdSummaryCard's add modal (Import FD PDF(s)
   // tab); cleared when that modal closes so the same files can be re-routed.
   const [fdPdfFiles, setFdPdfFiles] = useState<File[] | null>(null);
   const handleFdPdfFiles = useCallback((files: File[]) => {
@@ -99,8 +101,9 @@ function InvestmentsBody() {
       />
       <PortfolioSummaryHero owner={owner} refreshKey={pricesReloadKey} />
       <AssetClassCards owner={owner} refreshKey={pricesReloadKey} />
-      <FixedDepositsPanel
+      <FdSummaryCard
         owner={owner}
+        refreshKey={pricesReloadKey}
         externalFdFiles={fdPdfFiles}
         onExternalFdFilesHandled={handleExternalFdFilesHandled}
       />

@@ -381,17 +381,23 @@ const pillCls =
   'rounded-full border border-slate-700/80 bg-slate-800/80 px-2 py-1 text-xs font-semibold text-gray-200 transition-colors hover:bg-slate-700/80 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
 
 /** Footer nav pills. `owner === 'all'` links bare; owner cards get `?owner=`.
- *  stopPropagation keeps a pill click from also selecting the card scope. */
+ *  The FDs pill appears only when the scope has ≥1 active FD and deep-links
+ *  to the full FD table on /investments/holdings (?tab=fd). stopPropagation
+ *  keeps a pill click from also selecting the card scope. */
 function FooterLinks({
   owner,
   holdingLabel,
   txnCount,
+  fdCount,
 }: {
   owner: string;
   holdingLabel: string;
   txnCount: number;
+  /** Active FDs in this scope — 0 hides the FDs pill entirely. */
+  fdCount: number;
 }) {
   const suffix = owner === 'all' ? '' : `?owner=${owner}`;
+  const fdSuffix = owner === 'all' ? '' : `&owner=${encodeURIComponent(owner)}`;
   return (
     <span className="flex items-center gap-2 flex-wrap">
       <Link
@@ -408,6 +414,15 @@ function FooterLinks({
       >
         Txns ({txnCount})
       </Link>
+      {fdCount > 0 ? (
+        <Link
+          href={`/investments/holdings?tab=fd${fdSuffix}`}
+          className={pillCls}
+          onClick={(e) => e.stopPropagation()}
+        >
+          FDs ({fdCount})
+        </Link>
+      ) : null}
     </span>
   );
 }
@@ -558,6 +573,9 @@ export default function FamilyAccountCards({
 
   const familyMetric = metricFor(holdings, txns, today, fdFor(null));
   const familyDividends = summarizeDividends(txns, today);
+  // Active-FD counts for the footer FDs pills — date-independent (never '—'
+  // before mount), same rows the "incl. FD" sublines roll up.
+  const familyFdCount = fds.filter((f) => f.status === 'active').length;
 
   // Compact strip (default, T1): Family tile first, compact market value
   // (hover title = exact rupees) and the clean return pair (T3); clicking a tile toggles selection
@@ -679,6 +697,7 @@ export default function FamilyAccountCards({
                 holdingCount !== undefined ? `Holdings (${holdingCount})` : 'Holdings'
               }
               txnCount={familyMetric.txnCount}
+              fdCount={familyFdCount}
             />
           </div>
         </div>
@@ -767,6 +786,7 @@ export default function FamilyAccountCards({
                 owner={o}
                 holdingLabel={`Holdings (${m.holdingsCount})`}
                 txnCount={m.txnCount}
+                fdCount={fds.filter((f) => f.status === 'active' && f.portfolio_owner === o).length}
               />
               <button
                 type="button"
