@@ -18,6 +18,8 @@ import {
   EMPTY_FILTERS, activeFilterCount, filterLabel, idsOrNull, rangesToPayload, spanOf, toggleId,
   type RangePayload, type ReportFilterState,
 } from '@/lib/reportFilters';
+import { buildReportModel } from '@/lib/reports/buildReport';
+import { exportReportExcel } from '@/lib/reports/exportExcel';
 import { supabase } from '@/lib/supabase';
 import type {
   AccountRow, CategoryRow, DashboardSummary,
@@ -138,6 +140,8 @@ export default function Reports() {
   const [sysIncomeAcc, setSysIncomeAcc] = useState<number | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Account / category filters (applied in SQL)
   const [filters, setFilters] = useState<ReportFilterState>(EMPTY_FILTERS);
@@ -593,9 +597,36 @@ export default function Reports() {
     ? monthChipLabel(prevInfo[0].from)
     : 'previous period';
 
+  // Excel export (Phase E1): build the full model (all pages, RPCs, balances)
+  // and hand it to the xlsx writer. Any failure shows an error and saves no
+  // file — buildReportModel throws on fetch errors and safety-cap hits.
+  const handleExportExcel = async () => {
+    if (exporting || !today) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const model = await buildReportModel({
+        ranges: payload,
+        prevRanges: prevInfo,
+        accountIds: filters.accountIds,
+        categoryIds: filters.categoryIds,
+        today,
+        accounts,
+        categories,
+        periodText,
+      });
+      await exportReportExcel(model);
+    } catch (e) {
+      setExportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <AppShell wide contentWidth="max-w-[1440px] 2xl:max-w-[1920px]" title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
       {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
+      {exportError ? <div className="mb-4"><Banner kind="error">Excel export failed: {exportError}</Banner></div> : null}
 
       <div className="flex flex-col gap-4 sm:gap-6">
         {/* As-of-today snapshot: balances + runway, independent of period/filters. */}
@@ -614,6 +645,12 @@ export default function Reports() {
                          value={filters} onChange={setFilters} showClear={false} />
           ) : null}
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            <button type="button" onClick={() => { void handleExportExcel(); }}
+                    disabled={exporting || isLoading}
+                    title="Download an Excel workbook of this report (investments excluded)"
+                    className="min-h-10 shrink-0 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-3 text-xs font-semibold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50">
+              {exporting ? 'Exporting…' : 'Export Excel'}
+            </button>
             {periodChips.length || isFiltered ? (
               <button type="button"
                       onClick={() => { clearPeriod(); setFilters(EMPTY_FILTERS); }}
@@ -797,6 +834,12 @@ export default function Reports() {
                 <span className="min-w-0 truncate text-xs text-gray-300" title={summaryText}>
                   {summaryText}
                 </span>
+                <button type="button" onClick={() => { void handleExportExcel(); }}
+                        disabled={exporting || isLoading}
+                        title="Download an Excel workbook of this report (investments excluded)"
+                        className="shrink-0 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs font-semibold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50">
+                  {exporting ? 'Exporting…' : 'Export Excel'}
+                </button>
                 <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
                         className={`shrink-0 cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                           panelOpen ? 'border-blue-400 bg-blue-600 text-white'
