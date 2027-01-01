@@ -188,10 +188,12 @@ export default function InvestmentImportWorkspace() {
     window.setTimeout(() => setUploadOpen(true), 0);
   }, []);
 
-  /** Feed a dropped file straight into HoldingsUpload's hidden input
-   *  (React picks up the native change event); fall back to the picker. */
+  /** Feed dropped files straight into HoldingsUpload's hidden input
+   *  (React picks up the native change event); fall back to the picker.
+   *  ALL dropped files go in as one DataTransfer — the input has
+   *  `multiple`, so a multi-file drop stages the whole batch. */
   const feedFileToUpload = useCallback(
-    (file: File) => {
+    (files: File[]) => {
       const input = uploadWrapRef.current?.querySelector<HTMLInputElement>(
         'input[type="file"]',
       );
@@ -201,7 +203,7 @@ export default function InvestmentImportWorkspace() {
       }
       try {
         const dt = new DataTransfer();
-        dt.items.add(file);
+        for (const f of files) dt.items.add(f);
         input.files = dt.files;
         input.dispatchEvent(new Event('change', { bubbles: true }));
       } catch {
@@ -343,8 +345,8 @@ export default function InvestmentImportWorkspace() {
                         ? (e) => {
                             e.preventDefault();
                             setDragging(false);
-                            const f = e.dataTransfer.files?.[0];
-                            if (f) feedFileToUpload(f);
+                            const files = Array.from(e.dataTransfer.files ?? []);
+                            if (files.length > 0) feedFileToUpload(files);
                           }
                         : undefined
                     }
@@ -402,8 +404,8 @@ export default function InvestmentImportWorkspace() {
                         </button>
                         <span className="text-xs text-gray-400">
                           {dragging
-                            ? 'Release to stage the statement'
-                            : '…or drop the file on this card'}
+                            ? 'Release to stage the statements'
+                            : '…or drop one or more files on this card'}
                         </span>
                       </div>
                     ) : null}

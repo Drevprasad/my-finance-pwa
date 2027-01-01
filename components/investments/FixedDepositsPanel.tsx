@@ -104,11 +104,19 @@ interface ModalState {
 export default function FixedDepositsPanel({
   owner = 'all',
   embedded = false,
+  externalFdFiles = null,
+  onExternalFdFilesHandled,
 }: {
   owner?: string;
   /** Render without the panel's own surface-panel shell (for hosting inside
    *  another Card, e.g. the HoldingsBrowser "Fixed Deposits" tab). */
   embedded?: boolean;
+  /** FD advice PDFs pre-loaded into the add modal's Import FD PDF(s) tab —
+   *  the /investments "+ Add" upload smart-routes FD advice PDFs here. */
+  externalFdFiles?: File[] | null;
+  /** Called when a modal opened from `externalFdFiles` closes, so the parent
+   *  can clear its queue. */
+  onExternalFdFilesHandled?: () => void;
 }) {
   const today = useToday(); // null until mounted; accrual/badges stay '—' then
   const [fds, setFds] = useState<FixedDeposit[] | null>(null);
@@ -412,6 +420,22 @@ export default function FixedDepositsPanel({
           knownOwners={knownOwners}
           onClose={() => setModal(null)}
           onSaved={handleSaved}
+        />
+      ) : externalFdFiles !== null && externalFdFiles.length > 0 ? (
+        /* Smart-routed FD advice PDFs from the "+ Add" upload: add modal on
+           the Import FD PDF(s) tab with those files pre-loaded. Closing
+           hands the queue back to the parent so the same files can be
+           re-routed later. */
+        <FixedDepositModal
+          mode="add"
+          initialFiles={externalFdFiles}
+          defaultOwner={owner !== 'all' ? owner : null}
+          knownOwners={knownOwners}
+          onClose={() => onExternalFdFilesHandled?.()}
+          onSaved={() => {
+            onExternalFdFilesHandled?.();
+            handleSaved();
+          }}
         />
       ) : null}
     </section>

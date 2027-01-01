@@ -7,7 +7,9 @@ import { getSupabase } from '@/lib/supabase';
 import { formatINR, MINOR_PER_RUPEE, parseMoneyToMinor } from '@/lib/money';
 import { useToday } from '@/lib/use-today';
 import { ownerLabel } from '@/lib/investments/owners';
+import FdPdfImportPanel from '@/components/investments/FdPdfImportPanel';
 import type { FixedDeposit, PayoutMode } from '@/lib/investments/fd';
+import { buildFdDupKey } from '@/lib/investments/fdDedup';
 import { buildFdLabel, matchOwnerSlug, parseFdPdf } from '@/lib/investments/fdPdfParser';
 
 /**
@@ -20,13 +22,17 @@ import { buildFdLabel, matchOwnerSlug, parseFdPdf } from '@/lib/investments/fdPd
  * shared here either.
  *
  * Modes:
- *  - add:  blank form; the Owner dropdown pre-selects the panel's scoped
- *          member when individual, else the first known owner (Family view).
- *          "+ New owner…" reveals a slug input for a brand-new member.
- *          Add mode also carries a compact "Fill from FD PDF" trigger in the
- *          header: one bank FD advice PDF populates the form (owner fuzzy-
- *          matched from the holder name) and a notice lists anything that
- *          needs manual review.
+ *  - add:  opens on a 2-tab switch — "Import FD PDF(s)" (FdPdfImportPanel:
+ *          multi-PDF batch upload with duplicate detection, widened shell)
+ *          and "Manual entry" (blank form; the Owner dropdown pre-selects
+ *          the panel's scoped member when individual, else the first known
+ *          owner (Family view); "+ New owner…" reveals a slug input for a
+ *          brand-new member). The manual tab keeps the "Fill from FD PDF"
+ *          trigger, now multi-file: one bank FD advice PDF populates the
+ *          form (owner fuzzy-matched from the holder name) with a notice
+ *          listing anything that needs manual review; 2+ PDFs jump to the
+ *          batch tab pre-loaded. `initialFiles` pre-loads the batch tab
+ *          (the "+ Add" smart-routing flow).
  *  - edit: every field prefilled from `fd`; Owner pre-selects the FD's own
  *          slug (kept selectable even when unknown), written with
  *          `updated_at = now()`.
@@ -52,6 +58,9 @@ export interface FixedDepositModalProps {
    *  investment_holdings + fixed_deposits by the panel; never 'all' /
    *  'family' / 'nps'). */
   knownOwners?: string[];
+  /** FD advice PDFs pre-loaded into the Import FD PDF(s) tab (add mode —
+   *  the "+ Add" smart-routing flow opens the modal this way). */
+  initialFiles?: File[];
   onClose: () => void;
   /** Parent refetches + notifies siblings, then closes this modal. */
   onSaved: () => Promise<void> | void;
@@ -62,6 +71,11 @@ const FIELD_CLS =
 
 const MODAL_CLS =
   'w-full max-w-lg rounded-2xl border border-slate-700/80 bg-slate-900 p-4 shadow-2xl';
+
+/** Wider shell for the add modal's Import FD PDF(s) tab — the batch preview
+ *  table needs the room. */
+const MODAL_CLS_WIDE =
+  'w-full max-w-4xl rounded-2xl border border-slate-700/80 bg-slate-900 p-4 shadow-2xl';
 
 const PAYOUT_OPTIONS: { value: PayoutMode; label: string; hint: string }[] = [
   {
@@ -99,10 +113,13 @@ function rupeesText(minor: number): string {
 function ModalShell({
   ariaLabel,
   onClose,
+  wide = false,
   children,
 }: {
   ariaLabel: string;
   onClose: () => void;
+  /** max-w-4xl instead of max-w-lg (add mode's Import FD PDF(s) tab). */
+  wide?: boolean;
   children: ReactNode;
 }) {
   return createPortal(
@@ -112,7 +129,12 @@ function ModalShell({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div role="dialog" aria-modal="true" aria-label={ariaLabel} className={MODAL_CLS}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        className={wide ? MODAL_CLS_WIDE : MODAL_CLS}
+      >
         {children}
       </div>
     </div>,
@@ -147,6 +169,7 @@ export default function FixedDepositModal({
   fd,
   defaultOwner = null,
   knownOwners = [],
+  initialFiles,
   onClose,
   onSaved,
 }: FixedDepositModalProps) {
@@ -212,6 +235,14 @@ export default function FixedDepositModal({
     null,
   );
 
+  // --- add-mode tabs + batch files ---
+  // Add mode opens on the batch import tab; the manual form lives behind the
+  // "Manual entry" tab. `batchFiles` carries FD advice PDFs into the panel —
+  // the `initialFiles` prop ("+ Add" smart routing) or 2+ PDFs picked via the
+  // manual tab's multi-file "Fill from FD PDF" input.
+  const [addTab, setAddTab] = useState<'import' | 'manual'>('import');
+  const [batchFiles, setBatchFiles] = useState<File[] | null>(initialFiles ?? null);
+
   // End date defaults to today, but only after mount (useToday is null on the
   // first render — Next 16 cacheComponents blocks reading the clock in render).
   if (mode === 'close' && endDate === '' && today !== null) setEndDate(today);
@@ -276,12 +307,66 @@ export default function FixedDepositModal({
     setError(null);
     try {
       const db = getSupabase();
+      const owner = resolvedOwnerSlug();
+      const labelTrimmed = label.trim() === '' ? null : label.trim();
+      const principalMinor = parseMoneyToMinor(principalText);
+      const ratePct = Number(rateText);
+
+      // Duplicate guard (feat/investments-fd-batch-dedup): block saving a row
+      // whose dedup key already exists for this owner — same owner + bank +
+      // FD # when labelled, else same owner + bank + amount + dates + rate.
+      // In edit mode the row's own id is skipped so re-saving a row never
+      // conflicts with itself. A failed lookup never blocks a legitimate
+      // save (best effort, same philosophy as the import panel).
+      const dupKey = buildFdDupKey({
+        portfolioOwner: owner,
+        bankName: bankName,
+        label: labelTrimmed,
+        principalMinor,
+        startDate,
+        maturityDate,
+        ratePct: Number.isFinite(ratePct) ? ratePct : null,
+      });
+      if (dupKey !== null) {
+        const { data: candidates } = await db
+          .from('fixed_deposits')
+          .select(
+            'id, portfolio_owner, bank_name, label, principal_minor, interest_rate_pct, start_date, maturity_date',
+          )
+          .eq('portfolio_owner', owner);
+        if (Array.isArray(candidates)) {
+          for (const cand of candidates) {
+            if (fd && cand.id === fd.id) continue; // own row in edit mode
+            const candRate = Number(cand.interest_rate_pct);
+            const candKey = buildFdDupKey({
+              portfolioOwner: String(cand.portfolio_owner ?? ''),
+              bankName: String(cand.bank_name ?? ''),
+              label:
+                cand.label === null || cand.label === undefined
+                  ? null
+                  : String(cand.label),
+              principalMinor: Number(cand.principal_minor),
+              startDate: String(cand.start_date ?? ''),
+              maturityDate: String(cand.maturity_date ?? ''),
+              ratePct: Number.isFinite(candRate) ? candRate : null,
+            });
+            if (candKey === dupKey) {
+              throw new Error(
+                labelTrimmed !== null
+                  ? `${labelTrimmed} already exists for ${ownerLabel(owner)}.`
+                  : `An identical FD (same bank, amount, dates and rate) already exists for ${ownerLabel(owner)}.`,
+              );
+            }
+          }
+        }
+      }
+
       const payload = {
-        portfolio_owner: resolvedOwnerSlug(),
+        portfolio_owner: owner,
         bank_name: bankName.trim(),
-        label: label.trim() === '' ? null : label.trim(),
-        principal_minor: parseMoneyToMinor(principalText),
-        interest_rate_pct: Number(rateText),
+        label: labelTrimmed,
+        principal_minor: principalMinor,
+        interest_rate_pct: ratePct,
         start_date: startDate,
         maturity_date: maturityDate,
         payout_mode: payoutMode,
@@ -374,7 +459,11 @@ export default function FixedDepositModal({
   };
 
   return (
-    <ModalShell ariaLabel={title} onClose={() => { if (!busy && !pdfBusy) { if (confirmStep) setConfirmStep(false); else onClose(); } }}>
+    <ModalShell
+      ariaLabel={title}
+      wide={mode === 'add' && addTab === 'import'}
+      onClose={() => { if (!busy && !pdfBusy) { if (confirmStep) setConfirmStep(false); else onClose(); } }}
+    >
       {/* Locked context header: which FD this is. */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold text-gray-100">
@@ -390,32 +479,69 @@ export default function FixedDepositModal({
             {formatINR(fd.principal_minor)} · {Number(fd.interest_rate_pct)}%
           </span>
         ) : null}
-        {mode === 'add' ? (
-          <span className="ml-auto inline-flex items-center gap-2">
-            <input
-              ref={pdfInputRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                e.target.value = ''; // allow re-picking the same file
-                if (f) void fillFromPdf(f);
-              }}
-            />
-            <button
-              type="button"
-              className={btn('neutral', 'min-h-9 px-2 text-xs')}
-              onClick={() => pdfInputRef.current?.click()}
-              disabled={busy || pdfBusy}
-            >
-              {pdfBusy ? 'Parsing…' : 'Fill from FD PDF'}
-            </button>
-          </span>
-        ) : null}
       </div>
 
-      {pdfFilled !== null ? (
+      {mode === 'add' ? (
+        /* 2-tab switch (add mode only): batch FD PDF import vs manual form. */
+        <div
+          role="group"
+          aria-label="Fixed deposit input mode"
+          className="mb-3 inline-flex rounded-full border border-slate-700/80 bg-slate-900/80 p-0.5"
+        >
+          {([
+            ['import', 'Import FD PDF(s)'],
+            ['manual', 'Manual entry'],
+          ] as const).map(([value, tabLabel]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={addTab === value}
+              onClick={() => setAddTab(value)}
+              className={`min-h-9 cursor-pointer rounded-full px-3 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
+                addTab === value
+                  ? 'bg-slate-700/80 text-gray-100'
+                  : 'text-slate-400 hover:text-gray-200'
+              }`}
+            >
+              {tabLabel}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {mode === 'add' && addTab === 'manual' ? (
+        /* Multi-file "Fill from FD PDF" (manual tab): one advice PDF fills
+           the form; 2+ PDFs jump to the batch import tab pre-loaded. */
+        <div className="mb-3 flex items-center justify-end gap-2">
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept=".pdf,application/pdf"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []);
+              e.target.value = ''; // allow re-picking the same file
+              if (picked.length === 1) {
+                void fillFromPdf(picked[0]);
+              } else if (picked.length > 1) {
+                setBatchFiles(picked);
+                setAddTab('import');
+              }
+            }}
+          />
+          <button
+            type="button"
+            className={btn('neutral', 'min-h-9 px-2 text-xs')}
+            onClick={() => pdfInputRef.current?.click()}
+            disabled={busy || pdfBusy}
+          >
+            {pdfBusy ? 'Parsing…' : 'Fill from FD PDF'}
+          </button>
+        </div>
+      ) : null}
+
+      {pdfFilled !== null && (mode !== 'add' || addTab === 'manual') ? (
         pdfFilled.warnings.length > 0 ? (
           <div className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs leading-relaxed text-amber-200">
             <p className="font-semibold">Filled from {pdfFilled.fileName} — please review:</p>
@@ -440,7 +566,16 @@ export default function FixedDepositModal({
         </div>
       ) : null}
 
-      {isClose ? (
+      {mode === 'add' && addTab === 'import' ? (
+        <FdPdfImportPanel
+          knownOwners={knownOwners}
+          defaultOwner={defaultOwner}
+          initialFiles={batchFiles ?? undefined}
+          onImported={() => {
+            void onSaved();
+          }}
+        />
+      ) : isClose ? (
         <div className="space-y-3">
           {/* Segmented Matured / Closed choice — aria-pressed house pattern. */}
           <div role="group" aria-label="End state" className="inline-flex rounded-full border border-slate-700/80 bg-slate-900/80 p-0.5">
@@ -685,9 +820,16 @@ export default function FixedDepositModal({
           <button type="button" className={btn('neutral')} onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button type="button" className={btn('primary')} onClick={() => void submitForm()} disabled={busy}>
-            {busy ? 'Saving…' : mode === 'add' ? 'Add FD' : 'Save changes'}
-          </button>
+          {mode === 'add' && addTab === 'import' ? null : (
+            <button
+              type="button"
+              className={btn('primary')}
+              onClick={() => void submitForm()}
+              disabled={busy}
+            >
+              {busy ? 'Saving…' : mode === 'add' ? 'Add FD' : 'Save changes'}
+            </button>
+          )}
         </div>
       )}
     </ModalShell>

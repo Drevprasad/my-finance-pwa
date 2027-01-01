@@ -636,6 +636,22 @@ export async function parseFdPdf(file: File): Promise<FdPdfParse> {
 }
 
 /**
+ * True when the file reads as a text-based FD advice PDF — the same FD field
+ * markers (`FD_MARKER_RES`) that drive the parser's page-1 vs full-document
+ * scan. Never throws: an unreadable / non-PDF file is simply "not an FD
+ * advice". Used by the main "+ Add" upload flow to smart-route FD advice
+ * PDFs into the FD batch-import modal instead of failing them in the
+ * Holdings parser.
+ */
+export async function looksLikeFdAdvice(file: File): Promise<boolean> {
+  try {
+    return hasFdMarkers(await extractPdfLines(file));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fuzzy-match a printed holder name against known owner slugs.
  * "Mr. Dattprasad Ashokrao Salunke" → 'dattprasad'. Leading salutations are
  * stripped and tokens are lowercased, then the slug matching the EARLIEST

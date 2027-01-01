@@ -1,19 +1,29 @@
 'use client';
 
 // components/investments/FdPdfImportPanel.tsx
-// FD Advice (PDF) upload flow for /investments/import (feat/investments-fd-pdf-import).
-// Multi-file picker + drop zone → lib/investments/fdPdfParser.ts (IDFC FIRST +
-// generic Indian bank parsers) → editable preview rows → duplicate check against
-// fixed_deposits → insert + FD_CHANGED_EVENT → success summary with a link back
-// to /investments. Zero new packages; pdf.js loads only when a PDF is picked.
+// FD Advice (PDF) upload flow for /investments/import
+// (feat/investments-fd-pdf-import; batch + dedup rework in
+// feat/investments-fd-batch-dedup). Multi-file picker + drop zone →
+// lib/investments/fdPdfParser.ts (IDFC FIRST + generic Indian bank parsers) →
+// compact batch preview table with per-row status badges (New / Duplicate —
+// already exists / Duplicate in batch / Parse error) → ONE batch insert of
+// the checked rows + FD_CHANGED_EVENT → success summary with a link back to
+// /investments. Zero new packages; pdf.js loads only when a PDF is picked.
+//
+// Duplicate rule (lib/investments/fdDedup.ts, locked): with an FD-number
+// label → (owner, bank, label); label-less → (owner, bank, principal, start,
+// maturity, rate bps). Duplicates start unchecked + disabled; the CTA
+// imports only checked New rows.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Banner, btn } from '@/components/ui';
 import { getSupabase } from '@/lib/supabase';
 import { ownerLabel } from '@/lib/investments/owners';
+import { longDateLabel } from '@/lib/dates';
 import { formatINR, MINOR_PER_RUPEE, parseMoneyToMinor } from '@/lib/money';
 import { FD_CHANGED_EVENT, type PayoutMode } from '@/lib/investments/fd';
+import { buildFdDupKey } from '@/lib/investments/fdDedup';
 import {
   buildFdLabel,
   matchOwnerSlug,
@@ -26,9 +36,6 @@ import {
  *  never collide with a real owner. */
 const NEW_OWNER_CHOICE = '__new__';
 
-const FIELD_CLS =
-  'min-h-10 w-full rounded-lg border border-slate-700/80 bg-slate-900/80 px-2 text-sm text-gray-200 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60';
-
 const PAYOUT_OPTIONS: { value: PayoutMode; label: string }[] = [
   { value: 'cumulative', label: 'Cumulative' },
   { value: 'monthly', label: 'Monthly payout' },
@@ -36,7 +43,9 @@ const PAYOUT_OPTIONS: { value: PayoutMode; label: string }[] = [
   { value: 'annual', label: 'Annual payout' },
 ];
 
-/** One editable preview row — a parsed FD advice awaiting review/insert. */
+/** Per-row status in the compact batch table. */
+type RowStatus = 'new' | 'exists' | 'batch' | 'parse-error';
+/** One parsed FD advice awaiting review in the batch table. */
 interface FdRow {
   key: string;
   fileName: string;
@@ -54,14 +63,23 @@ interface FdRow {
   payoutMode: PayoutMode;
   notes: string;
   warnings: string[];
+  /** User tick for the batch CTA; duplicates / parse errors start false. */
+  checked: boolean;
+  /** True when the file could not be parsed at all — badge + disabled. */
+  parseError: boolean;
 }
 
-/** Minimal fixed_deposits projection for duplicate flagging + owner discovery. */
+/** Minimal fixed_deposits projection for duplicate flagging + owner
+ *  discovery. Covers BOTH dedup keys: the label key (owner/bank/label) and
+ *  the label-less fallback (owner/bank/principal/start/maturity/rate). */
 interface ExistingFd {
   portfolio_owner: string;
   bank_name: string;
   label: string | null;
+  principal_minor: number;
+  interest_rate_pct: number;
   start_date: string;
+  maturity_date: string;
 }
 
 interface ImportedSummaryItem {
@@ -77,21 +95,31 @@ export interface FdPdfImportPanelProps {
   knownOwners: string[];
   /** Route ?owner= prefill when the workspace is scoped to one member. */
   defaultOwner: string | null;
-  /** Parent refreshes its data after a successful import. */
-  onImported: () => void;
+  /** Parent refreshes its data after a successful import. Optional so the
+   *  panel can also be hosted inside FixedDepositModal's Import FD PDF(s)
+   *  tab (the modal closes the parent on import). */
+  onImported?: () => void;
+  /** FD advice PDFs pre-loaded into the batch (FixedDepositModal's Import
+   *  tab / the "+ Add" smart-routing flow). Parsed once per mount. */
+  initialFiles?: File[];
 }
 
 function rupeesText(minor: number): string {
   return String(minor / MINOR_PER_RUPEE);
 }
 
+/** The slug a row saves: the selected option, or the typed new slug. */
+function resolvedOwnerOf(row: FdRow): string {
+  return (row.ownerChoice === NEW_OWNER_CHOICE ? row.newOwnerText : row.ownerChoice)
+    .trim()
+    .toLowerCase();
+}
+
 /** First validation issue for a row, or null when the row is insert-ready.
  *  Mirrors FixedDepositModal.validateForm rules (owner, bank, principal > 0,
  *  rate 0–30, dates present and ordered). */
 function validateRow(row: FdRow): string | null {
-  const slug = (row.ownerChoice === NEW_OWNER_CHOICE ? row.newOwnerText : row.ownerChoice)
-    .trim()
-    .toLowerCase();
+  const slug = resolvedOwnerOf(row);
   if (slug === '') {
     return row.ownerChoice === NEW_OWNER_CHOICE
       ? 'Enter a slug for the new owner, or pick an existing family member.'
@@ -122,8 +150,22 @@ function validateRow(row: FdRow): string | null {
   return null;
 }
 
-/** Build an editable row from one parsed advice. Owner prefill order:
- *  holder-name fuzzy match → route ?owner= → first known owner → sentinel. */
+/** Owner prefill order: holder-name fuzzy match → route ?owner= → first
+ *  known owner → sentinel. Shared by parsed rows and parse-error rows. */
+function resolveOwnerChoice(
+  holderName: string | null,
+  owners: string[],
+  defaultOwner: string | null,
+): string {
+  const matched = matchOwnerSlug(holderName, owners);
+  return (
+    matched ??
+    (defaultOwner !== null && owners.includes(defaultOwner) ? defaultOwner : null) ??
+    (owners.length > 0 ? owners[0] : NEW_OWNER_CHOICE)
+  );
+}
+
+/** Build a preview row from one parsed advice (checked by default). */
 function rowFromParse(
   key: string,
   fileName: string,
@@ -131,16 +173,11 @@ function rowFromParse(
   owners: string[],
   defaultOwner: string | null,
 ): FdRow {
-  const matched = matchOwnerSlug(parsed.holderName, owners);
-  const owner =
-    matched ??
-    (defaultOwner !== null && owners.includes(defaultOwner) ? defaultOwner : null) ??
-    (owners.length > 0 ? owners[0] : NEW_OWNER_CHOICE);
   return {
     key,
     fileName,
     parser: parsed.parser,
-    ownerChoice: owner,
+    ownerChoice: resolveOwnerChoice(parsed.holderName, owners, defaultOwner),
     newOwnerText: '',
     bankName: parsed.bankName ?? '',
     label: buildFdLabel(parsed.depositNumber) ?? '',
@@ -151,34 +188,62 @@ function rowFromParse(
     payoutMode: parsed.payoutMode ?? 'cumulative',
     notes: parsed.notes ?? '',
     warnings: parsed.warnings,
+    checked: true,
+    parseError: false,
   };
 }
 
-function MiniField({
-  label,
-  htmlFor,
-  children,
-  className = '',
-}: {
-  label: string;
-  htmlFor: string;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={`min-w-0 ${className}`}>
-      <label htmlFor={htmlFor} className="mb-1 block text-xs font-medium text-gray-400">
-        {label}
-      </label>
-      {children}
-    </div>
-  );
+/** A file that could not be parsed at all — stays in the table with a
+ *  Parse-error badge, unchecked + disabled, so nothing is silently dropped. */
+function parseErrorRow(
+  key: string,
+  fileName: string,
+  owners: string[],
+  defaultOwner: string | null,
+): FdRow {
+  return {
+    key,
+    fileName,
+    parser: 'generic',
+    ownerChoice: resolveOwnerChoice(null, owners, defaultOwner),
+    newOwnerText: '',
+    bankName: '',
+    label: '',
+    principalText: '',
+    rateText: '',
+    startDate: '',
+    maturityDate: '',
+    payoutMode: 'cumulative',
+    notes: '',
+    warnings: [
+      'Could not read as PDF — check that it is a text-based FD advice (a scanned image has no extractable text).',
+    ],
+    checked: false,
+    parseError: true,
+  };
 }
+
+const STATUS_BADGE: Record<RowStatus, { text: string; cls: string }> = {
+  new: { text: 'New', cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' },
+  exists: {
+    text: 'Duplicate — already exists',
+    cls: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+  },
+  batch: {
+    text: 'Duplicate in batch',
+    cls: 'border-amber-500/40 bg-amber-500/10 text-amber-200',
+  },
+  'parse-error': {
+    text: 'Parse error',
+    cls: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
+  },
+};
 
 export default function FdPdfImportPanel({
   knownOwners,
   defaultOwner,
   onImported,
+  initialFiles,
 }: FdPdfImportPanelProps) {
   const [rows, setRows] = useState<FdRow[]>([]);
   const [existing, setExisting] = useState<ExistingFd[]>([]);
@@ -193,13 +258,16 @@ export default function FdPdfImportPanel({
 
   /** Fetch existing FDs once per mount (and again after each successful
    *  import): drives duplicate flagging + owner-slug discovery. Best-effort —
-   *  a failed fetch only disables the duplicate check. */
+   *  a failed fetch only disables the duplicate check. The dedup key carries
+   *  portfolio_owner, so one fetch covers every owner the batch may target. */
   const loadExisting = useCallback(async () => {
     try {
       const db = getSupabase();
       const { data } = await db
         .from('fixed_deposits')
-        .select('portfolio_owner, bank_name, label, start_date');
+        .select(
+          'portfolio_owner, bank_name, label, principal_minor, interest_rate_pct, start_date, maturity_date',
+        );
       if (Array.isArray(data)) setExisting(data as ExistingFd[]);
     } catch {
       // Offline / RLS … duplicate flagging is best-effort; never block import.
@@ -227,30 +295,92 @@ export default function FdPdfImportPanel({
     return Array.from(set).sort();
   }, [knownOwners, existing]);
 
-  /** Duplicate flag per row: an existing (or earlier batch) FD with the same
-   *  label + bank + start date. Live — recomputed as the user edits rows. */
-  const duplicateFlags = useMemo(() => {
-    const norm = (s: string) => s.trim().toLowerCase();
-    const seen: ExistingFd[] = [];
-    return rows.map((row) => {
-      const pool = [...existing, ...seen];
-      const label = norm(row.label);
-      const bank = norm(row.bankName);
-      const hit =
-        label !== '' &&
-        row.startDate !== '' &&
-        pool.find(
-          (fd) =>
-            norm(fd.label ?? '') === label &&
-            norm(fd.bank_name) === bank &&
-            fd.start_date === row.startDate,
-        );
-      if (hit) seen.push({ ...hit, label: row.label, bank_name: row.bankName });
-      return hit
-        ? `Possible duplicate — ${ownerLabel(hit.portfolio_owner)} already has "${row.label}" at ${row.bankName} starting ${row.startDate}.`
-        : null;
-    });
+  /** Per-row status + the owner an existing duplicate belongs to. Live —
+   *  recomputed as rows / existing change. The FIRST row carrying a key wins
+   *  it; later copies are "Duplicate in batch". Rows whose key cannot be
+   *  built (empty label + incomplete fallback fields, or a brand-new owner
+   *  slug still being typed) stay 'new' — best effort, never guessed. */
+  const rowStatuses = useMemo(() => {
+    const existingByKey = new Map<string, ExistingFd>();
+    for (const fd of existing) {
+      const key = buildFdDupKey({
+        portfolioOwner: fd.portfolio_owner,
+        bankName: fd.bank_name,
+        label: fd.label,
+        principalMinor: Number(fd.principal_minor),
+        startDate: fd.start_date,
+        maturityDate: fd.maturity_date,
+        ratePct: Number(fd.interest_rate_pct),
+      });
+      if (key !== null && !existingByKey.has(key)) existingByKey.set(key, fd);
+    }
+    const seenInBatch = new Set<string>();
+    const out: { status: RowStatus; dupOwner: string | null }[] = [];
+    for (const row of rows) {
+      if (row.parseError) {
+        out.push({ status: 'parse-error', dupOwner: null });
+        continue;
+      }
+      let principalMinor: number | null = null;
+      try {
+        principalMinor = parseMoneyToMinor(row.principalText);
+      } catch {
+        principalMinor = null;
+      }
+      const rate = Number(row.rateText);
+      const key = buildFdDupKey({
+        portfolioOwner: resolvedOwnerOf(row),
+        bankName: row.bankName,
+        label: row.label,
+        principalMinor,
+        startDate: row.startDate,
+        maturityDate: row.maturityDate,
+        ratePct: Number.isFinite(rate) ? rate : null,
+      });
+      if (key !== null && existingByKey.has(key)) {
+        out.push({
+          status: 'exists',
+          dupOwner: existingByKey.get(key)?.portfolio_owner ?? null,
+        });
+        continue;
+      }
+      if (key !== null && seenInBatch.has(key)) {
+        out.push({ status: 'batch', dupOwner: null });
+        continue;
+      }
+      if (key !== null) seenInBatch.add(key);
+      out.push({ status: 'new', dupOwner: null });
+    }
+    return out;
   }, [rows, existing]);
+
+  /** Count summary next to the CTA, e.g. "3 new · 2 duplicates skipped". */
+  const summaryText = useMemo(() => {
+    let newCount = 0;
+    let dupCount = 0;
+    let errCount = 0;
+    for (const st of rowStatuses) {
+      if (st.status === 'new') newCount += 1;
+      else if (st.status === 'parse-error') errCount += 1;
+      else dupCount += 1;
+    }
+    const parts = [
+      `${newCount} new`,
+      `${dupCount} duplicate${dupCount === 1 ? '' : 's'} skipped`,
+    ];
+    if (errCount > 0) parts.push(`${errCount} parse error${errCount === 1 ? '' : 's'}`);
+    return parts.join(' · ');
+  }, [rowStatuses]);
+
+  /** Rows the CTA would import: New status AND user-checked. */
+  const checkedCount = useMemo(
+    () =>
+      rows.reduce(
+        (n, row, i) => n + (rowStatuses[i].status === 'new' && row.checked ? 1 : 0),
+        0,
+      ),
+    [rows, rowStatuses],
+  );
 
   const patchRow = useCallback((key: string, patch: Partial<FdRow>) => {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
@@ -260,57 +390,90 @@ export default function FdPdfImportPanel({
     setRows((prev) => prev.filter((r) => r.key !== key));
   }, []);
 
+  /** One pass over every dropped/selected file: PDFs parse into preview
+   *  rows, unreadable ones become Parse-error rows (never silently dropped),
+   *  non-PDF files are skipped with a banner note. */
   const onFiles = useCallback(
-    async (fileList: FileList | null) => {
-      const files = Array.from(fileList ?? []).filter(
+    async (fileList: FileList | File[] | null) => {
+      const all = Array.from(fileList ?? []);
+      const files = all.filter(
         (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
       );
+      const skipped = all.length - files.length;
       if (files.length === 0) {
-        setParseError('Choose at least one .pdf file.');
+        setParseError(
+          skipped > 0
+            ? `Only .pdf files are accepted — skipped ${skipped} file${skipped === 1 ? '' : 's'}.`
+            : 'Choose at least one .pdf file.',
+        );
         return;
       }
       setParsing(true);
-      setParseError(null);
+      setParseError(
+        skipped > 0
+          ? `Skipped ${skipped} non-PDF file${skipped === 1 ? '' : 's'} — only .pdf files are accepted.`
+          : null,
+      );
       setImportError(null);
       const newRows: FdRow[] = [];
-      const failed: string[] = [];
       for (const f of files) {
+        keyRef.current += 1;
+        const key = `fd-${keyRef.current}`;
         try {
           const parsed = await parseFdPdf(f);
-          keyRef.current += 1;
-          newRows.push(rowFromParse(`fd-${keyRef.current}`, f.name, parsed, ownerOptions, defaultOwner));
+          newRows.push(rowFromParse(key, f.name, parsed, ownerOptions, defaultOwner));
         } catch {
-          failed.push(f.name);
+          newRows.push(parseErrorRow(key, f.name, ownerOptions, defaultOwner));
         }
       }
       if (newRows.length > 0) setRows((prev) => [...prev, ...newRows]);
-      if (failed.length > 0) {
-        setParseError(`Could not read as PDF: ${failed.join(', ')}.`);
-      }
       setParsing(false);
     },
     [ownerOptions, defaultOwner],
   );
 
+  /** Seed the batch once from `initialFiles` (modal Import tab / "+ Add"
+   *  smart routing). The ref guard keeps re-renders — including the
+   *  ownerOptions-driven onFiles identity changes — from re-parsing the
+   *  same files. Deferred a tick so the effect never calls setState
+   *  synchronously (onFiles sets the parsing state up front); no cleanup on
+   *  purpose, so the seed survives the StrictMode effect double-invoke. */
+  const seededFilesRef = useRef(false);
+  useEffect(() => {
+    if (seededFilesRef.current) return;
+    const files = (initialFiles ?? []).filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+    );
+    if (files.length === 0) return;
+    seededFilesRef.current = true;
+    window.setTimeout(() => {
+      void onFiles(files);
+    }, 0);
+  }, [initialFiles, onFiles]);
+
+  /** Batch insert of the CHECKED New rows only — duplicates and parse errors
+   *  are unchecked + disabled upstream, so nothing else can reach the DB. */
   const runImport = useCallback(async () => {
-    if (rows.length === 0 || importing) return;
+    if (importing) return;
+    const picked = rows.filter((_, i) => rowStatuses[i].status === 'new' && rows[i].checked);
+    if (picked.length === 0) return;
     setImportError(null);
-    // Validate every row first — one bad row blocks the whole batch so the
-    // user never half-imports without noticing.
-    for (let i = 0; i < rows.length; i += 1) {
-      const issue = validateRow(rows[i]);
+    // Validate every picked row first — one bad row blocks the whole batch so
+    // the user never half-imports without noticing.
+    for (let i = 0; i < picked.length; i += 1) {
+      const issue = validateRow(picked[i]);
       if (issue !== null) {
-        setImportError(`Row ${i + 1} (${rows[i].fileName}): ${issue} — fix it before importing.`);
+        setImportError(
+          `Row ${i + 1} (${picked[i].fileName}): ${issue} — remove this row or fix the PDF and re-upload.`,
+        );
         return;
       }
     }
     setImporting(true);
     try {
       const db = getSupabase();
-      const payloads = rows.map((row) => ({
-        portfolio_owner: (row.ownerChoice === NEW_OWNER_CHOICE ? row.newOwnerText : row.ownerChoice)
-          .trim()
-          .toLowerCase(),
+      const payloads = picked.map((row) => ({
+        portfolio_owner: resolvedOwnerOf(row),
         bank_name: row.bankName.trim(),
         label: row.label.trim() === '' ? null : row.label.trim(),
         principal_minor: parseMoneyToMinor(row.principalText),
@@ -325,24 +488,22 @@ export default function FdPdfImportPanel({
       // Sibling refresh: panel / hero / family cards re-fetch on this event.
       window.dispatchEvent(new Event(FD_CHANGED_EVENT));
       setResult(
-        rows.map((row) => ({
+        picked.map((row) => ({
           bankName: row.bankName.trim(),
           label: row.label.trim() === '' ? null : row.label.trim(),
           principalMinor: parseMoneyToMinor(row.principalText),
-          owner: (row.ownerChoice === NEW_OWNER_CHOICE ? row.newOwnerText : row.ownerChoice)
-            .trim()
-            .toLowerCase(),
+          owner: resolvedOwnerOf(row),
         })),
       );
       setRows([]);
-      onImported();
+      onImported?.();
       void loadExisting(); // next batch duplicate-checks against what we just added
     } catch (e) {
       setImportError(e instanceof Error ? e.message : 'Could not import the fixed deposits.');
     } finally {
       setImporting(false);
     }
-  }, [rows, importing, onImported, loadExisting]);
+  }, [rows, rowStatuses, importing, onImported, loadExisting]);
 
   const resetForNextBatch = useCallback(() => {
     setResult(null);
@@ -352,17 +513,31 @@ export default function FdPdfImportPanel({
   }, []);
 
   return (
-    <section className="surface-panel p-4" aria-label="FD advice PDF import">
+    <section
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void onFiles(e.dataTransfer.files);
+      }}
+      className="surface-panel p-4"
+      aria-label="FD advice PDF import"
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <h3 className="text-sm sm:text-base font-semibold text-gray-100">
             FD Advice (PDF)
           </h3>
           <p className="mt-0.5 text-xs text-gray-400">
-            Upload bank Fixed Deposit advice PDFs — IDFC FIRST Bank is parsed
-            natively, other Indian banks use the generic parser. The deposit
-            number is stored as the label; branch, maturity instruction and
-            indicative maturity value go to notes.
+            Drop one or more bank Fixed Deposit advice PDFs — IDFC FIRST Bank
+            is parsed natively, other Indian banks use the generic parser. The
+            deposit number is stored as the label. Duplicates (same owner +
+            bank + FD #, or an identical label-less FD) are pre-flagged and
+            skipped; only the checked rows are imported.
           </p>
         </div>
       </div>
@@ -396,18 +571,10 @@ export default function FdPdfImportPanel({
         </div>
       ) : (
         <>
-          {/* ── Drop zone + picker ── */}
+          {/* ── Drop zone + picker (multi-file). The drag/drop handlers live
+              on the <section> above, so a drop ANYWHERE in this panel lands
+              in the batch — the dashed box is only the visual affordance. ── */}
           <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragging(true);
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragging(false);
-              void onFiles(e.dataTransfer.files);
-            }}
             className={`mt-3 flex flex-col items-center gap-2 rounded-lg border border-dashed p-6 text-center transition-colors ${
               dragging ? 'border-emerald-400 bg-emerald-950/20' : 'border-gray-600 bg-gray-900/40'
             }`}
@@ -434,7 +601,7 @@ export default function FdPdfImportPanel({
             <p className="text-xs text-gray-400">
               {dragging
                 ? 'Release to parse the PDFs'
-                : '…or drop one or more .pdf files here. Review every field before importing.'}
+                : '…or drop one or more .pdf files anywhere in this panel. Duplicates are pre-flagged and skipped.'}
             </p>
           </div>
 
@@ -449,198 +616,194 @@ export default function FdPdfImportPanel({
             </div>
           ) : null}
 
-          {/* ── Editable preview rows ── */}
+          {/* ── Compact batch preview table ── */}
           {rows.length > 0 ? (
-            <div className="mt-3 flex flex-col gap-3">
-              {rows.map((row, i) => {
-                const duplicate = duplicateFlags[i];
-                const isNewOwner = row.ownerChoice === NEW_OWNER_CHOICE;
-                // Defensive: keep the selected slug selectable even when it is
-                // not in the discovered list (e.g. owners fetched later).
-                const ownerOpts =
-                  row.ownerChoice === NEW_OWNER_CHOICE || ownerOptions.includes(row.ownerChoice)
-                    ? ownerOptions
-                    : [row.ownerChoice, ...ownerOptions];
-                return (
-                  <div
-                    key={row.key}
-                    className="rounded-lg border border-gray-700 bg-gray-900/50 p-3"
+            <div className="mt-3">
+              <div className="overflow-x-auto rounded-lg border border-gray-700">
+                <table className="w-full min-w-[920px] border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-gray-700 bg-gray-900/70 text-left text-[11px] font-medium text-gray-400">
+                      <th scope="col" className="w-10 px-2 py-2">
+                        <span className="sr-only">Import</span>
+                      </th>
+                      <th scope="col" className="px-2 py-2">File name</th>
+                      <th scope="col" className="px-2 py-2">Owner</th>
+                      <th scope="col" className="px-2 py-2">Bank &amp; FD #</th>
+                      <th scope="col" className="px-2 py-2">Principal</th>
+                      <th scope="col" className="px-2 py-2">Rate &amp; Mode</th>
+                      <th scope="col" className="px-2 py-2">Start → Maturity</th>
+                      <th scope="col" className="px-2 py-2">Status</th>
+                      <th scope="col" className="w-10 px-2 py-2">
+                        <span className="sr-only">Remove</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map((row, i) => {
+                      const st = rowStatuses[i];
+                      const isPickable = st.status === 'new';
+                      const badge = STATUS_BADGE[st.status];
+                      // Defensive: keep the selected slug selectable even
+                      // when it is not in the discovered list.
+                      const ownerOpts =
+                        row.ownerChoice === NEW_OWNER_CHOICE ||
+                        ownerOptions.includes(row.ownerChoice)
+                          ? ownerOptions
+                          : [row.ownerChoice, ...ownerOptions];
+                      let principalCell = '—';
+                      if (row.principalText.trim() !== '') {
+                        try {
+                          principalCell = formatINR(parseMoneyToMinor(row.principalText));
+                        } catch {
+                          principalCell = row.principalText;
+                        }
+                      }
+                      const rateCell =
+                        row.rateText.trim() === ''
+                          ? '—'
+                          : `${row.rateText}% · ${
+                              PAYOUT_OPTIONS.find((o) => o.value === row.payoutMode)?.label ??
+                              row.payoutMode
+                            }`;
+                      const datesCell = `${
+                        row.startDate === '' ? '—' : longDateLabel(row.startDate)
+                      } → ${row.maturityDate === '' ? '—' : longDateLabel(row.maturityDate)}`;
+                      const dupTitle =
+                        st.status === 'exists' && st.dupOwner !== null
+                          ? `Already exists for ${ownerLabel(st.dupOwner)} — same FD # at this bank.`
+                          : st.status === 'batch'
+                            ? 'The same FD is listed earlier in this batch.'
+                            : undefined;
+                      return (
+                        <tr
+                          key={row.key}
+                          className={`border-b border-gray-800 align-top last:border-b-0 ${
+                            st.status === 'parse-error' ? 'opacity-70' : ''
+                          }`}
+                        >
+                          <td className="px-2 py-2">
+                            <input
+                              type="checkbox"
+                              aria-label={`Import ${row.fileName}`}
+                              checked={isPickable && row.checked}
+                              disabled={!isPickable || importing}
+                              onChange={(e) =>
+                                patchRow(row.key, { checked: e.target.checked })
+                              }
+                              className="h-4 w-4 cursor-pointer accent-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
+                            />
+                          </td>
+                          <td className="px-2 py-2">
+                            <div
+                              className="max-w-[220px] truncate font-medium text-gray-200"
+                              title={row.fileName}
+                            >
+                              {row.fileName}
+                            </div>
+                            {row.warnings.length > 0 ? (
+                              <ul className="mt-0.5 max-w-[260px] list-inside list-disc text-[11px] leading-snug text-amber-300">
+                                {row.warnings.map((w, wi) => (
+                                  <li key={wi}>{w}</li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </td>
+                          <td className="px-2 py-2">
+                            <select
+                              aria-label={`Owner for ${row.fileName}`}
+                              value={row.ownerChoice}
+                              onChange={(e) =>
+                                patchRow(row.key, {
+                                  ownerChoice: e.target.value,
+                                  newOwnerText: '',
+                                })
+                              }
+                              disabled={importing}
+                              className="min-h-8 w-full max-w-[140px] cursor-pointer rounded-md border border-slate-700/80 bg-slate-900/80 px-1 text-xs text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                            >
+                              {ownerOpts.map((o) => (
+                                <option key={o} value={o}>
+                                  {ownerLabel(o)}
+                                </option>
+                              ))}
+                              <option value={NEW_OWNER_CHOICE}>+ New owner…</option>
+                            </select>
+                            {row.ownerChoice === NEW_OWNER_CHOICE ? (
+                              <input
+                                type="text"
+                                value={row.newOwnerText}
+                                onChange={(e) =>
+                                  patchRow(row.key, { newOwnerText: e.target.value })
+                                }
+                                placeholder="newmember"
+                                aria-label="New owner slug"
+                                autoComplete="off"
+                                disabled={importing}
+                                className="mt-1 min-h-8 w-full max-w-[140px] rounded-md border border-slate-700/80 bg-slate-900/80 px-1 text-xs text-gray-200 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                              />
+                            ) : null}
+                          </td>
+                          <td className="px-2 py-2">
+                            <div className="font-medium text-gray-200">
+                              {row.bankName.trim() === '' ? '—' : row.bankName}
+                            </div>
+                            {row.label.trim() !== '' ? (
+                              <div className="mt-0.5 text-[11px] text-gray-400">{row.label}</div>
+                            ) : null}
+                          </td>
+                          <td className="px-2 py-2 tabular text-gray-300">{principalCell}</td>
+                          <td className="px-2 py-2 tabular text-gray-300">{rateCell}</td>
+                          <td className="px-2 py-2 tabular text-gray-300">{datesCell}</td>
+                          <td className="px-2 py-2">
+                            <span
+                              title={dupTitle}
+                              className={`inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${badge.cls}`}
+                            >
+                              {badge.text}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-right">
+                            <button
+                              type="button"
+                              aria-label={`Remove ${row.fileName}`}
+                              onClick={() => removeRow(row.key)}
+                              disabled={importing}
+                              className="min-h-8 cursor-pointer rounded-md px-1.5 text-base leading-none text-gray-400 transition-colors hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              ×
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-gray-400" aria-live="polite">
+                  {summaryText}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className={btn('neutral', 'text-xs')}
+                    onClick={resetForNextBatch}
+                    disabled={importing}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="truncate text-sm font-medium text-gray-100">
-                          {row.fileName}
-                        </span>
-                        <span className="shrink-0 rounded-full border border-gray-700 bg-gray-800/70 px-2 py-0.5 text-[11px] text-gray-300">
-                          {row.parser === 'idfc-first' ? 'IDFC FIRST' : 'Generic parser'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${row.fileName}`}
-                        onClick={() => removeRow(row.key)}
-                        className="min-h-9 cursor-pointer rounded-md px-2 text-lg leading-none text-gray-400 transition-colors hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60"
-                      >
-                        ×
-                      </button>
-                    </div>
-
-                    {duplicate !== null ? (
-                      <p className="mt-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-200">
-                        {duplicate}
-                      </p>
-                    ) : null}
-                    {row.warnings.length > 0 ? (
-                      <ul className="mt-2 list-inside list-disc text-xs text-amber-300">
-                        {row.warnings.map((w, wi) => (
-                          <li key={wi}>{w}</li>
-                        ))}
-                      </ul>
-                    ) : null}
-
-                    <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                      <MiniField label="Owner" htmlFor={`${row.key}-owner`}>
-                        <select
-                          id={`${row.key}-owner`}
-                          value={row.ownerChoice}
-                          onChange={(e) =>
-                            patchRow(row.key, { ownerChoice: e.target.value, newOwnerText: '' })
-                          }
-                          className={FIELD_CLS}
-                        >
-                          {ownerOpts.map((o) => (
-                            <option key={o} value={o}>
-                              {ownerLabel(o)}
-                            </option>
-                          ))}
-                          <option value={NEW_OWNER_CHOICE}>+ New owner…</option>
-                        </select>
-                        {isNewOwner ? (
-                          <input
-                            type="text"
-                            value={row.newOwnerText}
-                            onChange={(e) => patchRow(row.key, { newOwnerText: e.target.value })}
-                            placeholder="e.g. newmember"
-                            aria-label="New owner slug"
-                            autoComplete="off"
-                            className={`${FIELD_CLS} mt-1`}
-                          />
-                        ) : null}
-                      </MiniField>
-                      <MiniField label="Bank" htmlFor={`${row.key}-bank`}>
-                        <input
-                          id={`${row.key}-bank`}
-                          type="text"
-                          value={row.bankName}
-                          onChange={(e) => patchRow(row.key, { bankName: e.target.value })}
-                          className={FIELD_CLS}
-                        />
-                      </MiniField>
-                      <MiniField label="Label / deposit #" htmlFor={`${row.key}-label`}>
-                        <input
-                          id={`${row.key}-label`}
-                          type="text"
-                          value={row.label}
-                          onChange={(e) => patchRow(row.key, { label: e.target.value })}
-                          placeholder="FD #123456"
-                          className={FIELD_CLS}
-                        />
-                      </MiniField>
-                      <MiniField label="Principal (₹)" htmlFor={`${row.key}-principal`}>
-                        <input
-                          id={`${row.key}-principal`}
-                          type="number"
-                          step="any"
-                          inputMode="decimal"
-                          value={row.principalText}
-                          onChange={(e) => patchRow(row.key, { principalText: e.target.value })}
-                          placeholder="0.00"
-                          className={FIELD_CLS}
-                        />
-                      </MiniField>
-                      <MiniField label="Rate (% p.a.)" htmlFor={`${row.key}-rate`}>
-                        <input
-                          id={`${row.key}-rate`}
-                          type="number"
-                          step="0.01"
-                          inputMode="decimal"
-                          value={row.rateText}
-                          onChange={(e) => patchRow(row.key, { rateText: e.target.value })}
-                          placeholder="7.25"
-                          className={FIELD_CLS}
-                        />
-                      </MiniField>
-                      <MiniField label="Start date" htmlFor={`${row.key}-start`}>
-                        <input
-                          id={`${row.key}-start`}
-                          type="date"
-                          value={row.startDate}
-                          onChange={(e) => patchRow(row.key, { startDate: e.target.value })}
-                          className={FIELD_CLS}
-                        />
-                      </MiniField>
-                      <MiniField label="Maturity date" htmlFor={`${row.key}-maturity`}>
-                        <input
-                          id={`${row.key}-maturity`}
-                          type="date"
-                          value={row.maturityDate}
-                          onChange={(e) => patchRow(row.key, { maturityDate: e.target.value })}
-                          className={FIELD_CLS}
-                        />
-                      </MiniField>
-                      <MiniField label="Payout mode" htmlFor={`${row.key}-payout`}>
-                        <select
-                          id={`${row.key}-payout`}
-                          value={row.payoutMode}
-                          onChange={(e) =>
-                            patchRow(row.key, { payoutMode: e.target.value as PayoutMode })
-                          }
-                          className={FIELD_CLS}
-                        >
-                          {PAYOUT_OPTIONS.map((o) => (
-                            <option key={o.value} value={o.value}>
-                              {o.label}
-                            </option>
-                          ))}
-                        </select>
-                      </MiniField>
-                      <MiniField
-                        label="Notes"
-                        htmlFor={`${row.key}-notes`}
-                        className="sm:col-span-2 lg:col-span-4"
-                      >
-                        <textarea
-                          id={`${row.key}-notes`}
-                          rows={2}
-                          value={row.notes}
-                          onChange={(e) => patchRow(row.key, { notes: e.target.value })}
-                          className={`${FIELD_CLS} min-h-14 resize-y py-2`}
-                        />
-                      </MiniField>
-                    </div>
-                  </div>
-                );
-              })}
-
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <button
-                  type="button"
-                  className={btn('neutral', 'text-xs')}
-                  onClick={resetForNextBatch}
-                  disabled={importing}
-                >
-                  Clear
-                </button>
-                <button
-                  type="button"
-                  className={btn('primary', 'text-xs')}
-                  onClick={() => void runImport()}
-                  disabled={importing}
-                >
-                  {importing
-                    ? 'Importing…'
-                    : `Import ${rows.length} FD${rows.length === 1 ? '' : 's'}`}
-                </button>
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    className={btn('primary', 'text-xs')}
+                    onClick={() => void runImport()}
+                    disabled={importing || checkedCount === 0}
+                  >
+                    {importing
+                      ? 'Importing…'
+                      : `Import ${checkedCount} Fixed Deposit${checkedCount === 1 ? '' : 's'}`}
+                  </button>
+                </div>
               </div>
             </div>
           ) : null}

@@ -28,6 +28,9 @@ import WealthTrajectory from '@/components/investments/WealthTrajectory';
  * toolbar and the Hero. The native Fixed Deposits panel (FixedDepositsPanel)
  * mounts full-width directly below AssetClassCards; it shares the ?owner= scope
  * and broadcasts FD_CHANGED_EVENT so the Hero and family cards refresh with it.
+ * FD advice PDFs picked through the "+ Add" upload are diverted by
+ * PortfolioSection / HoldingsUpload into this panel's add modal (Import FD
+ * PDF(s) tab) via the `fdPdfFiles` queue below.
  */
 export default function Investments() {
   return (
@@ -71,6 +74,17 @@ function InvestmentsBody() {
     setSyncInfo(info);
   }, []);
 
+  // FD advice PDFs diverted from the "+ Add" upload (HoldingsUpload smart
+  // routing): queued into FixedDepositsPanel's add modal (Import FD PDF(s)
+  // tab); cleared when that modal closes so the same files can be re-routed.
+  const [fdPdfFiles, setFdPdfFiles] = useState<File[] | null>(null);
+  const handleFdPdfFiles = useCallback((files: File[]) => {
+    setFdPdfFiles(files);
+  }, []);
+  const handleExternalFdFilesHandled = useCallback(() => {
+    setFdPdfFiles(null);
+  }, []);
+
   return (
     <div className="space-y-6">
       <InvestmentsToolbar
@@ -85,8 +99,16 @@ function InvestmentsBody() {
       />
       <PortfolioSummaryHero owner={owner} refreshKey={pricesReloadKey} />
       <AssetClassCards owner={owner} refreshKey={pricesReloadKey} />
-      <FixedDepositsPanel owner={owner} />
-      <PortfolioSection ref={portfolioRef} onSyncChange={handleSyncChange} />
+      <FixedDepositsPanel
+        owner={owner}
+        externalFdFiles={fdPdfFiles}
+        onExternalFdFilesHandled={handleExternalFdFilesHandled}
+      />
+      <PortfolioSection
+        ref={portfolioRef}
+        onSyncChange={handleSyncChange}
+        onFdPdfFiles={handleFdPdfFiles}
+      />
       <WealthTrajectory owner={owner} />
       <FutureSimulator owner={owner} />
     </div>

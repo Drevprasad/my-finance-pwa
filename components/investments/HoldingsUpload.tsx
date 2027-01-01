@@ -25,6 +25,7 @@ import {
 import { syncTouchedMfHoldings } from '@/lib/investments/mfHoldingsSync';
 import { createInvestmentImportBatch } from '@/lib/investments/importBatches';
 import { fnv1a, parseVrFile } from '@/lib/investments/vrExcelParser';
+import { looksLikeFdAdvice } from '@/lib/investments/fdPdfParser';
 import type {
   GrowwDedupeVerdict,
   GrowwExistingTxnLike,
@@ -445,6 +446,7 @@ export default function HoldingsUpload({
   externalTargetOwner,
   onExternalClose,
   onImportSuccess,
+  onFdPdfFiles,
   hideRecentImports = false,
 }: {
   onSaved: () => void;
@@ -460,6 +462,12 @@ export default function HoldingsUpload({
   onExternalClose?: () => void;
   /** Called with the user-confirmed owner key after a successful import. */
   onImportSuccess?: (confirmedOwner: string) => void;
+  /** Diverted FD advice PDFs: when provided, text-based FD advice PDFs
+   *  picked through this upload are handed to the parent (the /investments
+   *  "+ Add" flow opens FixedDepositModal's Import FD PDF(s) tab) instead of
+   *  failing in the Value Research parser. When absent, FD PDFs keep the
+   *  legacy fall-through behaviour. */
+  onFdPdfFiles?: (files: File[]) => void;
   /** Hide the embedded Recent Imports (Last 5) panel. /investments' Accounts
    *  card no longer shows it (the batch-undo panel lives on /investments/import
    *  and inside the holdings/transactions browsers' upload flows). Default:
@@ -548,8 +556,21 @@ export default function HoldingsUpload({
     const growwEntries: GrowwEntry[] = [];
     const zerodhaEntries: ZerodhaEntry[] = [];
     const failures: string[] = [];
+    const fdPdfFiles: File[] = [];
     for (const f of files) {
       try {
+        // FD Advice smart routing: a text-based FD advice PDF is not a
+        // Holdings statement — divert it to the FD batch-import flow (the
+        // parent opens FixedDepositModal's Import FD PDF(s) tab) instead of
+        // failing it in the Value Research parser below.
+        if (
+          onFdPdfFiles &&
+          (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') &&
+          (await looksLikeFdAdvice(f))
+        ) {
+          fdPdfFiles.push(f);
+          continue;
+        }
         if (/\.csv$/i.test(f.name)) {
           const text = await f.text();
           // Zerodha Console "Equity Tradebook" — header-name gate FIRST (the
@@ -604,6 +625,8 @@ export default function HoldingsUpload({
     ].filter((n): n is string => n !== null && n !== '');
     if (names.length > 0) seedOwnerConfirmation(names);
     if (failures.length > 0) setError(failures.join(' · '));
+    // Divert any FD advice PDFs to the batch-import flow (parent-owned modal).
+    if (fdPdfFiles.length > 0) onFdPdfFiles?.(fdPdfFiles);
     setBusy(false);
     if (fileRef.current) fileRef.current.value = '';
   }
@@ -1240,13 +1263,14 @@ export default function HoldingsUpload({
         <p className="text-xs text-slate-400">
           Value Research Holdings Statement &amp; Transaction History (.xls), the
           Protean CRA NPS Transaction Statement (.csv), a Zerodha Console Equity
-          Tradebook export (.csv), or a Groww Mutual Fund Transactions export
-          (.xlsx)
+          Tradebook export (.csv), a Groww Mutual Fund Transactions export
+          (.xlsx), or a bank FD Advice PDF (.pdf) — FD files open the Fixed
+          Deposit batch import
         </p>
         <input
           ref={fileRef}
           type="file"
-          accept=".xls,.xlsx,.csv"
+          accept=".xls,.xlsx,.csv,.pdf"
           multiple
           className="sr-only"
           onChange={(e) => {

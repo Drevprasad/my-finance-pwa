@@ -87,6 +87,7 @@ export interface PortfolioSectionHandle {
 export default function PortfolioSection({
   ref,
   onSyncChange,
+  onFdPdfFiles,
 }: {
   /** Handle for the top toolbar (reload + "+ Add"), wired in the page. */
   ref?: Ref<PortfolioSectionHandle>;
@@ -95,6 +96,9 @@ export default function PortfolioSection({
    *  the Holdings / History pills. Fired from an effect whenever a reported
    *  value changes; the page stores them in state. */
   onSyncChange?: (info: PortfolioSyncInfo) => void;
+  /** Diverted FD advice PDFs from the hidden "+ Add" upload — the page
+   *  smart-routes them into FixedDepositsPanel's add modal. */
+  onFdPdfFiles?: (files: File[]) => void;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -393,6 +397,7 @@ export default function PortfolioSection({
             externalTargetOwner={uploadTarget}
             onExternalClose={closeUpload}
             onImportSuccess={handleImportSuccess}
+            onFdPdfFiles={onFdPdfFiles}
             onSaved={() => {
               void loadAll();
             }}
