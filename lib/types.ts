@@ -77,8 +77,9 @@ export interface NetWorthPoint {
   liquid_minor: number;      // bank + cash + wallet assets
   fd_minor: number;          // fixed-deposit assets
   investments_minor: number; // investment assets, cost basis (can be negative)
+  other_minor: number;       // other-subtype assets (can be negative)
   liabilities_minor: number; // positive owed on liability accounts (>= 0)
-  net_worth_minor: number;   // liquid + fd + investments - liabilities
+  net_worth_minor: number;   // liquid + fd + investments + other - liabilities
 }
 export interface NetWorthTrajectory {
   months: NetWorthPoint[];   // chronological; leading all-zero months already trimmed

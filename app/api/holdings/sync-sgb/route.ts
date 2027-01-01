@@ -6,16 +6,23 @@
  * SGB LTP/prev-close from a Chrome instance exposing CDP on port 9222) and
  * reports its stdout/stderr back to the SGBs tab.
  *
- * Hard guard: refuses to run unless NODE_ENV === 'development' — Chrome CDP is
- * not available on Vercel, so production deployments get a 403 and use the
- * manual PATCH /api/holdings/sgb-price flow instead.
+ * Hard guards:
+ *  - refuses to run unless NODE_ENV === 'development' — Chrome CDP is
+ *    not available on Vercel, so production deployments get a 403 and use the
+ *    manual PATCH /api/holdings/sgb-price flow instead.
+ *  - Origin header must be a localhost/same-origin caller (CSRF guard for the
+ *    local scraper); a missing or foreign Origin gets a 403.
+ *  - caller must present a valid Supabase session JWT (`Authorization: Bearer`),
+ *    verified per-request via supabase.auth.getUser (same pattern as the
+ *    investments benchmark route).
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { NextResponse } from 'next/server';
+import { createClient } from '@supabase/supabase-js';
+import { NextResponse, type NextRequest } from 'next/server';
 
 export const runtime = 'nodejs';
 
@@ -46,7 +53,9 @@ function cdpHint(combined: string): string | null {
   return null;
 }
 
-export async function POST(): Promise<NextResponse> {
+const LOCALHOST_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+export async function POST(request: NextRequest): Promise<NextResponse> {
   if (process.env.NODE_ENV !== 'development') {
     return NextResponse.json(
       {
@@ -55,6 +64,41 @@ export async function POST(): Promise<NextResponse> {
       },
       { status: 403 },
     );
+  }
+
+  // Origin guard: only localhost/same-origin callers may drive the local scraper.
+  const origin = request.headers.get('origin');
+  if (origin === null) {
+    return NextResponse.json({ error: 'missing Origin header' }, { status: 403 });
+  }
+  let originHost: string;
+  try {
+    originHost = new URL(origin).hostname;
+  } catch {
+    return NextResponse.json({ error: 'invalid Origin header' }, { status: 403 });
+  }
+  if (!LOCALHOST_HOSTNAMES.has(originHost)) {
+    return NextResponse.json({ error: 'Origin is not a localhost caller' }, { status: 403 });
+  }
+
+  // Auth guard: verified Supabase session required (same pattern as the benchmark route).
+  const authHeader = request.headers.get('authorization') ?? '';
+  if (!authHeader.toLowerCase().startsWith('bearer ')) {
+    return NextResponse.json({ error: 'missing bearer token' }, { status: 401 });
+  }
+  const jwt = authHeader.slice(7).trim();
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!supabaseUrl || !anonKey) {
+    return NextResponse.json({ error: 'supabase env missing' }, { status: 500 });
+  }
+  const sb = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: `Bearer ${jwt}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: authData, error: authError } = await sb.auth.getUser(jwt);
+  if (authError || !authData.user) {
+    return NextResponse.json({ error: 'invalid session' }, { status: 401 });
   }
 
   const pythonBin =

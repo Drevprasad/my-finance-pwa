@@ -17,9 +17,10 @@
  * matters for NIFTYBEES.NS), falling back to `indicators.quote[0].close`.
  *
  * A 6-hour module-level in-memory cache keyed `${symbol}|${from}` keeps reloads
- * and `?owner=` switches from re-hitting Yahoo; the response also carries
- * `Cache-Control: private, max-age=3600`. One failing symbol never 500s the
- * request: it is returned in `series[symbol].error` alongside partial series.
+ * and `?owner=` switches from re-hitting Yahoo — error results are NOT cached,
+ * so a transient Yahoo failure retries on the next request; the response also
+ * carries `Cache-Control: private, max-age=3600`. One failing symbol never 500s
+ * the request: it is returned in `series[symbol].error` alongside partial series.
  */
 import { createClient } from '@supabase/supabase-js';
 import { NextResponse, type NextRequest } from 'next/server';
@@ -182,7 +183,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const fetched = await mapLimit(stale, 3, (symbol) => fetchBenchmarkSeries(symbol, from));
     for (const s of fetched) {
       series[s.symbol] = s;
-      seriesCache.set(`${s.symbol}|${from}`, { at: now, series: s });
+      // Never cache error responses: a transient failure must not stick for the
+      // full 6h TTL.
+      if (s.error === undefined) {
+        seriesCache.set(`${s.symbol}|${from}`, { at: now, series: s });
+      }
     }
   }
 

@@ -12,6 +12,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<'checking' | 'in' | 'out'>('checking');
   const [userId, setUserId] = useState<string | null>(null);
   const [uiMode, setUiMode] = useState<UiMode>('full');
+  const [modeResolved, setModeResolved] = useState(false);
 
   useEffect(() => {
     const db = getSupabase();
@@ -35,6 +36,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
       } else {
         setUserId(null);
         setUiMode('full');
+        setModeResolved(false);
         setStatus('out');
       }
     });
@@ -64,10 +66,12 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
         if (!alive) return;
         if (error) {
           console.warn('user_profiles lookup:', error.message);
+          setModeResolved(true);
           return;
         }
         const mode = (data?.[0]?.ui_mode as UiMode) ?? 'full';
         setUiMode(mode);
+        setModeResolved(true);
         if (mode === 'lite' && !pathname.startsWith('/lite')) router.replace('/lite');
       });
 
@@ -76,13 +80,15 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
     };
   }, [status, userId, pathname, router]);
 
+  // Wait for the user_profiles lookup to finish (modeResolved) before seeding,
+  // so lite users never receive full-mode defaults; only run for uiMode 'full'.
   useEffect(() => {
-    if (status !== 'in') return;
-    if (uiMode === 'lite') return; // lite users skip full-mode defaults
+    if (status !== 'in' || !modeResolved) return;
+    if (uiMode !== 'full') return; // lite users skip full-mode defaults
     void getSupabase().rpc('ensure_defaults').then(({ error }) => {
       if (error) console.warn('ensure_defaults:', error.message);
     });
-  }, [status, uiMode]);
+  }, [status, uiMode, modeResolved]);
 
   if (isPublic) return <>{children}</>;
 
