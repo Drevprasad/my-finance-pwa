@@ -16,6 +16,8 @@ import {
   importZerodhaTradebook,
   type ZerodhaLedgerForOwner,
 } from '@/lib/investments/zerodhaImport';
+import { importZerodhaMfOrders } from '@/lib/investments/zerodhaMfImport';
+import { parseZerodhaXlsxWorkbook } from '@/lib/investments/zerodhaXlsxTradebookParser';
 import {
   classifyGrowwRows,
   isGrowwMfWorkbook,
@@ -179,9 +181,15 @@ interface GrowwEntry {
   parsed: GrowwMfStatement;
 }
 
-/** One parsed Zerodha Equity Tradebook .csv entry (no owner hint in the file). */
+/**
+ * One parsed Zerodha Tradebook entry (.csv EQ or .xlsx "Mutual Funds" /
+ * "Equity" sheet; no owner hint in the file). `kind` picks the save path:
+ * 'mf' → importZerodhaMfOrders (asset_class 'mf', ISIN key, fractional
+ * units), 'eq' → importZerodhaTradebook (unchanged stock semantics).
+ */
 interface ZerodhaEntry {
   fileName: string;
+  kind: 'mf' | 'eq';
   parsed: ZerodhaTradebookParseResult;
 }
 
@@ -576,7 +584,11 @@ export default function HoldingsUpload({
           // Zerodha Console "Equity Tradebook" — header-name gate FIRST (the
           // tradebook has no PRAN, so it must not fall through to the NPS check).
           if (hasZerodhaTradebookHeader(text)) {
-            zerodhaEntries.push({ fileName: f.name, parsed: parseZerodhaTradebookCsvText(text) });
+            zerodhaEntries.push({
+              fileName: f.name,
+              kind: 'eq',
+              parsed: parseZerodhaTradebookCsvText(text),
+            });
             continue;
           }
           // Protean/NSDL CRA "NPS Transaction Statement".
@@ -588,10 +600,29 @@ export default function HoldingsUpload({
         }
         if (/\.(xls|xlsx)$/i.test(f.name)) {
           // Groww MF export — sniff BEFORE falling back to Value Research.
+          // cellDates: true so Zerodha tradebook date cells arrive as Date
+          // objects (the Groww sniff below is unaffected — Groww dates are
+          // text cells; parseVrFile re-reads the file with its own options).
           const XLSX = await import('xlsx');
-          const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+          const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', cellDates: true });
           if (isGrowwMfWorkbook(wb)) {
             growwEntries.push(parseGrowwProvisional(wb, f, knownOwners, externalTargetOwner ?? null));
+            continue;
+          }
+          // Zerodha Console .xlsx Tradebook ("Mutual Funds" / "Equity"
+          // sheets, header ~row 15 from any column, blank column A) — sniff
+          // BEFORE the Value Research fallback. MF sheets parse natively
+          // (fractional units, ISIN keys); Equity sheets are re-emitted as
+          // CSV text for the existing parseZerodhaTradebookCsvText.
+          const xlsxEntries = parseZerodhaXlsxWorkbook(wb);
+          if (xlsxEntries.length > 0) {
+            for (const e of xlsxEntries) {
+              zerodhaEntries.push({
+                fileName: `${f.name} · ${e.sheetName}`,
+                kind: e.kind,
+                parsed: e.parsed,
+              });
+            }
             continue;
           }
         }
@@ -681,6 +712,7 @@ export default function HoldingsUpload({
       let zDupSkipped = 0;
       let zHoldingsNew = 0;
       let zHoldingsRecomputed = 0;
+      let zMfHoldingsSynced = 0;
       const zerodhaWarningsOut: string[] = [];
       for (const entry of npsList) {
         const sum = await importNpsStatement(db, entry.parsed, owner);
@@ -808,6 +840,22 @@ export default function HoldingsUpload({
         });
         zDupSkipped += entry.parsed.orders.length - selected.length;
         if (selected.length === 0) continue;
+        if (entry.kind === 'mf') {
+          // MF: asset_class 'mf', ISIN instrument_key, fractional units;
+          // holdings follow the Groww pattern (syncTouchedMfHoldings).
+          const sum = await importZerodhaMfOrders(
+            db,
+            userId,
+            owner,
+            selected,
+            ledger.holdingKeys,
+            entry.fileName,
+          );
+          zSaved += sum.txnsInserted;
+          zMfHoldingsSynced += sum.holdingsSynced;
+          zerodhaWarningsOut.push(...sum.warnings);
+          continue;
+        }
         const sum = await importZerodhaTradebook(
           db,
           userId,
@@ -843,7 +891,9 @@ export default function HoldingsUpload({
         parts.push(
           `Zerodha: ${zSaved} new orders, ${zDupSkipped} duplicates skipped${
             zHoldingsNew > 0 ? `, ${zHoldingsNew} new holdings` : ''
-          }${zHoldingsRecomputed > 0 ? `, ${zHoldingsRecomputed} holdings recomputed` : ''}`,
+          }${zHoldingsRecomputed > 0 ? `, ${zHoldingsRecomputed} holdings recomputed` : ''}${
+            zMfHoldingsSynced > 0 ? `, ${zMfHoldingsSynced} MF holdings synced` : ''
+          }`,
         );
       }
       const fileCount =
@@ -1262,10 +1312,10 @@ export default function HoldingsUpload({
         </button>
         <p className="text-xs text-slate-400">
           Value Research Holdings Statement &amp; Transaction History (.xls), the
-          Protean CRA NPS Transaction Statement (.csv), a Zerodha Console Equity
-          Tradebook export (.csv), a Groww Mutual Fund Transactions export
-          (.xlsx), or a bank FD Advice PDF (.pdf) — FD files open the Fixed
-          Deposit batch import
+          Protean CRA NPS Transaction Statement (.csv), Zerodha Console Tradebook
+          exports (Equity .csv, or Mutual Funds / Equity .xlsx), a Groww Mutual
+          Fund Transactions export (.xlsx), or a bank FD Advice PDF (.pdf) — FD
+          files open the Fixed Deposit batch import
         </p>
         <input
           ref={fileRef}
@@ -1615,7 +1665,7 @@ export default function HoldingsUpload({
                       className={`h-2 w-2 shrink-0 rounded-full ${fresh > 0 ? 'bg-emerald-400' : 'bg-slate-400'}`}
                     />
                     <span className="min-w-0 flex-1">
-                      {`Zerodha Equity Tradebook — ${labelOf(confirmedOwner)} · ${entry.parsed.orders.length} orders · ${entry.fileName} · ${fresh} new · ${dups} already in ledger${
+                      {`${entry.kind === 'mf' ? 'Zerodha Mutual Fund Tradebook' : 'Zerodha Equity Tradebook'} — ${labelOf(confirmedOwner)} · ${entry.parsed.orders.length} orders · ${entry.fileName} · ${fresh} new · ${dups} already in ledger${
                         entry.parsed.stats.partialFillOrders > 0
                           ? ` · ${entry.parsed.stats.partialFillOrders} partial fills consolidated`
                           : ''
@@ -2063,7 +2113,7 @@ function ZerodhaPreview({
   return (
     <div className="surface-panel rounded-2xl p-4">
       <div className="mb-3">
-        <h3 className="text-sm font-semibold text-gray-100">Zerodha Equity Tradebook details</h3>
+        <h3 className="text-sm font-semibold text-gray-100">Zerodha Tradebook details</h3>
         <p className="text-xs text-gray-500">
           {fileName} · Importing into {ownerLabel} · {rows.length} orders
         </p>
@@ -2082,7 +2132,7 @@ function ZerodhaPreview({
         {inFileDuplicates > 0 ? ` · dropped ${inFileDuplicates} in-file duplicate trade row(s)` : ''}
       </p>
       <p className="mb-3 text-xs text-slate-500">
-        Brokerage/STT not in tradebook CSV — gross value imported. Duplicates start unchecked;
+        Brokerage/STT not in the tradebook — gross value imported. Duplicates start unchecked;
         tick one only if you genuinely placed two identical same-day orders at different brokers.
       </p>
 
