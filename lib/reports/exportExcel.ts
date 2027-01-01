@@ -50,9 +50,19 @@ function summarySheet(XLSX: XlsxModule, model: ReportModel) {
   // Owner decision 5: no previous data (or a failed call) = BLANK cells, never zero.
   const prev = model.prevSummary;
   const hasPrev = prev != null && (prev.income_minor !== 0 || prev.expense_minor !== 0);
+  const prevNet = prev ? prev.income_minor - prev.expense_minor : null;
+  // Savings rates as REAL ratios (Excel number format '0.0%' — same 47.5%
+  // rendering as the PDF). Blank when income/denominator is 0 or no prev period.
+  const rate = income > 0 ? net / income : null;
+  const prevRate = hasPrev && prev!.income_minor > 0 && prevNet != null
+    ? prevNet / prev!.income_minor
+    : null;
   const aoa: Row[] = [
     ['My Finance — Money Report'],
     ['Period', model.periodText],
+    ...(model.prevSpan
+      ? [['Compared with', `${model.prevSpan.from} to ${model.prevSpan.to}`] as Row]
+      : []),
     ['Accounts', model.accountFilterNames.length ? model.accountFilterNames.join(', ') : 'All accounts'],
     ['Categories', model.categoryFilterNames.length ? model.categoryFilterNames.join(', ') : 'All categories'],
     ['Generated', isoToDate(model.today)],
@@ -60,13 +70,22 @@ function summarySheet(XLSX: XlsxModule, model: ReportModel) {
     ['Metric', 'Amount (₹)', 'Previous period (₹)'],
     ['Income', rupees(income), hasPrev ? rupees(prev!.income_minor) : ''],
     ['Expenses', rupees(expense), hasPrev ? rupees(prev!.expense_minor) : ''],
-    ['Net cash flow', rupees(net), hasPrev ? rupees(prev!.income_minor - prev!.expense_minor) : ''],
-    ['Savings rate', income > 0 ? `${Math.round((net / income) * 100)}%` : '—', ''],
+    ['Net cash flow', rupees(net), hasPrev ? rupees(prevNet ?? 0) : ''],
+    ['Savings rate', '', ''],
     [],
     ['Transactions listed', model.transactions.length],
     ['Transfers (listed, never counted as income or expense)', model.transferCount],
   ];
-  return makeSheet(XLSX, aoa, [46, 16, 22]);
+  const ws = makeSheet(XLSX, aoa, [46, 16, 22]);
+  // Overwrite the Savings-rate placeholders with numeric ratio cells so Excel
+  // formats them as 47.5% (text '%'-strings would not be numbers).
+  const rateRow = aoa.findIndex(row => row[0] === 'Savings rate');
+  if (rateRow >= 0) {
+    for (const [c, v] of [[1, rate], [2, prevRate]] as const) {
+      if (v != null) ws[XLSX.utils.encode_cell({ r: rateRow, c })] = { t: 'n', v, z: '0.0%' };
+    }
+  }
+  return ws;
 }
 
 function categoriesSheet(XLSX: XlsxModule, model: ReportModel) {

@@ -6,6 +6,7 @@ import EditTxnModal from '@/components/EditTxnModal';
 import ReportFilters, { FilterChips } from '@/components/ReportFilters';
 import CashflowCombo from '@/components/reports/CashflowCombo';
 import PeriodKpiRow from '@/components/reports/PeriodKpiRow';
+import ReportPrintView from '@/components/reports/ReportPrintView';
 import SnapshotStrip from '@/components/reports/SnapshotStrip';
 import SpendingBreakdown, { UNCAT_CATEGORY_ID, type ListFocus } from '@/components/reports/SpendingBreakdown';
 import SpendingPace from '@/components/reports/SpendingPace';
@@ -18,7 +19,7 @@ import {
   EMPTY_FILTERS, activeFilterCount, filterLabel, idsOrNull, rangesToPayload, spanOf, toggleId,
   type RangePayload, type ReportFilterState,
 } from '@/lib/reportFilters';
-import { buildReportModel } from '@/lib/reports/buildReport';
+import { buildReportModel, type ReportModel } from '@/lib/reports/buildReport';
 import { exportReportExcel } from '@/lib/reports/exportExcel';
 import { supabase } from '@/lib/supabase';
 import type {
@@ -142,6 +143,8 @@ export default function Reports() {
   const [err, setErr] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  // Phase E2: mounted only between "Export PDF" and afterprint.
+  const [printModel, setPrintModel] = useState<ReportModel | null>(null);
 
   // Account / category filters (applied in SQL)
   const [filters, setFilters] = useState<ReportFilterState>(EMPTY_FILTERS);
@@ -547,6 +550,26 @@ export default function Reports() {
     await load();
   };
 
+  // While the print view is mounted, temporarily retitle the tab so the
+  // browser's "Save as PDF" suggests the same stem as the Excel export
+  // (money-report_<from>_<to>, or money-report_all — exportExcel decision 6).
+  useEffect(() => {
+    if (!printModel) return;
+    const prevTitle = document.title;
+    document.title = printModel.span
+      ? `money-report_${printModel.span.from}_${printModel.span.to}`
+      : 'money-report_all';
+    const afterPrint = () => {
+      document.title = prevTitle;
+      setPrintModel(null);
+    };
+    window.addEventListener('afterprint', afterPrint);
+    return () => {
+      window.removeEventListener('afterprint', afterPrint);
+      document.title = prevTitle;
+    };
+  }, [printModel]);
+
   if (!today || nowYear === null || pickerYear === null) {
     return (
       <AppShell wide contentWidth="max-w-[1440px] 2xl:max-w-[1920px]" title="Reports & Trends" subtitle="Loading…">
@@ -623,12 +646,45 @@ export default function Reports() {
     }
   };
 
+  // PDF export (Phase E2): build the SAME model as Excel (fail-closed — any
+  // fetch error or safety-cap hit shows the banner and opens NO dialog), mount
+  // the print view, wait for it to commit AND paint, then open the browser
+  // print dialog. afterprint (see effect below) restores the title and
+  // unmounts the print view.
+  const handleExportPdf = async () => {
+    if (exporting || !today) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      const model = await buildReportModel({
+        ranges: payload,
+        prevRanges: prevInfo,
+        accountIds: filters.accountIds,
+        categoryIds: filters.categoryIds,
+        today,
+        accounts,
+        categories,
+        periodText,
+      });
+      setPrintModel(model);
+      await new Promise<void>(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      window.print();
+    } catch (e) {
+      setPrintModel(null);
+      setExportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <AppShell wide contentWidth="max-w-[1440px] 2xl:max-w-[1920px]" title="Reports & Trends" subtitle={filterText ? `${label} · ${filterText}` : label}>
-      {err ? <div className="mb-4"><Banner kind="error">{err}</Banner></div> : null}
-      {exportError ? <div className="mb-4"><Banner kind="error">Excel export failed: {exportError}</Banner></div> : null}
+      {err ? <div className="mb-4 print:hidden"><Banner kind="error">{err}</Banner></div> : null}
+      {exportError ? <div className="mb-4 print:hidden"><Banner kind="error">Export failed: {exportError}</Banner></div> : null}
 
-      <div className="flex flex-col gap-4 sm:gap-6">
+      <div className="flex flex-col gap-4 sm:gap-6 print:hidden">
         {/* As-of-today snapshot: balances + runway, independent of period/filters. */}
         <SnapshotStrip />
 
@@ -650,6 +706,12 @@ export default function Reports() {
                     title="Download an Excel workbook of this report (investments excluded)"
                     className="min-h-10 shrink-0 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-3 text-xs font-semibold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50">
               {exporting ? 'Exporting…' : 'Export Excel'}
+            </button>
+            <button type="button" onClick={() => { void handleExportPdf(); }}
+                    disabled={exporting || isLoading}
+                    title="Open a print-ready PDF view of this report (investments excluded)"
+                    className="min-h-10 shrink-0 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-3 text-xs font-semibold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50">
+              {exporting ? 'Exporting…' : 'Export PDF'}
             </button>
             {periodChips.length || isFiltered ? (
               <button type="button"
@@ -824,7 +886,7 @@ export default function Reports() {
             slides in past scrollY > 220 and out below 180. The in-flow 3-row block
             above never changes height, so the page cannot shift/flicker. */}
         <div aria-hidden={!compactHeader} inert={!compactHeader}
-             className={`hidden md:block fixed left-56 right-0 top-[77px] z-20 border-b border-slate-800/80 bg-gray-950/95 backdrop-blur transition-all duration-150 ${
+             className={`hidden md:block fixed left-56 right-0 top-[77px] z-20 border-b border-slate-800/80 bg-gray-950/95 backdrop-blur transition-all duration-150 print:hidden ${
                compactHeader ? 'opacity-100 translate-y-0 pointer-events-auto'
                              : 'opacity-0 -translate-y-2 pointer-events-none'
              }`}>
@@ -839,6 +901,12 @@ export default function Reports() {
                         title="Download an Excel workbook of this report (investments excluded)"
                         className="shrink-0 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs font-semibold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50">
                   {exporting ? 'Exporting…' : 'Export Excel'}
+                </button>
+                <button type="button" onClick={() => { void handleExportPdf(); }}
+                        disabled={exporting || isLoading}
+                        title="Open a print-ready PDF view of this report (investments excluded)"
+                        className="shrink-0 cursor-pointer rounded-lg border border-gray-700 bg-gray-900 px-2.5 py-1 text-xs font-semibold text-gray-300 hover:text-white focus:outline-none focus:ring-2 focus:ring-blue-400/60 disabled:cursor-not-allowed disabled:opacity-50">
+                  {exporting ? 'Exporting…' : 'Export PDF'}
                 </button>
                 <button type="button" onClick={() => setPanelOpen(o => !o)} aria-expanded={panelOpen}
                         className={`shrink-0 cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
@@ -1142,6 +1210,9 @@ export default function Reports() {
         onClose={() => setEditingTxn(null)}
         onSaved={async () => { await load(); }}
       />
+      {/* Phase E2: print-only report view — `hidden print:block` inside, so it
+          never appears on screen; the screen UI above is `print:hidden`. */}
+      {printModel ? <ReportPrintView model={printModel} /> : null}
     </AppShell>
   );
 }

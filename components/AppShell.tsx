@@ -83,7 +83,7 @@ export default function AppShell({
 
   if (wide) {
     return (
-      <div className="min-h-dvh bg-gray-900 text-gray-100" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+      <div className="min-h-dvh bg-gray-900 text-gray-100 print:bg-white" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
         {/* Fixed left sidebar — replaces the top-bar nav on owner pages. */}
         <aside className="fixed inset-y-0 left-0 z-30 hidden w-56 flex-col border-r border-slate-800/80 bg-gray-950 md:flex print:hidden">
           <div className="px-5 pb-4 pt-5">

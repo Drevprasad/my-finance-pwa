@@ -87,6 +87,16 @@ textarea {
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* Print (Phase E2 PDF export) — A4 portrait, forced light. The app chrome
+   (AppShell sidebar/header/bottom nav) and the on-screen Reports UI carry
+   `print:hidden`; ReportPrintView (`hidden print:block`) is the only output.
+   print-color-adjust: exact so category bars and subtle fills survive the PDF. */
+@media print {
+  @page { size: A4; margin: 12mm; }
+  html, body { background: #ffffff !important; color: #0f172a !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
 /* Light theme for the lite dashboard only */
 body:has(.lite-light) { background: #f8fafc; }
 .lite-light {

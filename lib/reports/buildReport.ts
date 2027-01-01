@@ -91,12 +91,17 @@ export interface CatMonthRow {
 export interface ReportModel {
   ranges: RangePayload[];
   span: RangePayload | null;
+  /** Previous-period window span (null = no fair comparison) — header metadata. */
+  prevSpan: RangePayload | null;
   /** True when the selection leaves a gap: balances span first start → last end. */
   nonContiguous: boolean;
   today: string;
   summary: DashboardSummary;
   /** Null when no comparison window exists or its call failed — render blank, never zero. */
   prevSummary: DashboardSummary | null;
+  /** Prev-period expense minor keyed by category name (Phase E2 print view).
+   *  Null when no fair comparison exists — render blank, never zero. */
+  prevExpenseByCategory: Record<string, number> | null;
   analytics: ReportsAnalytics;
   transactions: ExportTransaction[];
   catMonth: { months: string[]; rows: CatMonthRow[] };
@@ -331,13 +336,27 @@ export async function buildReportModel(input: BuildReportInput): Promise<ReportM
     };
   });
 
+  // 6. Prev-period expense per category name — the same `dashboard_summary`
+  //    overload already returns by_category for the previous window, so no
+  //    extra RPC or SQL. Kept UNFILTERED (dashboard_summary already drops
+  //    zero-sum rows via `having <> 0`, but refunds can net negative) so the
+  //    print view's Vs-prev column sums exactly to the total difference.
+  //    Null when prevSummary is absent (blank cells).
+  const prevExpenseByCategory: Record<string, number> | null = prevSummary
+    ? Object.fromEntries(
+        (prevSummary.by_category ?? []).map(c => [c.name, c.amount_minor] as const),
+      )
+    : null;
+
   return {
     ranges,
     span,
+    prevSpan: prevRanges ? spanOf(prevRanges) : null,
     nonContiguous: ranges.length > 1 && !isContiguous(ranges),
     today,
     summary,
     prevSummary,
+    prevExpenseByCategory,
     analytics,
     transactions,
     catMonth: { months, rows: catMonthRows },
