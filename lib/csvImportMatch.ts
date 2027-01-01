@@ -11,9 +11,12 @@ import {
   type StagedRow,
 } from '@/lib/csvImportTypes';
 
-/** A Transfer row still needs a counterpart the user has explicitly confirmed. */
+/** A Transfer row still needs a counterpart the user has explicitly confirmed.
+ *  Card-payment rows are no longer exempt: when the counterpart is
+ *  ambiguous (0 or 2+ candidate accounts) _transferChosen stays false and
+ *  the user must pick, like any other transfer. */
 export const transferNeedsCounterpart = (r: StagedRow): boolean =>
-  r.kind === 'transfer' && !r.is_card_payment && !r._transferChosen;
+  r.kind === 'transfer' && !r._transferChosen;
 
 /** Group key shared by the Unique Merchants memo and group-wide edits. */
 export const groupKeyOf = (r: StagedRow): string => {

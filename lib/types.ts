@@ -51,8 +51,19 @@ export interface ReportsAnalytics {
   top_payees: TopPayee[];
 }
 export interface ImportFailure { row: number; reason: string }
+/** One row the server skipped during import_statement (audit Batch 2 —
+ *  additive; older RPC responses simply omit skipped_detail). */
+export interface ImportSkippedRow {
+  row: number;
+  date: string;
+  amount_minor: number;
+  narration: string;
+  reason: 'duplicate' | 'mirrored_transfer';
+  matched_txn_id?: number | null;
+}
 export interface ImportResult {
   batch_id: number | null; inserted: number; skipped: number; failed: ImportFailure[];
+  skipped_detail?: ImportSkippedRow[];
 }
 export interface CanonicalRow {
   txn_date: string; amount_minor: number; narration: string;

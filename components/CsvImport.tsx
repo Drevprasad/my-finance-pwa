@@ -359,19 +359,27 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
           return upperNarr.includes(term) || (Boolean(upperKey) && upperKey.includes(term));
         });
 
+        // ICICI card-payment rows are transfers by design. The counterpart
+        // is auto-confirmed only when unambiguous (exactly one candidate);
+        // with 0 or 2+ candidates the user must pick, like any other
+        // transfer (audit fix #1b).
+        const cardCounterpartUnambiguous =
+          r.is_card_payment && transferCandidates.length === 1 && defaultTransferAcc != null;
+
         const kind: 'expense' | 'income' | 'transfer' = isBrokerageTransfer
           ? 'transfer'
-          : r.kind === 'transfer' && defaultTransferAcc
+          : r.is_card_payment
             ? 'transfer'
-            : r.amount_minor < 0
-              ? 'expense'
-              : 'income';
+            : r.kind === 'transfer' && defaultTransferAcc
+              ? 'transfer'
+              : r.amount_minor < 0
+                ? 'expense'
+                : 'income';
 
         const targetTransferAcc = isBrokerage
           ? brokerAcc
           : (r.transfer_account_id ??
-            // ICICI card-payment rows are transfers by design — keep their default.
-            (r.is_card_payment ? defaultTransferAcc : null));
+            (cardCounterpartUnambiguous ? defaultTransferAcc : null));
 
         const hintedCatId =
           kind === 'transfer'
@@ -400,9 +408,11 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
               ? null
               : (matchedRule?.category_id ?? r.category_id ?? hintedCatId ?? defaultCat),
           transfer_account_id: kind === 'transfer' ? targetTransferAcc : null,
-          // A counterpart restored from a saved override counts as a real choice.
+          // A counterpart restored from a saved override counts as a real choice;
+          // so does an unambiguous card-payment default.
           _transferChosen:
             isBrokerageTransfer ||
+            cardCounterpartUnambiguous ||
             (overrideTransferAcc != null && !isStaleBrokerOverride),
           // Re-apply the user's persisted per-row edits on top of auto-matching.
           ...effOverride,
@@ -1489,6 +1499,39 @@ export default function CsvImport({ onImported }: { onImported?: () => void }) {
                 Skipped active duplicates: {result.skipped}
                 {result.failed.length > 0 ? ` · Rejected: ${result.failed.length}` : ''}
               </p>
+              {result.skipped_detail && result.skipped_detail.length > 0 ? (
+                <details className="mt-2 rounded-lg border border-gray-700/60 bg-gray-900/50 text-xs">
+                  <summary className="cursor-pointer px-3 py-1.5 text-gray-300 hover:text-white">
+                    View skipped rows ({result.skipped_detail.length})
+                  </summary>
+                  <ul className="max-h-48 space-y-1 overflow-y-auto px-3 pb-2">
+                    {result.skipped_detail.map((s, i) => (
+                      <li
+                        key={`${s.row}-${i}`}
+                        className="flex flex-wrap items-baseline gap-x-2 text-gray-400"
+                      >
+                        <span className="text-gray-500">Row {s.row}</span>
+                        <span className="font-mono">{s.date}</span>
+                        <span
+                          className={
+                            s.amount_minor < 0 ? 'text-rose-400' : 'text-emerald-400'
+                          }
+                        >
+                          {formatINRSigned(s.amount_minor)}
+                        </span>
+                        <span className="max-w-[240px] truncate" title={s.narration}>
+                          {s.narration}
+                        </span>
+                        <span className="text-gray-500">
+                          {s.reason === 'mirrored_transfer'
+                            ? 'Already booked from counterpart account'
+                            : 'Duplicate'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Link href="/" className={btn('primary', 'text-xs')}>
                   View on Dashboard →
