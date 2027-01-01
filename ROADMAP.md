@@ -59,14 +59,16 @@ Full pre-compact text: `docs/archive/ROADMAP-2026-12.md` (archived 2026-12-26). 
 - [x] Yahoo dividend auto-sync (preview/apply modal, VR dedupe) — `687590d` (2026-12-29)
 - [x] SGB sync headless Chromium fallback (retry when Chrome CDP unavailable) — `ce9a662`, merge `8f6ce03` (2026-12-29)
 - [x] Dividend summaries: family cards, tax FY card, transactions Dividends tab — `bdb90ea` (2026-12-29, owner-verified)
+- [x] Monthly Investing Discipline card — replaces the stacked-area chart (LIVE ALLOCATION footer removed, import repointed to `components/investments/WealthTrajectory.tsx`, old `components/reports/WealthTrajectory.tsx` deleted) — `c01ff06` (2026-12-26), follow-ups `716ef16` + `7d936f4` (2026-12-31)
+- [x] SGB update flow — `app/api/holdings/sync-sgb` + `app/api/holdings/sgb-price` routes, `SgbUpdateControls.tsx`, HoldingsBrowser wiring, `scripts/sync_sgb.py` — `3729751` (2026-12-25, merged to main; branch deleted). Note: `price_source` CHECK per schema files = `vr_snapshot/amfi/yahoo/npsnav` — `'manual'` NOT allowed; widening needs owner approval + a deployed-DB data check.
+- [x] MF true prev-session NAV fix — `livePrices.ts` `fetchMfApiLatestAndPrev` (mfapi.in prev NAV, roll-forward fallback), 4-decimal NAV rounding, NPS CSV date-safe import — `534cb1c` + `3729751` (2026-12-25, merged to main)
 
 ## Active / unverified — `[~] BUILT`, awaiting owner browser check
 
-1. **Monthly Investing Discipline card (/investments)** — NOT committed (working tree): NEW `components/investments/WealthTrajectory.tsx` (LIVE ALLOCATION footer removed), import repointed in `app/investments/page.tsx`, `components/reports/WealthTrajectory.tsx` deleted. Next: owner check (hero rate %, dual-axis chart, pills) → commit → [x].
-2. **SGB update flow** — committed `3729751` on `fix/mf-prev-close` (2026-12-25): `sync-sgb` + `sgb-price` API routes, `SgbUpdateControls.tsx`, HoldingsBrowser wiring, `scripts/sync_sgb.py`. Known: deployed `price_source` CHECK likely rejects `'manual'` (widening needs owner approval). Next: owner check /investments/holdings → SGBs tab → merge.
-3. **MF true prev-session NAV fix** — committed `534cb1c`+`3729751` on `fix/mf-prev-close` (unmerged): `livePrices.ts` (`fetchMfApiLatestAndPrev`: mfapi.in prev NAV, roll-forward fallback), 4-decimal NAV rounding, NPS CSV date-safe import; supersedes the "no mfapi.in source" note. Next: owner Refresh Prices check → merge.
-4. **Phase 7B-1b NPS .csv wiring** — committed in HEAD: `HoldingsUpload.tsx` (`accept=".xls,.xlsx,.csv"`, PRAN check, owner auto-match), `npsImport.ts`, `npsCsvParser.ts`. Next: owner uploads a CRA .csv → preview + summary.
-5. **Phase 5 Family Aggregation & Cash Isolation (5A+5B)** — committed in HEAD: `lib/investments/owners.ts`, owner-scoped FutureSimulator/WealthTrajectory, `?owner=` URL sync, `PendingSyncBridge.tsx`. Next: owner check /investments pages.
+1. **Phase 7B-1b NPS .csv wiring** — merged to main: `HoldingsUpload.tsx` (`accept=".xls,.xlsx,.csv"`, PRAN check, owner auto-match), `lib/investments/npsImport.ts`, `lib/investments/npsCsvParser.ts`. Next: owner uploads a CRA .csv → preview + summary.
+2. **Phase 5 Family Aggregation & Cash Isolation (5A+5B)** — merged to main: `lib/investments/owners.ts`, owner-scoped FutureSimulator/WealthTrajectory, `?owner=` URL sync (the former `PendingSyncBridge.tsx` has since been merged into `PortfolioSummaryHero.tsx`). Next: owner check /investments pages.
+
+(2027-01-02 reconciliation: former items 1–3 — Monthly Investing Discipline card, SGB update flow, MF true prev-session NAV fix — verified committed + merged to main and moved to Done above; no item claims uncommitted WIP.)
 
 ## Backlog / Deferred
 
