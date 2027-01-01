@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { formatINR, formatINRCompact, formatINRSigned } from '@/lib/money';
 import { shortDate } from '@/components/investments/HoldingsDetailTable';
 import {
+  classifyAsset,
   computeAssetMix,
   computeDayChange,
   computePassiveIncome12M,
@@ -46,6 +48,9 @@ const SEGMENT_COLOR: Record<VrAssetClass, string> = {
   sgb: 'bg-amber-400',
   nps: 'bg-indigo-500',
 };
+
+/** Fixed Deposits segment colour — rose, distinct from the emerald MF ramp. */
+const FD_SEGMENT_COLOR = 'bg-rose-400';
 
 /** True Mix segment colours — DailyPulseStrip's exact ramp, no new hex. */
 const MIX_COLOR: Record<'Equity' | 'Debt' | 'Gold', string> = {
@@ -269,6 +274,16 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   /** Allocation bar mode: "By Product" (MF/Stocks/SGB/NPS) or "True Mix" (Equity/Debt/Gold). */
   const [allocView, setAllocView] = useState<'product' | 'mix'>('product');
+  /** Slice key hovered/focused on the allocation bar — shared by bar + legend. */
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  /** Pinned True Mix bucket, stamped with owner+view so a stale pin can never
+   *  survive an owner switch or a view toggle (derive-on-read, no effect). */
+  const [pinnedMix, setPinnedMix] = useState<{ owner: string; view: 'product' | 'mix'; key: string } | null>(null);
+  const pinnedMixKey =
+    pinnedMix !== null && pinnedMix.owner === owner && pinnedMix.view === allocView
+      ? pinnedMix.key
+      : null;
+  const router = useRouter();
   const pendingReq = useRef(0);
   const scopeMapped = hasMappedBroker(owner);
 
@@ -450,7 +465,10 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
   const pooledTone = xirrTone(pooled.rate);
 
   // Allocation split of the LIVE market value (priced holdings only) across
-  // asset classes, for the slim stacked bar under the hero.
+  // asset classes, for the slim stacked bar under the hero. Active FDs join
+  // the denominator as a 5th "Fixed Deposits" segment (productSlices) so the
+  // bar + percentages reconcile with the Hero Current Value, which includes
+  // fdCurrentTotal.
   const allocSegments = [...CLASSES, 'nps' as VrAssetClass]
     .map((c) => {
       const mv = scopedHoldings
@@ -459,7 +477,7 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
       return { cls: c, mv };
     })
     .filter((s) => s.mv > 0);
-  const allocTotal = allocSegments.reduce((a, s) => a + s.mv, 0);
+  const allocTotal = allocSegments.reduce((a, s) => a + s.mv, 0) + fdCurrentTotal;
 
   // --- Daily Pulse metrics (merged from DailyPulseStrip — same pure helpers) ---
   const day = computeDayChange(scopedHoldings);
@@ -478,23 +496,174 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
 
   // The two allocation-bar modes share one slice shape; the toggle switches
   // which list feeds the bar + legend.
-  const productSlices: AllocSlice[] = allocSegments.map((s) => ({
-    key: s.cls,
-    label: CLASS_LABEL[s.cls],
-    color: SEGMENT_COLOR[s.cls],
-    mvMinor: s.mv,
-    pct: (s.mv / allocTotal) * 100,
-  }));
+  const productSlices: AllocSlice[] = [
+    ...allocSegments.map((s) => ({
+      key: s.cls,
+      label: CLASS_LABEL[s.cls],
+      color: SEGMENT_COLOR[s.cls],
+      mvMinor: s.mv,
+      pct: (s.mv / allocTotal) * 100,
+    })),
+    // 5th segment: active FDs (principal + accrued interest), hidden at 0.
+    ...(fdCurrentTotal > 0
+      ? [
+          {
+            key: 'fd',
+            label: 'Fixed Deposits',
+            color: FD_SEGMENT_COLOR,
+            mvMinor: fdCurrentTotal,
+            pct: (fdCurrentTotal / allocTotal) * 100,
+          },
+        ]
+      : []),
+  ];
+  // True Mix: FDs are 100% debt-like — fold fdCurrentTotal into the Debt
+  // bucket caller-side (computeAssetMix stays holdings-only for
+  // healthSignals) and renormalise percentages against the widened total so
+  // True Mix reconciles with Hero Current Value too.
+  const mixFdMinor = fdCurrentTotal > 0 ? fdCurrentTotal : 0;
+  const mixTotalWithFd = mix.totalMinor + mixFdMinor;
   const mixSlices: AllocSlice[] = mix.slices
-    .filter((s) => s.minor > 0)
-    .map((s) => ({
-      key: s.label,
-      label: s.label,
-      color: MIX_COLOR[s.label],
-      mvMinor: s.minor,
-      pct: s.pct,
-    }));
+    .map((s) => {
+      const minor = s.label === 'Debt' ? s.minor + mixFdMinor : s.minor;
+      return {
+        key: s.label,
+        label: s.label,
+        color: MIX_COLOR[s.label],
+        mvMinor: minor,
+        pct: mixTotalWithFd > 0 ? (minor / mixTotalWithFd) * 100 : 0,
+      };
+    })
+    .filter((s) => s.mvMinor > 0);
   const activeSlices = allocView === 'product' ? productSlices : mixSlices;
+
+  // --- Allocation bar interactivity (hover/focus highlight, deep links,
+  // True Mix breakdown) — scoped to this component, zero new deps. ---
+
+  // Per-class holdings count + unrealised P&L (priced rows only) for the
+  // tooltip; mirrors the pricedRows rule above. Plain derivation (not a hook)
+  // because this region sits after the `if (failed)` early return.
+  const classAllocStats = new Map<VrAssetClass, { count: number; pnlMinor: number | null }>();
+  for (const c of [...CLASSES, 'nps' as VrAssetClass]) {
+    const rows = scopedHoldings.filter((r) => r.asset_class === c);
+    let cost = 0;
+    let mv = 0;
+    let priced = 0;
+    for (const r of rows) {
+      const pm = pricedMarketMinor(r);
+      if (r.purchase_cost_minor !== null && pm !== null) {
+        cost += r.purchase_cost_minor;
+        mv += pm;
+        priced += 1;
+      }
+    }
+    classAllocStats.set(c, { count: rows.length, pnlMinor: priced > 0 ? mv - cost : null });
+  }
+
+  // True Mix breakdown contributors per bucket, grouped by asset class.
+  // Values use computeAssetMix's exact rule (units × price) so groups always
+  // sum to the bucket slice; FDs are added to Debt at render time.
+  const mixBreakdown: Record<'Equity' | 'Debt' | 'Gold', Map<string, number>> = {
+    Equity: new Map(),
+    Debt: new Map(),
+    Gold: new Map(),
+  };
+  for (const r of scopedHoldings) {
+    const value = r.units * (r.price_minor ?? 0);
+    if (value <= 0) continue;
+    const bucket = classifyAsset(r);
+    const label = CLASS_LABEL[r.asset_class] ?? r.asset_class;
+    mixBreakdown[bucket].set(label, (mixBreakdown[bucket].get(label) ?? 0) + value);
+  }
+
+  // Hover highlight is only meaningful while the key matches a visible slice
+  // (guards against a stale key after a view/owner switch).
+  const hoverActive = hoveredKey !== null && activeSlices.some((s) => s.key === hoveredKey);
+  const hoveredSlice = hoverActive ? activeSlices.find((s) => s.key === hoveredKey) : undefined;
+
+  // Tooltip anchor: centre of the hovered slice along the bar (pct-based, so
+  // no DOM measurement), clamped so the tooltip stays inside the card.
+  let tooltipLeftPct = 50;
+  if (hoveredSlice !== undefined) {
+    const before = activeSlices
+      .slice(0, activeSlices.indexOf(hoveredSlice))
+      .reduce((a, s) => a + s.pct, 0);
+    tooltipLeftPct = Math.min(Math.max(before + hoveredSlice.pct / 2, 16), 84);
+  }
+
+  // Tooltip detail line: holdings/FD count + P&L (By Product) / breakdown
+  // hint (True Mix), derived from data already in the component.
+  let tooltipDetail: string | null = null;
+  if (hoveredSlice !== undefined && allocView === 'product') {
+    if (hoveredSlice.key === 'fd') {
+      tooltipDetail = `${activeFds.length} FD${activeFds.length === 1 ? '' : 's'} · accrued ${formatINR(fdAccruedTotal)}`;
+    } else {
+      const st = classAllocStats.get(hoveredSlice.key as VrAssetClass);
+      if (st !== undefined) {
+        tooltipDetail = `${st.count} holding${st.count === 1 ? '' : 's'}${
+          st.pnlMinor !== null ? ` · P&L ${formatINRSigned(st.pnlMinor)}` : ''
+        }`;
+      }
+    }
+  }
+
+  // Pinned True Mix bucket breakdown rows (non-zero contributors, desc).
+  let mixBreakdownTitle: string | null = null;
+  let mixBreakdownRows: { label: string; minor: number; pct: number }[] = [];
+  if (
+    allocView === 'mix' &&
+    (pinnedMixKey === 'Equity' || pinnedMixKey === 'Debt' || pinnedMixKey === 'Gold')
+  ) {
+    const bucket = pinnedMixKey;
+    mixBreakdownTitle = `${bucket} breakdown`;
+    const rows: { label: string; minor: number }[] = [...mixBreakdown[bucket]].map(
+      ([label, minor]) => ({ label, minor }),
+    );
+    if (bucket === 'Debt' && mixFdMinor > 0) {
+      rows.push({ label: 'Fixed Deposits', minor: mixFdMinor });
+    }
+    rows.sort((a, b) => b.minor - a.minor);
+    const bucketTotal = rows.reduce((a, r) => a + r.minor, 0);
+    if (bucketTotal > 0) {
+      mixBreakdownRows = rows
+        .filter((r) => r.minor > 0)
+        .map((r) => ({ ...r, pct: (r.minor / bucketTotal) * 100 }));
+    } else {
+      mixBreakdownTitle = null;
+    }
+  }
+
+  // Shared hover/focus handlers for bar segments + legend buttons.
+  const sliceHoverHandlers = (key: string) => ({
+    onMouseEnter: () => setHoveredKey(key),
+    onMouseLeave: () => setHoveredKey((k) => (k === key ? null : k)),
+    onFocus: () => setHoveredKey(key),
+    onBlur: () => setHoveredKey((k) => (k === key ? null : k)),
+  });
+
+  const sliceAriaLabel = (s: AllocSlice): string =>
+    allocView === 'product'
+      ? `${s.label}: ${formatINR(s.mvMinor)}, ${s.pct.toFixed(1)}% of current value. Activate to view on the holdings page.`
+      : `${s.label}: ${formatINR(s.mvMinor)}, ${s.pct.toFixed(1)}% of the true mix. Activate for a breakdown.`;
+
+  const handleSliceClick = (key: string) => {
+    if (allocView === 'product') {
+      // Deep link into HoldingsBrowser: classes use ?asset= (AssetClassCards
+      // pattern; HoldingsBrowser validates stock/sgb/nps, anything else → mf),
+      // FDs use ?tab=fd (FdSummaryCard pattern). Owner param only for a
+      // specific owner (AssetClassCards ownerQuery pattern).
+      const target = key === 'fd' ? 'tab=fd' : `asset=${key}`;
+      const ownerQuery = owner === 'all' ? '' : `&owner=${encodeURIComponent(owner)}`;
+      router.push(`/investments/holdings?${target}${ownerQuery}`);
+      return;
+    }
+    // True Mix: toggle the inline breakdown pin.
+    setPinnedMix((prev) =>
+      prev !== null && prev.owner === owner && prev.view === 'mix' && prev.key === key
+        ? null
+        : { owner, view: 'mix', key },
+    );
+  };
 
   // Pending-sync figures (exact former PendingSyncBridge calculations):
   // strict priced market value (never a cost fallback) + signed pending sum.
@@ -616,7 +785,10 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
             <button
               type="button"
               aria-pressed={allocView === 'product'}
-              onClick={() => setAllocView('product')}
+              onClick={() => {
+                setAllocView('product');
+                setHoveredKey(null);
+              }}
               className={`min-h-8 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                 allocView === 'product' ? 'bg-slate-700/80 text-gray-100' : 'text-slate-400 hover:text-gray-200'
               }`}
@@ -626,7 +798,10 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
             <button
               type="button"
               aria-pressed={allocView === 'mix'}
-              onClick={() => setAllocView('mix')}
+              onClick={() => {
+                setAllocView('mix');
+                setHoveredKey(null);
+              }}
               className={`min-h-8 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-blue-400/60 ${
                 allocView === 'mix' ? 'bg-slate-700/80 text-gray-100' : 'text-slate-400 hover:text-gray-200'
               }`}
@@ -636,19 +811,89 @@ export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: 
           </div>
           {activeSlices.length > 0 ? (
             <>
-              <div className="mt-2 flex h-2 overflow-hidden rounded-full bg-slate-800" aria-hidden="true">
-                {activeSlices.map((s) => (
-                  <span key={s.key} className={s.color} style={{ width: `${s.pct}%` }} />
-                ))}
+              <div className="relative mt-2">
+                {hoveredSlice !== undefined ? (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute bottom-full z-10 mb-1.5 w-max max-w-[280px] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs shadow-lg"
+                    style={{ left: `${tooltipLeftPct}%` }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className={`h-2 w-2 shrink-0 rounded-full ${hoveredSlice.color}`} />
+                      <span className="font-semibold text-gray-100">{hoveredSlice.label}</span>
+                    </div>
+                    <p className="mt-0.5 tabular text-slate-300">
+                      {formatINR(hoveredSlice.mvMinor)} · {hoveredSlice.pct.toFixed(1)}%
+                    </p>
+                    {tooltipDetail !== null ? (
+                      <p className="mt-0.5 tabular text-slate-400">{tooltipDetail}</p>
+                    ) : null}
+                    <p className="mt-0.5 text-[10px] text-slate-500">
+                      {allocView === 'product' ? 'Click to view →' : 'Click for breakdown'}
+                    </p>
+                  </div>
+                ) : null}
+                <div className="flex h-2 overflow-hidden rounded-full bg-slate-800">
+                  {activeSlices.map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      aria-label={sliceAriaLabel(s)}
+                      onClick={() => handleSliceClick(s.key)}
+                      {...sliceHoverHandlers(s.key)}
+                      className={`h-full min-w-[6px] cursor-pointer transition-opacity focus:outline-none ${s.color} ${
+                        hoverActive && hoveredKey !== s.key ? 'opacity-35' : ''
+                      } ${hoveredKey === s.key ? 'brightness-110 ring-1 ring-inset ring-white/40' : ''}`}
+                      style={{ width: `${s.pct}%` }}
+                    />
+                  ))}
+                </div>
               </div>
-              <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular text-slate-400">
+              <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-1 text-xs tabular text-slate-400">
                 {activeSlices.map((s) => (
-                  <span key={s.key} className="inline-flex items-center gap-1.5">
+                  <button
+                    key={s.key}
+                    type="button"
+                    aria-label={sliceAriaLabel(s)}
+                    onClick={() => handleSliceClick(s.key)}
+                    {...sliceHoverHandlers(s.key)}
+                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded px-1 transition-opacity focus:outline-none ${
+                      hoverActive && hoveredKey !== s.key ? 'opacity-35' : 'hover:text-gray-200'
+                    }`}
+                  >
                     <span aria-hidden="true" className={`h-2 w-2 rounded-full ${s.color}`} />
                     {s.label} {s.pct.toFixed(1)}% · {formatINRCompact(s.mvMinor)}
-                  </span>
+                  </button>
                 ))}
               </div>
+              {allocView === 'mix' && pinnedMixKey !== null && mixBreakdownRows.length > 0 ? (
+                <div className="mt-2 rounded-lg border border-slate-800 bg-slate-900/60 px-2.5 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-300">{mixBreakdownTitle}</p>
+                    <button
+                      type="button"
+                      aria-label={`Dismiss ${mixBreakdownTitle}`}
+                      onClick={() => setPinnedMix(null)}
+                      className="min-h-7 cursor-pointer rounded px-1.5 text-xs text-slate-500 transition-colors hover:text-gray-200 focus:outline-none focus:ring-2 focus:ring-blue-400/60"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <ul className="mt-1 space-y-0.5">
+                    {mixBreakdownRows.map((r) => (
+                      <li
+                        key={r.label}
+                        className="flex items-baseline justify-between gap-3 text-xs tabular text-slate-400"
+                      >
+                        <span>{r.label}</span>
+                        <span className="text-right">
+                          {formatINR(r.minor)} · {r.pct.toFixed(1)}%
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>
