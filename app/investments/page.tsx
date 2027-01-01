@@ -50,6 +50,18 @@ function InvestmentsBody() {
   // header (client-side state there — no page-level wiring).
   const portfolioRef = useRef<PortfolioSectionHandle>(null);
 
+  // Bumped on every reload trigger (price refresh / dividend sync) so the
+  // self-fetching sections (PortfolioSummaryHero, AssetClassCards) re-fetch
+  // fresh investment_holdings rows immediately — they used to fetch once on
+  // mount only, leaving stale Current Value / 1D Change until a route change.
+  // PortfolioSection (FamilyAccountCards) reloads through its imperative
+  // handle instead.
+  const [pricesReloadKey, setPricesReloadKey] = useState(0);
+  const handleReload = useCallback(() => {
+    setPricesReloadKey((k) => k + 1);
+    portfolioRef.current?.reload();
+  }, []);
+
   // Freshness facts PortfolioSection reports up (onSyncChange) for the slim
   // status strip between the toolbar and the hero. null until it has loaded —
   // the strip then renders nothing (hydration-safe; no empty row above the
@@ -64,15 +76,15 @@ function InvestmentsBody() {
       <InvestmentsToolbar
         owner={owner}
         onAddPortfolio={() => portfolioRef.current?.openAddPortfolio()}
-        onReload={() => portfolioRef.current?.reload()}
+        onReload={handleReload}
       />
       <InvestmentsStatusStrip
         sync={syncInfo}
         onUploadHoldings={() => portfolioRef.current?.openHoldingsPicker()}
         onUploadHistory={() => portfolioRef.current?.openHistoryUpload()}
       />
-      <PortfolioSummaryHero owner={owner} />
-      <AssetClassCards owner={owner} />
+      <PortfolioSummaryHero owner={owner} refreshKey={pricesReloadKey} />
+      <AssetClassCards owner={owner} refreshKey={pricesReloadKey} />
       <FixedDepositsPanel owner={owner} />
       <PortfolioSection ref={portfolioRef} onSyncChange={handleSyncChange} />
       <WealthTrajectory owner={owner} />

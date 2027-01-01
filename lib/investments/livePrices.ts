@@ -73,9 +73,10 @@ export interface YahooQuote {
   /** NSE trading date (YYYY-MM-DD) of the quote, or null. */
   asOf: string | null;
   /**
-   * Previous session close in paise: the second-to-last valid daily close from
-   * Yahoo's bar series (on `range=5d`, `chartPreviousClose` is ~4 sessions back,
-   * so it is only a fallback), or null when neither source is usable.
+   * Previous session close in paise: the newest valid daily bar whose IST
+   * trading date is strictly older than the quote's session date (on `range=5d`,
+   * `chartPreviousClose` is ~4 sessions back, so it is only a fallback), or
+   * null when no source is usable.
    */
   prevCloseMinor: number | null;
 }
@@ -110,6 +111,14 @@ function pad2(v: string): string {
 }
 function pad4(v: string): string {
   return v.padStart(4, '0');
+}
+
+/** Epoch seconds -> IST calendar date (YYYY-MM-DD), the NSE trading-day form. */
+function epochToIstDate(epochSeconds: number): string {
+  const ist = new Date(epochSeconds * 1000 + 5.5 * 60 * 60 * 1000);
+  return `${pad4(String(ist.getUTCFullYear()))}-${pad2(String(ist.getUTCMonth() + 1))}-${pad2(
+    String(ist.getUTCDate()),
+  )}`;
 }
 
 /**
@@ -389,6 +398,8 @@ export async function fetchYahooQuote(
           chartPreviousClose?: number;
           regularMarketPreviousClose?: number;
         };
+        /** Bar timestamps (epoch seconds), parallel to the close series. */
+        timestamp?: number[];
         indicators?: { quote?: { close?: (number | null)[] }[] };
       }[];
     };
@@ -404,24 +415,45 @@ export async function fetchYahooQuote(
   // day), otherwise every quote came back with asOf = null.
   let asOf: string | null = null;
   if (typeof time === 'number' && Number.isFinite(time) && time > 0) {
-    const ist = new Date(time * 1000 + 5.5 * 60 * 60 * 1000);
-    asOf = `${pad4(String(ist.getUTCFullYear()))}-${pad2(String(ist.getUTCMonth() + 1))}-${pad2(
-      String(ist.getUTCDate()),
-    )}`;
+    asOf = epochToIstDate(time);
   }
-  // VERIFIED (2026-12-21, TCS.NS/RELIANCE.NS probes): on `range=5d` Yahoo's
-  // `chartPreviousClose` is the close BEFORE the window starts (~4 sessions
-  // back), NOT yesterday's close. The daily close series ends with today's
-  // (live) bar, so the SECOND-TO-LAST valid close is the prior session's
-  // close — both intraday (last bar = today) and pre-market (last bar = the
-  // session regularMarketPrice represents). Fall back to the meta fields only
-  // when the series has fewer than two valid closes.
+  // Date-aware prev-close lookup. The old `validCloses[length - 2]` was wrong
+  // whenever the bar series and regularMarketPrice disagreed on the session:
+  // on the 31 Dec refresh close[] ended at the 30 Dec bar while
+  // regularMarketPrice was already 31 Dec, so `length - 2` grabbed the 29 Dec
+  // close instead of 30 Dec (MCX 3869 vs 3809.80). Instead, pair each valid
+  // close with its IST trading date (the bar's epoch in `timestamp`) and pick
+  // the LAST bar whose date is strictly older than the quote's session date —
+  // the true prior session whether the series ends on the session itself or
+  // one bar behind it. Fall back to the meta fields only when no bar qualifies.
   const closes = result?.indicators?.quote?.[0]?.close;
-  const validCloses = Array.isArray(closes)
-    ? closes.filter((c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0)
-    : [];
-  let prevClose: number | null =
-    validCloses.length >= 2 ? validCloses[validCloses.length - 2] : null;
+  const barEpochs = result?.timestamp;
+  const bars: { date: string | null; close: number }[] = [];
+  if (Array.isArray(closes)) {
+    for (let i = 0; i < closes.length; i += 1) {
+      const c = closes[i];
+      if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue;
+      const t = Array.isArray(barEpochs) ? barEpochs[i] : undefined;
+      bars.push({
+        date: typeof t === 'number' && Number.isFinite(t) && t > 0 ? epochToIstDate(t) : null,
+        close: c,
+      });
+    }
+  }
+  let prevClose: number | null = null;
+  if (asOf !== null) {
+    for (let i = bars.length - 1; i >= 0; i -= 1) {
+      const bar = bars[i];
+      if (bar.date !== null && bar.date < asOf) {
+        prevClose = bar.close;
+        break;
+      }
+    }
+  } else if (bars.length >= 2) {
+    // No usable session date (regularMarketTime missing): legacy second-to-last
+    // valid close — the best prior-session guess available.
+    prevClose = bars[bars.length - 2].close;
+  }
   if (prevClose === null) {
     prevClose =
       typeof meta?.chartPreviousClose === 'number' &&

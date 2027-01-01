@@ -53,8 +53,8 @@ export interface RefreshResult {
   owner: string | null;
   /**
    * Disjoint buckets: `updated + unchanged + unresolved.length === totalHoldings`.
-   * A row counts as `updated` when its `price_minor` OR its `symbol` changed and
-   * the UPDATE succeeded; otherwise `unchanged`.
+   * A row counts as `updated` when its `price_minor`, its `symbol` or a healed
+   * `prev_close_minor` changed and the UPDATE succeeded; otherwise `unchanged`.
    */
   updated: number;
   unchanged: number;
@@ -336,15 +336,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       yahooAsOf = quote.asOf;
     }
     const asOfDate = quote.asOf ?? row.price_as_of;
-    if (row.price_minor === quote.priceMinor && row.price_as_of === asOfDate) {
-      // Price unchanged — but the row is STILL written to backfill prev_close
-      // when it is missing (null) or stale, so the Overview 1-Day change can
-      // light up on weekends when the close is otherwise identical. The write is
-      // skipped only when price_minor, price_as_of AND prev_close_minor are all
-      // already current.
-      if (quote.prevCloseMinor !== null && row.prev_close_minor !== quote.prevCloseMinor) {
-        touch(row).prev_close_minor = quote.prevCloseMinor;
-      }
+    // A row is `unchanged` only when price, session date AND prev close are
+    // all already current. A stale prev_close (e.g. written from the wrong
+    // bar after a weekend) still triggers a heal-only write below, so the
+    // Overview 1-Day change lights up on weekends when the close is identical.
+    const priceSame = row.price_minor === quote.priceMinor && row.price_as_of === asOfDate;
+    const prevCloseCurrent =
+      quote.prevCloseMinor === null || row.prev_close_minor === quote.prevCloseMinor;
+    if (priceSame && prevCloseCurrent) {
       continue;
     }
     // Same time guard as the AMFI path: never overwrite a newer snapshot with
@@ -358,6 +357,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       continue;
     }
     const patch = touch(row);
+    if (priceSame) {
+      // Price + date already current: heal the stale/missing prev_close ONLY
+      // (prevCloseCurrent is false here, so the quote always supplies it).
+      patch.prev_close_minor = quote.prevCloseMinor;
+      continue;
+    }
     if (quote.prevCloseMinor !== null) patch.prev_close_minor = quote.prevCloseMinor;
     patch.price_minor = quote.priceMinor;
     patch.price_as_of = asOfDate;

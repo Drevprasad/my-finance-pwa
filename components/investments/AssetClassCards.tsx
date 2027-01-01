@@ -188,7 +188,7 @@ interface ClassCardData {
  * (preserving the selected owner); holdings-kind cards also link to
  * /investments/holdings?asset=<class>.
  */
-export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
+export default function AssetClassCards({ owner = 'all', refreshKey = 0 }: { owner?: string; refreshKey?: number }) {
   const today = useToday(); // null until mounted; XIRR stays null then
   const [holdings, setHoldings] = useState<InvestmentHoldingRow[]>([]);
   const [txns, setTxns] = useState<InvestmentTransactionRow[]>([]);
@@ -219,7 +219,9 @@ export default function AssetClassCards({ owner = 'all' }: { owner?: string }) {
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+    // refreshKey: bumped by /investments after a price refresh / dividend sync
+    // so the per-class cards re-fetch in place (no route change needed).
+  }, [reloadKey, refreshKey]);
 
   // Owner scope — client-side filter on portfolio_owner (zero SQL), same as
   // PortfolioSummaryHero. 'all' (Family) keeps every row.

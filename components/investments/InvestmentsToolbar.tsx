@@ -1,7 +1,11 @@
 'use client';
 
+import { useState } from 'react';
 import Link from 'next/link';
-import LivePricesButton from '@/components/investments/LivePricesButton';
+import LivePricesButton, {
+  RefreshBanner,
+  type RefreshBannerState,
+} from '@/components/investments/LivePricesButton';
 import SyncDividendsButton from '@/components/investments/SyncDividendsButton';
 import { formatRefreshDateTime, useLastManualRefreshAt } from '@/lib/investments/formatRefreshTime';
 
@@ -51,6 +55,11 @@ const OUTLINE_CLS =
  * scoping, reload-after-sync and the upload picker are threaded in as props.
  * On mobile the bar wraps: title on row 1, nav/action pills wrap neatly below,
  * zero horizontal overflow.
+ *
+ * The refresh result / error banner (RefreshBanner) is lifted out of
+ * LivePricesButton into this component's state and rendered as a full-width
+ * row DIRECTLY UNDERNEATH the toolbar, so the single-line flex row never
+ * stretches or shifts when a refresh finishes. The banner carries a × dismiss.
  */
 export default function InvestmentsToolbar({
   owner,
@@ -71,51 +80,60 @@ export default function InvestmentsToolbar({
   // The Benchmark link carries the active ?owner= scope (dropped for 'all' =
   // Family), matching the InvestmentsSubNav pattern.
   const ownerSuffix = owner === 'all' ? '' : `?owner=${encodeURIComponent(owner)}`;
+  // Refresh banner state — LivePricesButton reports via onBanner; cleared by
+  // the × dismiss and at the start of every new refresh run.
+  const [refreshBanner, setRefreshBanner] = useState<RefreshBannerState | null>(null);
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      {/* Left — clean page title, no heavy box framing. */}
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-        <h2 className="truncate text-base font-semibold text-gray-100 sm:text-lg">
-          Live investments
-        </h2>
-        {refreshedCaption !== null ? (
-          <p className="text-xs text-slate-400">
-            Refreshed <span className="tabular">{refreshedCaption}</span>
-          </p>
-        ) : null}
-      </div>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* Left — clean page title, no heavy box framing. */}
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <h2 className="truncate text-base font-semibold text-gray-100 sm:text-lg">
+            Live investments
+          </h2>
+          {refreshedCaption !== null ? (
+            <p className="text-xs text-slate-400">
+              Refreshed <span className="tabular">{refreshedCaption}</span>
+            </p>
+          ) : null}
+        </div>
 
-      {/* Right — navigation group | hairline divider | actions group. */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <div role="group" aria-label="Investment views" className="flex flex-wrap items-center gap-1">
-          <Link href={`/investments/benchmark${ownerSuffix}`} className={NAV_CLS}>
-            Benchmark
-          </Link>
-        </div>
-        <span className="hidden h-5 w-px bg-slate-800 sm:block" aria-hidden="true" />
-        <div className="flex flex-wrap items-center gap-2">
-          <SyncDividendsButton
-            owner={owner}
-            onDone={onReload}
-          />
-          <button
-            type="button"
-            className={OUTLINE_CLS}
-            onClick={onAddPortfolio}
-            title="Upload a Holdings Statement or Transaction History to add a portfolio"
-            aria-label="Add portfolio"
-          >
-            {PlusIcon}
-            Add
-          </button>
-          <LivePricesButton
-            owner={owner}
-            onDone={onReload}
-            hideTimestamp
-          />
+        {/* Right — navigation group | hairline divider | actions group. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div role="group" aria-label="Investment views" className="flex flex-wrap items-center gap-1">
+            <Link href={`/investments/benchmark${ownerSuffix}`} className={NAV_CLS}>
+              Benchmark
+            </Link>
+          </div>
+          <span className="hidden h-5 w-px bg-slate-800 sm:block" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-2">
+            <SyncDividendsButton
+              owner={owner}
+              onDone={onReload}
+            />
+            <button
+              type="button"
+              className={OUTLINE_CLS}
+              onClick={onAddPortfolio}
+              title="Upload a Holdings Statement or Transaction History to add a portfolio"
+              aria-label="Add portfolio"
+            >
+              {PlusIcon}
+              Add
+            </button>
+            <LivePricesButton
+              owner={owner}
+              onDone={onReload}
+              onBanner={setRefreshBanner}
+              hideTimestamp
+            />
+          </div>
         </div>
       </div>
+      {refreshBanner !== null ? (
+        <RefreshBanner banner={refreshBanner} onDismiss={() => setRefreshBanner(null)} />
+      ) : null}
     </div>
   );
 }

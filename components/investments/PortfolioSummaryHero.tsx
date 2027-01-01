@@ -182,7 +182,7 @@ function Kpi({
  * change. A failed FD fetch degrades safely — the hero keeps showing
  * holdings-only totals with a small amber note (FD rows are additive).
  */
-export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string }) {
+export default function PortfolioSummaryHero({ owner = 'all', refreshKey = 0 }: { owner?: string; refreshKey?: number }) {
   const today = useToday(); // null until mounted; XIRR stays null then
   const [holdings, setHoldings] = useState<InvestmentHoldingRow[]>([]);
   const [txns, setTxns] = useState<InvestmentTransactionRow[]>([]);
@@ -210,7 +210,9 @@ export default function PortfolioSummaryHero({ owner = 'all' }: { owner?: string
     return () => {
       cancelled = true;
     };
-  }, [reloadKey]);
+    // refreshKey: bumped by /investments after a price refresh / dividend sync
+    // so Current Value, 1D Change and the as-of date re-fetch in place.
+  }, [reloadKey, refreshKey]);
 
   // --- Native fixed deposits (own table; never pooled into XIRR or 1D change) ---
   const [fds, setFds] = useState<FixedDeposit[]>([]);
