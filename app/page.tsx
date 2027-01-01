@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppShell from '@/components/AppShell';
 import Link from 'next/link';
 import EditTxnModal from '@/components/EditTxnModal';
+import VoidConfirmDialog, { type VoidTarget } from '@/components/VoidConfirmDialog';
 import AccountCards from '@/components/AccountCards';
 import LedgerCalendar from '@/components/LedgerCalendar';
 import type { CardSummary } from '@/lib/creditCard';
@@ -100,6 +101,7 @@ export default function Home() {
   const [sortBy, setSortBy] = useState<SortField>('date');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [editingTxn, setEditingTxn] = useState<TxnRow | null>(null);
+  const [voidTarget, setVoidTarget] = useState<VoidTarget | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null); // click-to-filter from account cards
 
@@ -485,19 +487,35 @@ export default function Home() {
     await refreshAll();
   };
 
-  const voidIds = async (ids: number[], reason: string) => {
-    if (!ids.length) return;
+  const voidIds = async (ids: number[], reason: string): Promise<boolean> => {
+    if (!ids.length) return false;
     const { data, error } = await supabase().rpc('void_transactions', {
       p_ids: ids,
       p_reason: reason,
     });
     if (error) {
       setStatus({ kind: 'error', msg: `Void failed: ${error.message}` });
-      return;
+      return false;
     }
     const count = Number(data ?? 0);
     setStatus({ kind: 'success', msg: `Voided ${count} transaction(s).` });
     await refreshAll();
+    return true;
+  };
+
+  // Confirmation-gated wrapper for VoidConfirmDialog: resolves null on success
+  // (dialog closes), or an error message the dialog shows inline.
+  const handleVoidConfirm = async (): Promise<string | null> => {
+    if (!voidTarget) return 'Nothing to void.';
+    const ids = voidTarget.kind === 'single' ? [voidTarget.txn.id] : selectedIds;
+    const reason = voidTarget.kind === 'single' ? 'manual void' : 'bulk void';
+    const ok = await voidIds(ids, reason);
+    if (!ok) return 'Void failed — see the status banner above.';
+    // Drop voided ids from the bulk selection so a stale "Void selected"
+    // button cannot re-void rows that are already voided.
+    setSelectedIds(prev => prev.filter(id => !ids.includes(id)));
+    setVoidTarget(null);
+    return null;
   };
 
   const loadMore = async () => {
@@ -727,7 +745,7 @@ export default function Home() {
                   {selectedIds.length > 0 ? (
                     <button
                       type="button"
-                      onClick={() => voidIds(selectedIds, 'bulk void')}
+                      onClick={() => setVoidTarget({ kind: 'bulk', count: selectedIds.length })}
                       className={btn('danger', 'text-xs')}
                     >
                       Void selected ({selectedIds.length})
@@ -888,7 +906,7 @@ export default function Home() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => voidIds([t.id], 'manual void')}
+                              onClick={() => setVoidTarget({ kind: 'single', txn: t })}
                               aria-label="Void transaction"
                               className="inline-flex min-h-10 min-w-10 cursor-pointer items-center justify-center rounded text-gray-400 hover:text-red-400"
                             >
@@ -961,7 +979,7 @@ export default function Home() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => voidIds([t.id], 'manual void')}
+                                    onClick={() => setVoidTarget({ kind: 'single', txn: t })}
                                     title="Void Transaction"
                                     className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded text-gray-400 hover:bg-gray-700 hover:text-red-400"
                                   >
@@ -1003,6 +1021,13 @@ export default function Home() {
         sysIncomeAcc={sysIncomeAcc}
         onClose={() => setEditingTxn(null)}
         onSaved={refreshAll}
+      />
+
+      <VoidConfirmDialog
+        key={voidTarget ? 'void-open' : 'void-closed'}
+        target={voidTarget}
+        onClose={() => setVoidTarget(null)}
+        onConfirm={handleVoidConfirm}
       />
     </AppShell>
   );
